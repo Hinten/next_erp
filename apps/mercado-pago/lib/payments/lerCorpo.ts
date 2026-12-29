@@ -11,8 +11,8 @@
  * built from `issue.path` alone (plus the KEY names of an `unrecognized_keys`
  * issue, which are the caller's own field names, not data).
  *
- * Framework-free: it answers a web-standard `Response`, so the route handlers in
- * `lib/http/` serve both the App Hosting adapters and the functions codebase.
+ * Framework-free: it answers a web-standard `Response`, like the route handlers
+ * in `lib/http/` that the `mercadoPagoApi` function serves.
  */
 import type { z } from 'zod';
 import { CODIGO_ERRO_LINK } from '@delfrance/schemas';

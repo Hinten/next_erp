@@ -130,6 +130,10 @@ export const MODO_PRECO_LI = {
  * One child the push looked at: `produtoId` is the CHILD (each Loja Integrada child is its own
  * listing), `solicitadoId` the selected id it came from (the child itself, or its parent),
  * `produtoNome` the child's own name when read, `idLi` the store product when a link named one.
+ *
+ * `chaveResultado`, on a queued row only: where the send's result will be
+ * (`resultadoPrecoLojaIntegrada.ts`). `null` too in the answer of a backend older than it, and the
+ * web then shows the row as queued and asks nothing.
  */
 export const linhaEnvioPrecoLiSchema = z.object({
   produtoId: z.string(),
@@ -139,6 +143,7 @@ export const linhaEnvioPrecoLiSchema = z.object({
   resultado: resultadoEnvioPrecoLiSchema,
   motivo: z.string().nullable(),
   mensagem: z.string(),
+  chaveResultado: z.string().nullable().default(null),
 });
 export type LinhaEnvioPrecoLi = z.infer<typeof linhaEnvioPrecoLiSchema>;
 

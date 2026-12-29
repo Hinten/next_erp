@@ -7398,7 +7398,6 @@ const COMPRADOR_FICTICIO = {
   imagem: 'https://exemplo.invalid/foto-ficticia.jpg',
   video: 'https://exemplo.invalid/video-ficticio.mp4',
   textoLivre: 'TEXTO-LIVRE-FICTICIO-DO-COMPRADOR',
-  rastreioReverso: 'RASTREIO-REVERSO-FICTICIO',
   criadorDaOferta: 'CRIADOR-FICTICIO-DA-OFERTA',
   naoDeclarado: 'CAMPO-NAO-DECLARADO-FICTICIO',
 } as const;
@@ -7408,7 +7407,8 @@ const CAMPOS_DE_COMPRADOR = {
   text_reason: COMPRADOR_FICTICIO.textoLivre,
   image: [COMPRADOR_FICTICIO.imagem],
   buyer_videos: [{ thumbnail_url: COMPRADOR_FICTICIO.imagem, video_url: COMPRADOR_FICTICIO.video }],
-  tracking_number: COMPRADOR_FICTICIO.rastreioReverso,
+  // Declared and read: the code of the PACKAGE, not a buyer value.
+  tracking_number: 'RASTREIO-REVERSO-FICTICIO',
   user: {
     username: COMPRADOR_FICTICIO.usuario,
     email: COMPRADOR_FICTICIO.email,
@@ -8229,7 +8229,6 @@ describe('as devoluções (passo 17)', () => {
       'image',
       'buyer_videos',
       'text_reason',
-      'tracking_number',
       'latest_offer_creator',
       'campo_que_a_shopee_inventou_amanha',
     ]) {

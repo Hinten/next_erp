@@ -660,6 +660,8 @@ const ROTULO_ETAPA_PUBLICACAO_SHOPEE: Readonly<Record<string, string>> = {
   update_model: 'atualização dos modelos',
   get_model_list: 'leitura dos modelos',
   relistagem: 'reativação do anúncio',
+  pausa: 'interrupção das vendas do anúncio, antes de recriar as variações',
+  update_stock: 'envio do estoque das variações recriadas',
   'leitura-de-volta': 'conferência do anúncio depois da publicação',
   add_kit_item: 'criação do kit — a Shopee não criou o kit',
   update_kit_item: 'atualização do kit',

@@ -2,15 +2,20 @@
 
 import { useMemo } from 'react';
 import { useDocSnapshot } from '@delfrance/data/hooks';
-import { isSuperUserBits, usuarioAccessSchema } from '@delfrance/schemas';
+import { isActiveSuperUser, isSuperUserBits, usuarioAccessSchema } from '@delfrance/schemas';
 import { usuarioCollection } from '../data/usuarioCollection';
 import { getFirebaseFirestore } from '../firebase/client';
 import { useAuth } from './useAuth';
 import { useTenant } from './useTenant';
 
-export function useIsSuperUser(): boolean {
+/**
+ * `loading` means the answer is not known, which includes a profile the server has
+ * not confirmed (offline, or a write still pending). `allowed` is only ever a
+ * confirmed yes.
+ */
+export function useSuperUserAccess(): { allowed: boolean; loading: boolean } {
   const { user } = useAuth();
-  const { claims } = useTenant();
+  const { claims, loading: claimsLoading } = useTenant();
   const uid = user?.uid;
   const permissions = claims?.uid === uid ? claims?.permissions : null;
   const hasFullMask =
@@ -20,19 +25,22 @@ export function useIsSuperUser(): boolean {
     [uid, hasFullMask],
   );
   const snapshot = useDocSnapshot(ref);
+  // Claims of another uid are the previous login's: this one's are on the way.
+  if (!ref) {
+    return { allowed: false, loading: claimsLoading || (claims != null && claims.uid !== uid) };
+  }
+  if (snapshot.error) return { allowed: false, loading: false };
   if (
-    !ref ||
     snapshot.documentPath !== ref.path ||
     snapshot.fromCache !== false ||
     snapshot.hasPendingWrites
   ) {
-    return false;
+    return { allowed: false, loading: true };
   }
   const profile = usuarioAccessSchema.safeParse(snapshot.data?.data);
-  return (
-    profile.success &&
-    profile.data.ativo &&
-    profile.data.isSuperUser &&
-    profile.data.externalId === null
-  );
+  return { allowed: profile.success && isActiveSuperUser(profile.data), loading: false };
+}
+
+export function useIsSuperUser(): boolean {
+  return useSuperUserAccess().allowed;
 }

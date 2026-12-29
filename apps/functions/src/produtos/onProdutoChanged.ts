@@ -8,7 +8,7 @@ import {
 import { logger } from 'firebase-functions';
 import { onDocumentWrittenWithAuthContext } from 'firebase-functions/v2/firestore';
 import { produtoCollection } from '@delfrance/data/admin/collections';
-import { millisToMicros, nowMicros, parseIsoToMillis } from '@delfrance/core/datetime';
+import { millisToMicros, nowMicros, nowMillis, parseIsoToMillis } from '@delfrance/core/datetime';
 import {
   CAMPOS_DIMENSOES_KIT,
   camposEspelhadosQueMudaram,
@@ -111,52 +111,47 @@ export function produtoExtraIgnores(
 /*                                  I/O core                                  */
 /* -------------------------------------------------------------------------- */
 
-/** Firestore's `WriteBatch` caps at 500 ops; stay under it (mirrors
- *  `onProdutoDeleted`'s `KIT_CLEANUP_BATCH_SIZE`). */
-const WRITE_CHUNK_SIZE = 450;
-
-interface PendingWrite {
-  ref: DocumentReference;
-  data: DocumentData;
-  mode: 'set' | 'update';
-}
-
-async function commitChunked(db: Firestore, writes: PendingWrite[]): Promise<void> {
-  for (let i = 0; i < writes.length; i += WRITE_CHUNK_SIZE) {
-    const batch = db.batch();
-    for (const write of writes.slice(i, i + WRITE_CHUNK_SIZE)) {
-      if (write.mode === 'set') {
-        batch.set(write.ref, write.data);
-      } else {
-        batch.update(write.ref, write.data);
-      }
-    }
-    await batch.commit();
-  }
-}
-
 /**
- * Every EXISTING variation child (`paiId == parentId`) whose `precos` map
- * differs from the parent's — server-side mirror of the removed client
- * `propagatePrecosToChildren` (`packages/data/src/produto/usecases.ts`). One
- * query, no transaction: a child edit racing this update loses (last write
- * wins), same as the client version it replaces.
+ * Copy the parent's CURRENT `precos` map onto every variation child
+ * (`paiId == parentId`) that differs from it.
+ *
+ * ⚠️ Rule 7, class A: the parent and the children are read in the SAME
+ * transaction that writes the children, never taken from the event. This trigger
+ * is `retry: true`, so a delivery can run minutes or hours after its price write,
+ * and Firestore events are unordered anyway: copying `after.precos` would put an
+ * old price back over a newer one. A re-read alone would still leave a window
+ * (parent read → parent changes → children written with the old map); inside the
+ * transaction that change aborts the commit and the callback re-reads.
+ *
+ * So every delivery converges on the parent as it is now, whatever the order or
+ * the number of times it runs. The parent's current policy decides too: opted out
+ * again, turned into a child, or deleted means there is nothing to copy.
+ *
+ * A child edited on its own while its parent propagates is overwritten, as before:
+ * `propagatePriceToChildren` means the parent owns the price.
+ *
+ * @returns how many children were written.
  */
-async function findChildrenToPropagate(
-  db: Firestore,
-  parentId: string,
-  parentPrecos: PrecosMap,
-): Promise<PendingWrite[]> {
-  const snap = await produtoCollection.ref(db, {}).where('paiId', '==', parentId).get();
-  const writes: PendingWrite[] = [];
-  for (const doc of snap.docs) {
-    if (doc.id === parentId) continue; // defensive: a produto can't be its own child
-    const childPrecos = (doc.data().precos as PrecosMap) ?? null;
-    if (!samePrecos(childPrecos, parentPrecos)) {
-      writes.push({ ref: doc.ref, data: { precos: parentPrecos ?? null }, mode: 'update' });
+async function propagarPrecosDoPai(db: Firestore, parentId: string): Promise<number> {
+  return db.runTransaction(async (tx) => {
+    const pai = (await tx.get(produtoCollection.docRef(db, {}, parentId))).data();
+    if (!pai || pai.paiId != null || pai.propagatePriceToChildren === false) return 0;
+    const precos = (pai.precos as PrecosMap) ?? null;
+
+    // `.select`: `precos` is the only field compared, and a whole family's full
+    // documents (`fotos`, `descricao`) held at once is memory this function lacks.
+    const filhos = await tx.get(
+      produtoCollection.ref(db, {}).where('paiId', '==', parentId).select('precos'),
+    );
+    let escritos = 0;
+    for (const filho of filhos.docs) {
+      if (filho.id === parentId) continue; // defensive: a produto can't be its own child
+      if (samePrecos((filho.data().precos as PrecosMap) ?? null, precos)) continue;
+      tx.update(filho.ref, { precos });
+      escritos += 1;
     }
-  }
-  return writes;
+    return escritos;
+  });
 }
 
 /**
@@ -246,8 +241,8 @@ export async function sincronizarMembroUnico(
   const snap = await ref.get();
   if (!snap.exists) {
     // A pointer naming a document that is gone. Loud, because every stock reader
-    // resolves through it — but not thrown: this trigger does not retry, and the
-    // parent's own write is already durable.
+    // resolves through it — but not thrown: a retry would find the same dangling
+    // pointer, and the parent's own write is already durable.
     logger.error(
       `onProdutoChanged: ${parentId}.filhoUnicoId aponta para ${membroId}, que não existe — ` +
         `o espelho do membro único não foi atualizado`,
@@ -339,6 +334,12 @@ const LIMITE_DE_KITS_INLINE = 200;
  * the migration's phase is: `unidadeVendavel` is a fixpoint, so a second pass
  * finds `mudou: false` and writes nothing.
  *
+ * ## ⚠️ The target is the pointer as it is NOW, not `after.filhoUnicoId`
+ *
+ * A retried delivery can run after the pointer moved again (A → B, then B → C).
+ * Repointing at its own B would send kits to a FORMER member. So a move costs one
+ * read of the parent, and every id this event knows about goes to the current one.
+ *
  * @returns how many kits were repointed, and how many lost their precondition.
  */
 export async function reapontarKitsQueReferenciam(
@@ -354,11 +355,18 @@ export async function reapontarKitsQueReferenciam(
   const anterior = typeof before?.filhoUnicoId === 'string' ? before.filhoUnicoId : null;
   if (anterior === novo) return null;
 
-  // Both ids: the parent (whose stock has just moved to `novo`) and the member it
-  // stopped naming, which `onProdutoDeleted` may be about to strip out of every
-  // kit rather than repoint.
-  const alvos = [produtoId, ...(anterior !== null && anterior !== '' ? [anterior] : [])];
-  const resolver = (id: string): string => (alvos.includes(id) ? novo : id);
+  const pai = (await produtoCollection.docRef(db, {}, produtoId).get()).data();
+  if (!pai || pai.paiId != null) return null;
+  const atual = typeof pai.filhoUnicoId === 'string' ? pai.filhoUnicoId : '';
+  if (atual === '') return null;
+
+  // The parent (whose stock has just moved to the member), the member it stopped
+  // naming — which `onProdutoDeleted` may be about to strip out of every kit rather
+  // than repoint — and, on a late delivery only, this event's own superseded member.
+  const alvos = [...new Set([produtoId, anterior ?? '', novo])].filter(
+    (id) => id !== '' && id !== atual,
+  );
+  const resolver = (id: string): string => (alvos.includes(id) ? atual : id);
 
   const porId = new Map<string, DocumentReference>();
   const dados = new Map<string, DocumentData>();
@@ -450,7 +458,7 @@ export async function reapontarKitsQueReferenciam(
 /**
  * Record one modification-history entry for this produto write, then —
  * parent writes only, and only when `precos` actually changed and the parent
- * didn't opt out — propagate the new map to every existing variation child.
+ * didn't opt out — propagate its CURRENT map to every existing variation child.
  * Exported (I/O core) for the emulator suite; the trigger below wraps it.
  *
  * A produto DELETE (`after === undefined`) writes NO entry:
@@ -499,7 +507,13 @@ export async function recordProdutoModificationAndPropagate(
   // An empty diff writes no entry and propagates nothing — but it must NOT skip
   // the mirror and the sweeps below, which are decided independently.
   if (entry !== null) {
-    await recordModification(db, PRODUTO_HISTORY_ROOT, produtoId, entry);
+    // A retried delivery can outlive its produto. `onProdutoDeleted` has already swept
+    // the subtree by then, so a row written now would stay forever, and every step
+    // below has nothing left to act on.
+    const registrado = await recordModification(db, PRODUTO_HISTORY_ROOT, produtoId, entry, {
+      requireParentExists: true,
+    });
+    if (!registrado) return;
 
     // Propagation is gated on a parent price change — never on custo alone, a
     // custo edit never touches a child's precos — OR on the explicit false →
@@ -513,35 +527,17 @@ export async function recordProdutoModificationAndPropagate(
     const priceChanged = entry.campos.includes('precos');
     const propagationReenabled =
       before?.propagatePriceToChildren === false && after.propagatePriceToChildren !== false;
-    let parentPrecosToPropagate: PrecosMap | undefined;
-    if (after.paiId == null && after.propagatePriceToChildren !== false) {
-      if (propagationReenabled) {
-        // A re-enable event may be delivered after a newer parent price write.
-        // Re-read the parent so every delayed delivery converges on the current
-        // map instead of restoring its stale `after.precos` snapshot. If the
-        // current policy is disabled again (or the parent is gone), do nothing.
-        const currentParent = await produtoCollection.docRef(db, {}, produtoId).get();
-        const currentData = currentParent.data();
-        if (currentParent.exists && currentData?.propagatePriceToChildren !== false) {
-          parentPrecosToPropagate = (currentData?.precos as PrecosMap) ?? null;
-        }
-      } else if (priceChanged) {
-        // Common path: this delivery is the write that set the price, so its
-        // snapshot is the target and no extra parent read is required.
-        parentPrecosToPropagate = (after.precos as PrecosMap) ?? null;
-      }
-    }
-    const childWrites =
-      parentPrecosToPropagate !== undefined
-        ? await findChildrenToPropagate(db, produtoId, parentPrecosToPropagate)
-        : [];
-    if (childWrites.length > 0) {
-      await commitChunked(db, childWrites);
-    }
+    // The event only says WHETHER to propagate; WHAT is read inside the transaction.
+    const propagados =
+      after.paiId == null &&
+      after.propagatePriceToChildren !== false &&
+      (propagationReenabled || priceChanged)
+        ? await propagarPrecosDoPai(db, produtoId)
+        : 0;
 
     logger.info(
       `onProdutoChanged: ${produtoId} → entry ${entry.eventId} (${entry.campos.join(', ')}), ` +
-        `${childWrites.length} filho(s) propagado(s)`,
+        `${propagados} filho(s) propagado(s)`,
     );
   }
 
@@ -554,8 +550,8 @@ export async function recordProdutoModificationAndPropagate(
   // ⛔ Below the history row, because `sincronizarMembroUnico` RETHROWS
   // everything that is not `FAILED_PRECONDITION` (rule 6): a transient
   // `UNAVAILABLE` from either read, or a `NOT_FOUND` from a member deleted between
-  // the read and the update, propagates out of a handler that does not retry, and
-  // must not cost the operator's audit row above.
+  // the read and the update, fails the delivery. It is retried, but only for
+  // `LIMITE_DE_REENTREGA_MS`, and must not cost the operator's audit row above.
   //
   // ⚠️ Still below the precos propagation, which is what it needs: that write is
   // inside the `entry !== null` block above either way, so the member read here
@@ -567,8 +563,7 @@ export async function recordProdutoModificationAndPropagate(
 
   // ⚠️ LAST, below the mirror, and for the same reason the mirror sits below the
   // history row: this one rethrows anything that is not `FAILED_PRECONDITION` (rule
-  // 6), and a handler that does not retry must not lose the work above to a
-  // transient `UNAVAILABLE` from a query this sweep makes.
+  // 6), and an error that never clears must not keep the work above from landing.
   //
   // It is also the only piece here that writes OTHER produtos, so running it last
   // means every effect on THIS produto has already landed.
@@ -583,8 +578,8 @@ export async function recordProdutoModificationAndPropagate(
   // ⚠️ LAST of all (Shopee step 19, #1527, L4(2)): a kit recipe edit opens — or a
   // recipe edited back resolves — the Shopee native-kit aviso of every (conta,
   // kit) this produto's `variashopee` rows name. Last for the reason the two
-  // above are: it RETHROWS (rule 6), so placed higher a transient error from its
-  // reads would cost the mirror and the repoint, which this handler never retries.
+  // above are: it RETHROWS (rule 6), so placed higher an error from its reads that
+  // never clears would cost the mirror and the repoint on every attempt.
   // And below the mirror on purpose: a família-de-um parent's recipe reaches the
   // member through the mirror, whose own write re-fires this trigger for the
   // member — the produto that actually holds the kit-model rows.
@@ -610,21 +605,44 @@ export async function recordProdutoModificationAndPropagate(
 /* -------------------------------------------------------------------------- */
 
 /**
+ * How long an event may keep being redelivered. Without a limit the platform retries
+ * for 24 h and then drops the event with no trace; stopping earlier bounds what an
+ * event that can never succeed costs, and the `logger.error` names the produto.
+ */
+export const LIMITE_DE_REENTREGA_MS = 6 * 3_600_000;
+
+/**
  * The produto modification-history + propagation trigger. Fires on EVERY
  * produto write (create/update/delete); the guards above make a delete or a
  * write that changes nothing outside the ignore list a zero-write no-op —
- * only a real change writes the entry. A parent precos change reads the
- * children to propagate; re-enabling propagation first re-reads the current
- * parent and then reads the children. A custo-only change does neither. A kit
+ * only a real change writes the entry. A parent precos change, or re-enabling
+ * propagation, reads the parent and its children in one transaction. A
+ * custo-only change does neither. A kit
  * RECIPE change (`componentesKit`, as the Shopee kit fingerprint measures it)
  * re-reads the produto and its `variashopee` rows, then re-decides the Shopee
  * native-kit aviso per (conta, kit) — see `avisoReceitaKitShopee.ts`.
  * Targets the NAMED `default` database (gotcha #8).
+ *
+ * ## ⚠️ `retry: true`, because a killed instance loses every event it holds
+ *
+ * On 2026-12-28 a bulk price recalculation ran instances of this function out of
+ * memory. Nothing threw, no request was logged as failed, and the variations of 5
+ * produtos silently kept their old price. Only a redelivery recovers that, and it is
+ * safe because each step runs twice to the same result: the history row's id is the
+ * event id, and every other step re-reads the stored state before it writes.
+ * Keep it that way: a new step here must also survive a delivery hours late.
+ *
+ * `memory`: loading this codebase takes ~165 MiB on its own, so the 256 MiB default
+ * leaves too little for up to 80 events at once, each carrying the whole produto
+ * twice. Measured under a hard limit with 120 KB mock produtos: 256 MiB was killed;
+ * 512 MiB peaked near 300; `concurrency: 10` at 256 MiB survived with ~30 to spare.
  */
 export const onProdutoChanged = onDocumentWrittenWithAuthContext(
   {
     document: `${produtoMeta.collectionPath}/{produtoId}`,
     database: process.env.FIREBASE_DATABASE_ID ?? 'default',
+    retry: true,
+    memory: '512MiB',
   },
   async (event) => {
     const { produtoId } = event.params;
@@ -635,6 +653,14 @@ export const onProdutoChanged = onDocumentWrittenWithAuthContext(
     // content-identical on retries. Stored as MICROSECONDS since epoch
     // (`microsSinceEpoch`, the repo's datetime standard).
     const eventTimeMillis = parseIsoToMillis(event.time);
+    if (eventTimeMillis != null && nowMillis() - eventTimeMillis > LIMITE_DE_REENTREGA_MS) {
+      logger.error(
+        `onProdutoChanged: ${produtoId} — evento ${event.id} descartado depois de ` +
+          `${LIMITE_DE_REENTREGA_MS / 3_600_000} h sem sucesso; histórico, preços das variações, ` +
+          `membro único e kits podem estar desatualizados`,
+      );
+      return;
+    }
     await recordProdutoModificationAndPropagate(
       getDb(),
       produtoId,

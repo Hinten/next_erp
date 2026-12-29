@@ -4239,6 +4239,35 @@ describe('the step-12a feed core guards (12-b, 12-c)', () => {
     expect(motor.split(SEAM_OK)).toHaveLength(2);
   });
 
+  // An app-wide scan: CI headroom, not a budget.
+  it(
+    '★ the report request reaches the write client through the same helper, takes no write of its caller, and has ONE caller module',
+    { timeout: 30_000 },
+    () => {
+      const motor = lerDoApp(MOTOR_DE_ESCRITA) ?? '';
+      const corpo = semComentarios(
+        textoDaFuncao(motor, 'solicitarRelatorioDevolucoesAmazon') ?? '',
+      );
+      expect(corpo.match(new RegExp(`\\b${ESCRITA_UNICA_DO_MOTOR}\\(`, 'g')) ?? []).toHaveLength(1);
+      // The one write it can make is the report request: no valve is needed for that alone.
+      expect(corpo).toMatch(/\(cliente\)\s*=>\s*criarRelatorioDevolucoesAmazon\(cliente, janela\)/);
+      expect(corpo).not.toMatch(/\bescrever\b/);
+      const nomeia = /\b(?:solicitarRelatorioDevolucoesAmazon|criarRelatorioDevolucoesAmazon)\b/;
+      const chamadores = fontesDoChamadorDeSearchOrders()
+        .filter((p) => {
+          const texto = readFileSync(p, 'utf8');
+          // Raw text first: only a file that names one is worth stripping of its comments.
+          return nomeia.test(texto) && nomeia.test(semComentarios(texto));
+        })
+        .map(relApp)
+        .sort();
+      expect(chamadores).toEqual([
+        MOTOR_DE_ESCRITA,
+        'lib/amazon/devolucoes/sincronizarDevolucoes.ts',
+      ]);
+    },
+  );
+
   it('the batch scans flag what they exist for, and nothing alike (near-misses)', () => {
     for (const fonte of [
       'const r = await executarLoteEscritaAmazon({ valvula });',

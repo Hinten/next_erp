@@ -18,6 +18,8 @@ import {
   MSG_CRIACAO_INCERTA_ADOTA_SEM_ATESTACAO,
   MSG_CRIACAO_INCERTA_ADOTA_SEM_LINK,
   MSG_LINK_EXIGE_UM_PRODUTO,
+  MSG_BAIXAR_PRECO_INVALIDO,
+  MSG_CONFIRMAR_RECRIAR_INVALIDO,
   MSG_CRIAR_KIT_NATIVO_COM_OUTRA_ACAO,
   MSG_CRIAR_KIT_NATIVO_INVALIDO,
   MSG_OPCOES_DE_KIT_EXCLUSIVAS,
@@ -86,7 +88,30 @@ describe('lerCorpoPublicar', () => {
       confirmarCriacaoIncerta: false,
       // #1911 batch-B review (§I1): ABSENT ⇒ null — the bare attestation.
       criacaoIncertaAdota: null,
+      confirmarRecriarVariacoes: null,
+      baixarPreco: false,
     });
+  });
+
+  it('confirmarRecriarVariacoes: a assinatura (sha256 em hex) passa; true, texto qualquer ou maiúsculas é 400', () => {
+    const ler = (extra: Record<string, unknown>) =>
+      lerCorpoPublicar({ integracaoId: INT_A, produtoId: PRODUTO, ...extra });
+    const assinatura = 'a1'.repeat(32);
+
+    const boa = ler({ confirmarRecriarVariacoes: assinatura, baixarPreco: true });
+    expect(boa.ok && boa.valor).toMatchObject({
+      confirmarRecriarVariacoes: assinatura,
+      baixarPreco: true,
+    });
+    // Um `true` confirmaria um resumo que ninguém leu.
+    for (const v of [true, '', 'sim', assinatura.toUpperCase(), `${assinatura}0`, 1]) {
+      const lido = ler({ confirmarRecriarVariacoes: v });
+      expect(lido.ok, String(v)).toBe(false);
+      if (!lido.ok) expect(lido.erro).toBe(MSG_CONFIRMAR_RECRIAR_INVALIDO);
+    }
+    const texto = ler({ baixarPreco: 'true' });
+    expect(texto.ok).toBe(false);
+    if (!texto.ok) expect(texto.erro).toBe(MSG_BAIXAR_PRECO_INVALIDO);
   });
 
   it('(#1912) criarKitNativo: true sozinho vale; junto com linkDocId, recriar ou converterEmKit é 400; não-booleano é 400', () => {

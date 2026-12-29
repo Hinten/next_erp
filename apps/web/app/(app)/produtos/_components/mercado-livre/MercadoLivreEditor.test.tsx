@@ -596,11 +596,10 @@ describe('Republicar e atualizar preços', () => {
 
     await waitFor(() => expect(enviarPrecos).toHaveBeenCalled());
     expect(publicar).toHaveBeenCalledOnce();
-    // Both flags are `true`: naming the produto IS the explicit intent (the
-    // produtos table's dialog starts `baixarPreco` OFF). There is no dialog
-    // on this surface, so neither is togglable here; `incluirNaoPublicados`
-    // especially, since this is the screen where a silent `NAO_PUBLICADO` skip
-    // would report "nenhum anúncio elegível" about a live, selling listing.
+    // `baixarPreco` is FALSE: the first send never lowers a price — a decrease
+    // comes back held and the dialog asks. `incluirNaoPublicados` stays `true`,
+    // since this is the screen where a silent `NAO_PUBLICADO` skip would report
+    // "nenhum anúncio elegível" about a live, selling listing.
     //
     // ⚠️ Deliberately an EXACT object, not `objectContaining`: this asserts the
     // whole request the produto tab sends, so a field silently appearing or
@@ -608,7 +607,7 @@ describe('Republicar e atualizar preços', () => {
     expect(enviarPrecos).toHaveBeenCalledWith({
       integracaoId: 'conta-1',
       produtoIds: ['prod-1'],
-      baixarPreco: true,
+      baixarPreco: false,
       incluirNaoPublicados: true,
     });
   });
@@ -666,6 +665,145 @@ describe('Republicar e atualizar preços', () => {
 
     await waitFor(() => expect(publicar).toHaveBeenCalled());
     expect(enviarPrecos).not.toHaveBeenCalled();
+  });
+
+  const TABELA = 'documents/tabelaPrecos/normal';
+
+  /** One listing the ERP wants to sell for LESS than Mercado Livre shows. */
+  const RETIDA = {
+    produtoId: 'prod-1',
+    produtoNome: null,
+    variacaoProdutoId: null,
+    anuncioId: 'MLB1',
+    linkDocId: 'link-1',
+    outcome: 'pulado',
+    motivo: 'PRECO_ANTIGO_MAIOR',
+    mensagem: 'Marque "Permitir baixar preços"',
+    preco: null,
+    precoAnterior: 200,
+    variacoes: null,
+  };
+  const COM_RETIDA = {
+    ...PRICED,
+    resumo: { enviados: 0, pulados: 1, falhas: 0, naoTentados: 0 },
+    listings: [RETIDA],
+  };
+
+  /** A conta with a price table, and a produto priced in it. */
+  function comPrecoErp(valor: number) {
+    h.contas = [
+      { id: 'conta-1', data: { nome: 'Loja Principal', tipo: 1, tabelaNormalOuterRef: TABELA } },
+    ];
+    h.produtoDoc = { ...h.produtoDoc, precos: { normal: { valor } } };
+  }
+
+  async function clicar(nome: string) {
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: nome }));
+    });
+  }
+
+  /** The text of the publish toast, with `Intl`'s no-break spaces made plain. */
+  function mensagemDaPublicacao(): string {
+    const toast = h.notify.mock.calls
+      .map(([n]) => n as { title?: string; message: string })
+      .find((n) => n.title === 'Publicado no Mercado Livre');
+    return (toast?.message ?? '').replace(/\u00a0/g, ' ');
+  }
+
+  it('ASKS before lowering a price, and lowers it only on "Baixar preço"', async () => {
+    comPrecoErp(150);
+    h.links = [link('link-1', { id: 'MLB1', estado: ESTADO_PUBLICACAO_ML.publicado })];
+    const enviarPrecos = vi.fn(async (input: { baixarPreco: boolean }) =>
+      input.baixarPreco ? PRICED : COM_RETIDA,
+    );
+    wireClient({ enviarPrecos });
+    renderEditor();
+
+    await clicar('Republicar e atualizar preços');
+
+    const dialogo = await screen.findByRole('dialog', { name: 'Baixar o preço no Mercado Livre?' });
+    expect((dialogo.textContent ?? '').replace(/\u00a0/g, ' ')).toContain(
+      'Anúncio MLB1: de R$ 200,00 para R$ 150,00',
+    );
+    // Nothing has been lowered yet: one send, and it did not allow a decrease.
+    expect(enviarPrecos.mock.calls.map(([i]) => i.baixarPreco)).toEqual([false]);
+
+    await clicar('Baixar preço');
+
+    expect(enviarPrecos.mock.calls.map(([i]) => i.baixarPreco)).toEqual([false, true]);
+    expect(enviarPrecos).toHaveBeenLastCalledWith({
+      integracaoId: 'conta-1',
+      produtoIds: ['prod-1'],
+      baixarPreco: true,
+      incluirNaoPublicados: true,
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('"Manter o preço atual" sends nothing more', async () => {
+    comPrecoErp(150);
+    h.links = [link('link-1', { id: 'MLB1', estado: ESTADO_PUBLICACAO_ML.publicado })];
+    const enviarPrecos = vi.fn(async () => COM_RETIDA);
+    wireClient({ enviarPrecos });
+    renderEditor();
+
+    await clicar('Republicar e atualizar preços');
+    await screen.findByRole('dialog');
+    await clicar('Manter o preço atual');
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(enviarPrecos).toHaveBeenCalledOnce();
+  });
+
+  it('an increase, or an equal price, never opens the question', async () => {
+    h.links = [link('link-1', { id: 'MLB1', estado: ESTADO_PUBLICACAO_ML.publicado })];
+    const { enviarPrecos } = wireClient();
+    renderEditor();
+
+    await clicar('Republicar e atualizar preços');
+
+    await waitFor(() => expect(enviarPrecos).toHaveBeenCalledOnce());
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('plain Republicar says the price was NOT sent, with both prices when known', async () => {
+    comPrecoErp(189);
+    h.links = [
+      link('link-1', {
+        id: 'MLB1',
+        estado: ESTADO_PUBLICACAO_ML.publicado,
+        precoPublicado: 149.22,
+      }),
+    ];
+    wireClient();
+    renderEditor();
+
+    await clicar('Republicar');
+
+    await waitFor(() =>
+      expect(mensagemDaPublicacao()).toContain(
+        'O preço não foi enviado: ERP R$ 189,00, anúncio R$ 149,22 (último registrado).',
+      ),
+    );
+    expect(mensagemDaPublicacao()).toContain('“Republicar e atualizar preços”');
+  });
+
+  it('the reminder stays off where the price DID go: a first publish, and the paired button', async () => {
+    h.links = [link('link-1', { id: null, estado: ESTADO_PUBLICACAO_ML.rascunho })];
+    wireClient();
+    renderEditor();
+    await clicar('Publicar no Mercado Livre');
+    await waitFor(() => expect(mensagemDaPublicacao()).toContain('MLB1'));
+    expect(mensagemDaPublicacao()).not.toContain('não foi enviado');
+
+    cleanup();
+    h.notify.mockClear();
+    h.links = [link('link-1', { id: 'MLB1', estado: ESTADO_PUBLICACAO_ML.publicado })];
+    renderEditor();
+    await clicar('Republicar e atualizar preços');
+    await waitFor(() => expect(mensagemDaPublicacao()).toContain('MLB1'));
+    expect(mensagemDaPublicacao()).not.toContain('não foi enviado');
   });
 
   it('spins ONLY the button that was clicked', async () => {
@@ -798,6 +936,31 @@ describe('"ver no Mercado Livre" for a User-Products listing', () => {
     expect(aba.close).toHaveBeenCalledOnce();
     expect(aba.location.replace).not.toHaveBeenCalled();
     expect(h.notify).toHaveBeenCalledWith({ color: 'red', message: 'O anúncio não existe mais.' });
+  });
+
+  it.each([
+    ['a script scheme', 'javascript:alert(1)'],
+    ['a data scheme', 'data:text/html,<b>x</b>'],
+    ['a path on this origin', '/produtos'],
+  ])('closes the tab and offers no anchor when the answer is %s', async (_caso, url) => {
+    h.links = [link('link-1', FAMILIA)];
+    h.client = { linkAnuncio: vi.fn(async () => ({ url })) };
+    const { aba } = stubWindowOpen();
+    renderEditor();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'ver no Mercado Livre' }));
+    });
+
+    expect(aba.location.replace).not.toHaveBeenCalled();
+    expect(aba.close).toHaveBeenCalledOnce();
+    expect(h.notify).toHaveBeenCalledWith({
+      color: 'red',
+      message: 'O Mercado Livre respondeu com um endereço inválido para este anúncio.',
+    });
+    // Not cached either: the control stays a button, never an anchor.
+    expect(screen.queryByRole('link', { name: 'ver no Mercado Livre' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'ver no Mercado Livre' })).toBeDefined();
   });
 
   it('still resolves when the browser refused the tab, leaving an anchor to click', async () => {

@@ -527,7 +527,15 @@ export const intFrete = { schema: intFreteSchema, meta: intFreteMeta };
  * `TokenMelhorEnvio` at
  * `.old/packages/integracoes_frete/melhor_envio/lib/src/models.dart:80`.
  * Single-token semantics: the writer deletes older docs so at most one
- * lives. Server-side only — the browser never reads or writes these.
+ * lives.
+ *
+ * **Admin-only / default-deny** — same posture as `credenciaisIntegracao`
+ * (`./integracao`): not exported as a `{ schema, meta }` DomainSchema and not in
+ * `ALL_DOMAINS`, so rules-gen emits no match block and Firestore default-denies
+ * every client read and write. Only the Admin SDK reaches it — the token store
+ * in `apps/melhor-envio`, and the server-side cascade that frees it when the
+ * `int_frete` document is deleted. The admin collection handle consumes the
+ * path + schema directly.
  */
 export const tokenMelEnvSchema = z
   .object({
@@ -541,17 +549,14 @@ export type TokenMelEnv = z.infer<typeof tokenMelEnvSchema>;
 
 export const tokenMelEnvMeta: CollectionMetadata = {
   collectionPath: 'int_frete/{intFreteId}/tokenMelEnv',
-  // Tokens carry live credentials — reads require frete.write (not mere
-  // frete.read); the real consumers run through the Admin SDK in
-  // apps/melhor-envio anyway.
+  // No client domain grants these bits — placeholder values, as on
+  // `credenciaisIntegracaoMeta`. Not registered in `ALL_DOMAINS`: default-deny.
   permissions: {
-    read: PERM_FRETE_WRITE,
-    write: PERM_FRETE_WRITE,
-    delete: PERM_FRETE_DELETE,
+    read: 0n,
+    write: 0n,
+    delete: 0n,
   },
 };
-
-export const tokenMelEnv = { schema: tokenMelEnvSchema, meta: tokenMelEnvMeta };
 
 /* -------------------------------------------------------------------------- */
 /*                              getPrazoDespacho                              */

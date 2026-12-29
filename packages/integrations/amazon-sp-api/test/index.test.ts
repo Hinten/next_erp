@@ -97,6 +97,12 @@ describe('the constants', () => {
     expect(barril.MAX_RELATORIO_FEED_BYTES).toBe(20 * 1024 * 1024);
     expect(barril.MAX_RELATORIO_JSON_BYTES).toBe(32 * 1024 * 1024);
     expect(barril.VALIDADE_URL_DOCUMENTO_FEED_MS).toBe(5 * 60_000);
+    // Reports (the returns report).
+    expect(barril.OPERACAO_CRIAR_RELATORIO).toBe('createReport');
+    expect(barril.CAMINHO_RELATORIOS).toBe('/reports/2021-06-30/reports');
+    expect(barril.CAMINHO_DOCUMENTOS_RELATORIO).toBe('/reports/2021-06-30/documents');
+    expect(barril.TIPO_RELATORIO_DEVOLUCOES).toBe('GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE');
+    expect(barril.MAX_DIAS_RELATORIO_DEVOLUCOES).toBe(60);
     // Product type definitions (step 10).
     expect(barril.OPERACAO_BUSCAR_TIPOS_PRODUTO).toBe('searchDefinitionsProductTypes');
     expect(barril.OPERACAO_LER_DEFINICAO_PRODUTO).toBe('getDefinitionsProductType');

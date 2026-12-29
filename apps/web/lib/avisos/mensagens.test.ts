@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CANAL_AVISO,
   MOTIVO_CONTA_AMAZON,
+  MOTIVO_ENTREGA_COM_PROBLEMA,
   MOTIVO_FRETE_NAO_SUPORTADO_LI,
   MOTIVO_IMPORTACAO_PARADA_AMAZON,
   MOTIVO_IMPORTACAO_PARADA_LI,
@@ -18,6 +19,7 @@ import {
   avisoReceitaKitShopee,
   avisoSchema,
   motivoContaAmazonSchema,
+  motivoEntregaComProblemaSchema,
   motivoFreteNaoSuportadoLiSchema,
   motivoImportacaoParadaAmazonSchema,
   motivoImportacaoParadaLiSchema,
@@ -169,6 +171,57 @@ describe('MENSAGENS_POR_TIPO.etiquetaComPrazo', () => {
  * producer writes (`apps/shopee/lib/shopee/devolucoes/avisoDevolucao.ts`):
  * exactly `{ pedido, devolucao, pendencia }`, `pendencia` a CODE.
  */
+describe('MENSAGENS_POR_TIPO.entregaComProblema', () => {
+  const mensagem = MENSAGENS_POR_TIPO.entregaComProblema;
+  const ENCERRA =
+    ' O aviso se encerra quando o Melhor Envio informar outra situação, ou quando você marcar ' +
+    'o frete como "Entregue" ou "Devolvido ao remetente" no pedido.';
+
+  it('a failed delivery: who to call and what to check, verbatim', () => {
+    expect(
+      mensagem.corpo({ pedido: '101', motivo: MOTIVO_ENTREGA_COM_PROBLEMA.falhaNaEntrega }),
+    ).toBe(
+      'A transportadora não conseguiu entregar o pedido 101. Confirme o endereço com o cliente ' +
+        'e veja no painel do Melhor Envio se haverá nova tentativa ou se o pacote volta.' +
+        ENCERRA,
+    );
+  });
+
+  it('an interrupted delivery: verbatim, and it never says the delivery FAILED', () => {
+    const corpo = mensagem.corpo({ pedido: '101', motivo: MOTIVO_ENTREGA_COM_PROBLEMA.suspenso });
+    expect(corpo).toBe(
+      'A entrega do pedido 101 foi interrompida. Veja o motivo no painel do Melhor Envio: ' +
+        'pode faltar uma ação do cliente.' +
+        ENCERRA,
+    );
+    expect(corpo).not.toContain('não conseguiu entregar');
+  });
+
+  it('every motivo has its own sentence', () => {
+    const corpos = motivoEntregaComProblemaSchema.options.map((motivo) =>
+      mensagem.corpo({ pedido: '101', motivo }),
+    );
+    expect(new Set(corpos).size).toBe(motivoEntregaComProblemaSchema.options.length);
+  });
+
+  it('falls back on an unknown, absent or inherited code — never "undefined"', () => {
+    const casos: Array<Record<string, string>> = [
+      { pedido: '101', motivo: 'enderecoNaoEncontrado' },
+      { pedido: '101', motivo: 'toString' },
+      { pedido: '101' },
+    ];
+    for (const params of casos) {
+      expect(mensagem.corpo(params)).toBe(
+        'A entrega do pedido 101 está com problema na transportadora.' + ENCERRA,
+      );
+    }
+  });
+
+  it('is titled like its label', () => {
+    expect(mensagem.titulo).toBe(TIPO_AVISO_LABELS.entregaComProblema);
+  });
+});
+
 describe('MENSAGENS_POR_TIPO.reclamacaoAguardandoVendedor', () => {
   const mensagem = MENSAGENS_POR_TIPO[TIPO_AVISO.reclamacaoAguardandoVendedor];
   const RETURN_SN = '260910ABCDE0001';

@@ -291,6 +291,7 @@ describe('sweepMercadoLivreAnunciosNaoEnumerados — its handler names no reconc
 
     expect(trecho).not.toMatch(/\bSTOCK_RECONCILIACAO_FLAG_ENV\b/);
     expect(trecho).not.toContain('MERCADO_LIVRE_STOCK_RECONCILIACAO_ENABLED');
+    expect(trecho).not.toMatch(/\bisStockReconciliacaoEnabled\(/);
     // `runAndLog` drives the ML-bound tiers; routing the audit through it (or any
     // helper defined in this file) would move a gate out of this slice's sight.
     expect(trecho).not.toMatch(/\brunAndLog\(/);

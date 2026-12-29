@@ -4,6 +4,7 @@ import { ESTADO_NFE } from './nfe';
 import {
   decideNfeUploadDispatch,
   decideNfeUploadTransition,
+  extractChaveNfeProc,
   extractTpAmb,
   finalidadeDaNfeProc,
   type NfeUploadDispatch,
@@ -53,6 +54,31 @@ describe('extractTpAmb', () => {
 });
 
 /* -------------------------- decideNfeUploadDispatch ------------------------- */
+
+describe('extractChaveNfeProc', () => {
+  // Synthetic keys: the right shape, no real issuer.
+  const CHAVE = `352612${'0'.repeat(12)}${'1'.repeat(26)}`;
+  const REFERENCIADA = `352612${'0'.repeat(12)}${'2'.repeat(26)}`;
+  const comId = (id: string, corpo = '') =>
+    `<nfeProc><NFe><infNFe versao="4.00" Id="NFe${id}"><ide>${corpo}</ide></infNFe></NFe></nfeProc>`;
+
+  it('reads the chave from infNFe@Id, never the one of a referenced note', () => {
+    const ref = `<NFref><refNFe>${REFERENCIADA}</refNFe></NFref>`;
+    expect(extractChaveNfeProc(comId(CHAVE, ref))).toBe(CHAVE);
+    expect(extractChaveNfeProc(`<nfeProc>${ref}</nfeProc>`)).toBeNull();
+  });
+
+  it('accepts the alphanumeric CNPJ body', () => {
+    const alfa = `352612AB12CD34EF56${'1'.repeat(26)}`;
+    expect(extractChaveNfeProc(comId(alfa))).toBe(alfa);
+  });
+
+  it('returns null for an absent, short or malformed Id', () => {
+    expect(extractChaveNfeProc(XML_PROD)).toBeNull();
+    expect(extractChaveNfeProc(comId(CHAVE.slice(1)))).toBeNull();
+    expect(extractChaveNfeProc(comId(`A${CHAVE.slice(1)}`))).toBeNull();
+  });
+});
 
 describe('decideNfeUploadDispatch — the LEVEL ladder (Mercado Livre)', () => {
   it('apagada: a deleted doc (after undefined)', () => {

@@ -277,11 +277,15 @@ function NotaAjusteAviso() {
   return (
     <Alert color="blue" variant="light">
       <Text size="sm">
-        Nota de crédito/débito (NT 2025.002): emitida só com a Reforma Tributária ativa na filial.
-        Os itens levam só IBS/CBS — exceto crédito 03/04 e débito 07, que mantêm ICMS, PIS e COFINS.
-        Nos débitos 01, 02, 03, 05, 07 e 08 a classificação vem do tipo, e os valores de IBS e CBS
-        de cada item são informados na aba Fiscal do pedido; nos demais tipos, cada item precisa da
-        configuração de IBS/CBS. Crédito 02 (ZFM) e 05 (sucessão) ainda não são emitidos.
+        Nota de crédito/débito (NT 2025.002): emitida só com a Reforma Tributária ativa na filial —
+        exceto crédito 03, 04 e 06 e débito 09 (Ajuste SINIEF 49/2025), que saem com ou sem ela. Os
+        itens levam só IBS/CBS, exceto crédito 03/04/06 e débito 07/09, que mantêm ICMS, PIS e
+        COFINS. O débito 09 é a nota de quem recebeu a entrega e recusou parte dela: use a natureza
+        “Retorno por Recusa Parcial” e CFOP de devolução, e referencie em cada item o item da nota
+        do fornecedor (aba Fiscal do pedido). Nos débitos 01, 02, 03, 05, 07 e 08 a classificação
+        vem do tipo, e os valores de IBS e CBS de cada item são informados na aba Fiscal do pedido;
+        nos demais tipos, com a Reforma Tributária ativa, cada item precisa da configuração de
+        IBS/CBS. Crédito 02 (ZFM) e 05 (sucessão) ainda não são emitidos.
       </Text>
     </Alert>
   );
@@ -399,6 +403,8 @@ export const operacaoStaticFields: Record<string, FieldConfig> = {
   NCM: { section: 'Dados gerais', label: 'NCM padrão', hint: '8 dígitos.' },
   CEST: { section: 'Dados gerais', label: 'CEST padrão', hint: '7 dígitos.' },
   unidade: { section: 'Dados gerais', label: 'Unidade padrão' },
+  // NT 2026.005: nothing reads it yet, so it is not offered yet either.
+  cAtivSN: { hidden: true },
   estadosDestino: {
     section: 'Dados gerais',
     label: 'Estados de destino',

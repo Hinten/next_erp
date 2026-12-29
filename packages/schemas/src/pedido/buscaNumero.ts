@@ -75,6 +75,10 @@ export function buscaNumeroPedido(input: string): BuscaNumeroPedido {
 const ENVIO_ML = /^4[0-9]{10}$/;
 const CORREIOS = /^[a-z]{2}[0-9]{9}BR$/i;
 
+export function envioMercadoLivreConhecido(value: string): boolean {
+  return ENVIO_ML.test(value);
+}
+
 export function rastreioCorreios(value: string): string | null {
   return CORREIOS.test(value) ? value.toUpperCase() : null;
 }
@@ -160,7 +164,7 @@ export function buscaInteligentePedido(input: string) {
   const numero = buscaNumeroPedido(input);
   if (numero.op === 'eq') return numero;
   const value = input.trim();
-  if (ENVIO_ML.test(value)) return estagioEnvioML(value);
+  if (envioMercadoLivreConhecido(value)) return estagioEnvioML(value);
   const codigo = rastreioCorreios(value);
   if (codigo) return estagioRastreio(codigo);
   return prefixoNumero(value, numero.value);
@@ -176,7 +180,8 @@ export function buscaInteligentePedido(input: string) {
  */
 export function alternativasBuscaPedido(input: string) {
   const value = input.trim();
-  if (ENVIO_ML.test(value)) return [prefixoNumero(value, value), estagioRastreio(value)];
+  if (envioMercadoLivreConhecido(value))
+    return [prefixoNumero(value, value), estagioRastreio(value)];
   if (CORREIOS.test(value)) return [prefixoNumero(value, value)];
   if (buscaNumeroPedido(value).op === 'eq') return [];
   return [estagioEnvioML(value), estagioRastreio(value)];

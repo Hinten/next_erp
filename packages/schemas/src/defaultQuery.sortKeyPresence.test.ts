@@ -80,9 +80,11 @@ describe('sort keys are always present', () => {
   // ⚠️ Pinned near the real counts, not at a token floor. At `> 15` roughly
   // three quarters of the registry could stop being discovered — an `isBundle`
   // shape change, a barrel refactor — while every assertion below still passed
-  // over the remnant. These numbers only ever grow; raise them when they do.
+  // over the remnant. Raise them when the registry grows. The first one was
+  // lowered once, 62 → 59, when five server-only stores stopped being
+  // `{ schema, meta }` pairs (none of them had a `defaultQuery`).
   it('discovers the whole registry', () => {
-    expect(bundles.length).toBeGreaterThanOrEqual(62);
+    expect(bundles.length).toBeGreaterThanOrEqual(59);
     expect(listBundles.length).toBeGreaterThanOrEqual(20);
   });
 

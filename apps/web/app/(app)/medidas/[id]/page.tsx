@@ -19,7 +19,7 @@ import { ObjectView, stripMarkedForDeletion } from '@delfrance/ui';
 import { tabelaDeMedidasCollection } from '@/lib/data/tabelaDeMedidasCollection';
 import { getFirebaseFirestore, getFirebaseStorage } from '@/lib/firebase/client';
 import { useAuth, usePermission } from '@/lib/auth';
-import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
+import { useErpMcp } from '@/lib/erp-mcp/useErpMcp';
 import { PhotoManager } from '@/components/photo-manager/PhotoManager';
 import { prepararTabelasShopeeParaSalvar } from '@/lib/shopee/tabelasMedidasForm';
 import {
@@ -49,6 +49,7 @@ export default function TabelaDeMedidasPage() {
   const { user } = useAuth();
   const { allowed: canWrite } = usePermission(PERM.produto.write);
   const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
+  const { allowed: showMcp } = useErpMcp();
   const db = getFirebaseFirestore();
   const storage = getFirebaseStorage();
   const flushDraftRemovals = useRef<(() => Promise<void>) | null>(null);
@@ -68,7 +69,7 @@ export default function TabelaDeMedidasPage() {
     <Stack>
       <Group justify="space-between" align="center">
         <Title order={2}>Tabela de medidas</Title>
-        {ERP_MCP_ENABLED && canWrite && (
+        {showMcp && canWrite && (
           <Anchor component={Link} href="/produtos/revisoes" size="sm">
             Revisões do catálogo
           </Anchor>

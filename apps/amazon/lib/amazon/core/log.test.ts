@@ -651,6 +651,15 @@ describe('registrarEventoAmazon', () => {
     expect(linhas.slice(1).map((l) => l.meta?.evento)).toEqual(quase.map(() => INVALIDO));
   });
 
+  it('the daily return codes add `devolucao`: written as given; its near-misses are <invalido>', () => {
+    const { logger, linhas } = loggerEspiao();
+    const quase = ['devolucoes', 'Devolucao', 'devolução', 'devolucao ', 'return'];
+    for (const evento of ['devolucao', ...quase]) {
+      registrarEventoAmazon(logger, evento as never, 'INFO', 'm', {});
+    }
+    expect(linhas.map((l) => l.meta?.evento)).toEqual(['devolucao', ...quase.map(() => INVALIDO)]);
+  });
+
   it('step 10 adds `definicao`: written as given, with its `conta` and `fluxo`; its near-misses are <invalido>', () => {
     const { logger, linhas } = loggerEspiao();
     registrarEventoAmazon(

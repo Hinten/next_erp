@@ -17,9 +17,10 @@
  * the exchange and its failure is `bad_state`, not an `exchange` error — nothing
  * about the MP `code` can rescue an attempt we have no record of.
  *
- * Framework-free (web `Request` → `Response`): served by the App Hosting route
- * `app/api/oauth/mercado-pago/callback/route.ts`, a one-line adapter. Redirects
- * are 307, the status the Next route always answered.
+ * Framework-free (web `Request` → `Response`): served at
+ * `/api/oauth/mercado-pago/callback` by the `mercadoPagoApi` function
+ * (`functions/src/api.ts`). Redirects are 307, the status the retired Next route
+ * always answered.
  */
 import {
   MercadoPagoHttpError,

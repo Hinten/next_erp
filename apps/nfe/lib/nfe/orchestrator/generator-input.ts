@@ -27,6 +27,7 @@ import {
   MODALIDADE_FRETE,
   IND_INTERMED_OPERACAO,
   FORMA_PAGAMENTO,
+  RECUSA_ITEM_IBS_CBS_SIMPLES_LABELS,
   SEVERIDADE_VIOLACAO,
   bloqueiaEmissao,
   cClassTribDoTipo,
@@ -39,10 +40,12 @@ import {
   violacoesDoDocumento,
   ehMarketplace,
   gtinFiscal,
+  ibsCbsSimplesDoItem,
   pagamentoSchema,
   type Endereco,
   type Filial,
   type FreteDoPedido,
+  type IbsCbsSimplesItem,
   type IntegracaoTipo,
   type ModalidadeFrete,
   type ModoGruposImposto,
@@ -240,8 +243,9 @@ export function ajusteDoItem(bundle: PedidoBundle, it: FiscalItem): AjusteIbsCbs
  * delivery address (unresolvable → refused), the destinatário's identity
  * (`validarDestinatario`), the document rules (a nota SEFAZ
  * would reject whatever its items say), the per-item projection (CFOP / NCM /
- * unidade / vDesc / imposto, in that order), and the `<entrega>` group's own
- * wire checks. Every failure is an `NFeOrchestratorError` naming the pedido.
+ * unidade / vDesc / imposto, in that order), the `<entrega>` group's own wire
+ * checks, and the totals (`somarNota`). Every failure is an
+ * `NFeOrchestratorError` naming the pedido.
  *
  * The document rules run BEFORE the items so a nota the ERP does not emit at
  * all (a nota de débito with the Reforma Tributária off, a tipo whose
@@ -251,17 +255,161 @@ export function ajusteDoItem(bundle: PedidoBundle, it: FiscalItem): AjusteIbsCbs
 function projetarNota(bundle: PedidoBundle, items: ReadonlyArray<FiscalItem>, emitRtc: boolean) {
   const enderecoEntrega = entregaDaOperacao(bundle);
   assertDocumentoEmitivel(bundle, items, emitRtc);
+  const simples = ibsCbsSimplesDosItens(bundle, items);
   const genItems = buildGenItems(
     items,
     bundle,
     isInterstateFor(bundle),
     emitRtc,
     modoGruposFor(bundle),
+    simples,
   );
   const enderecoDest = validarEnderecos(bundle, enderecoEntrega);
   validarDestinatario(bundle);
   const infIntermed = buildInfIntermed(bundle.integracao, bundle.operacao, bundle.integracaoPath);
-  return { genItems, enderecoDest, enderecoEntrega, infIntermed };
+  const totals = somarNota(bundle, items, genItems, simples, emitRtc);
+  return { genItems, totals, enderecoDest, enderecoEntrega, infIntermed };
+}
+
+/**
+ * Stamps the freight on the det that carries it and adds the nota up. Part of
+ * `projetarNota` because it can refuse (an item value with a fraction of a cent
+ * under the Simples' IBS/CBS, a freight no det can carry): the batch must hear
+ * that before its transaction commits a número.
+ */
+function somarNota(
+  bundle: PedidoBundle,
+  items: ReadonlyArray<FiscalItem>,
+  genItems: ReturnType<typeof buildGenItems>,
+  simples: ReadonlyArray<IbsCbsSimplesItem | null> | null,
+  emitRtc: boolean,
+): ReturnType<typeof aggregateTotals> {
+  // Compute frete value upfront so it can ride into both the totals
+  // aggregator (NF-e level) and onto a det's prod.vFrete (item level)
+  // when the issuer contracts the carrier (modalidade='0').
+  const { vFrete, at } = freteDaNota(bundle, items);
+  if (vFrete > 0 && genItems.length > 0) {
+    // Mirror of Flutter `pedido_nfe_base.dart:932`: stamp the full frete
+    // value onto the first <det>'s <prod>. Phase D could split this
+    // proportionally across items; Flutter doesn't. The target must be the
+    // first COMPOSING item — a det-level vFrete on an indTot='0' item would
+    // fall out of the indTot-conditioned ICMSTot.vFrete Σ-rule (#398).
+    if (at === -1) {
+      // Every item is fora do total: no composing det can carry the frete, so
+      // ICMSTot.vFrete could never equal the indTot-gated Σ det vFrete and
+      // SEFAZ would reject. Fail loudly instead of stamping an excluded det.
+      throw new NFeOrchestratorError(
+        `pedido '${bundle.pedidoId}': frete por conta do emitente (R$ ${vFrete.toFixed(2)}) ` +
+          `mas nenhum item compõe o total da NF-e (indTot='0' em todos) — ` +
+          `não há det para receber o vFrete`,
+      );
+    }
+    const target = genItems[at]!;
+    genItems[at] = { ...target, vFrete };
+  }
+
+  // Total discount = Σ per-item <vDesc> (unit discount + apportioned
+  // descontoTotal), computed once in buildGenItems and carried on each genItem.
+  // Only COMPOSING items count — an indTot='0' item keeps its det-level vDesc
+  // but its value never entered ICMSTot.vProd, so subtracting its discount
+  // from the totals would understate vNF (#398).
+  const vDesc = roundReais(
+    genItems.reduce((sum, gi) => sum + (gi.indTot !== '0' ? (gi.vDesc ?? 0) : 0), 0),
+  );
+  try {
+    return aggregateTotals(
+      // `vProd` = GROSS (rolls into ICMSTot.vProd = Σ wire <vProd>); `vBaseTributavel`
+      // = net-of-unit-discount base for the RTC total (matches the per-item base
+      // buildGenItems passes to buildImpostoXml) — also the PIS/COFINS percent
+      // base, so ICMSTot vPIS/vCOFINS equal Σ item values (602/603). vNF
+      // subtracts `vDesc` below. `qTrib` is the det's `<qTrib>`, the per-unit
+      // PIS/COFINS `qBCProd` (same `it.quantidade` buildItemImpostoXml passes).
+      // `indTot` mirrors the det projection (same `indTotFor`) so the wire flag
+      // and the ICMSTot gating can never diverge.
+      items.map((it, i) => ({
+        item: {
+          vProd: it.vProdBruto,
+          vBaseTributavel: it.vProd,
+          qTrib: it.quantidade,
+          indTot: indTotFor(it),
+        },
+        imposto: it.imposto,
+        ajuste: ajusteDoItem(bundle, it),
+        ...(simples?.[i] ? { simples: simples[i] } : {}),
+        // What the det carries, for its `vItem`.
+        componentes: { vDesc: genItems[i]!.vDesc, vFrete: genItems[i]!.vFrete },
+      })),
+      { vFrete, vDesc },
+      { emitRtc, grupos: modoGruposFor(bundle) },
+    );
+  } catch (err) {
+    if (err instanceof NFeTributeError || err instanceof TributeFormatError) {
+      throw new NFeOrchestratorError(`pedido '${bundle.pedidoId}': ${err.message}`);
+    }
+    throw err;
+  }
+}
+
+/**
+ * The Simples Nacional's IBS/CBS of every item (NT 2026.005), aligned with
+ * `items`, or `null` when the filial does not send it. A refusal carried from
+ * prep (`prepararIbsCbsSimples`) is raised here.
+ *
+ * A sale's base is the item's share of the nota's revenue, so Σ bases is the
+ * nota's `totais.receitaBruta`: an item outside the total (`indTot='0'`) adds
+ * nothing to either.
+ */
+function ibsCbsSimplesDosItens(
+  bundle: PedidoBundle,
+  items: ReadonlyArray<FiscalItem>,
+): ReadonlyArray<IbsCbsSimplesItem | null> | null {
+  const doPedido = bundle.ibsCbsSimples;
+  if (doPedido == null) return null;
+  const falha = (motivo: string) =>
+    new NFeOrchestratorError(
+      `pedido '${bundle.pedidoId}': IBS/CBS do Simples Nacional — ${motivo}`,
+    );
+  if (doPedido.tipo === 'recusado') throw falha(doPedido.motivo);
+  if (doPedido.tipo === 'espelho') return doPedido.itens;
+
+  const vDescByIndex = apportionDescontos(items, bundle);
+  const frete = freteDaNota(bundle, items);
+  return items.map((it, i) => {
+    // Refused by `buildItemImpostoXml`, whose message says why.
+    if (it.imposto.configuracaoISSQN != null) return null;
+    const compoe = indTotFor(it) !== '0';
+    const r = ibsCbsSimplesDoItem({
+      nota: doPedido.nota,
+      cAtivSNOperacao: bundle.operacao.cAtivSN,
+      crt: it.imposto.configuracaoICMS?.crt ?? null,
+      classificacao: it.imposto.configuracaoIBSCBS ?? null,
+      componentes: {
+        vProd: compoe ? it.vProdBruto : 0,
+        vDesc: compoe ? vDescByIndex[i]! : 0,
+        vFrete: i === frete.at ? frete.vFrete : 0,
+        vSeg: 0,
+        vOutro: 0,
+      },
+    });
+    if (!r.ok) throw falha(`item ${i + 1}: ${RECUSA_ITEM_IBS_CBS_SIMPLES_LABELS[r.motivo]}`);
+    return r.item;
+  });
+}
+
+/**
+ * The freight the nota carries (the issuer contracts the carrier, modalidade
+ * '0') and the index of the det that takes all of it — the first item that
+ * composes the total; -1 when none does.
+ */
+function freteDaNota(
+  bundle: PedidoBundle,
+  items: ReadonlyArray<FiscalItem>,
+): { readonly vFrete: number; readonly at: number } {
+  const valor = bundle.frete?.modalidade === MODALIDADE_FRETE.cif ? bundle.frete.valorCobrado : 0;
+  return {
+    vFrete: valor != null && valor > 0 ? valor : 0,
+    at: items.findIndex((it) => indTotFor(it) !== '0'),
+  };
 }
 
 /**
@@ -455,69 +603,12 @@ export function buildGeneratorInput(
   contingencia?: { readonly dhCont: Date | null; readonly xJust: string | null } | null,
   emitRtc?: boolean,
 ): GeneratorInput {
-  const { genItems, enderecoDest, enderecoEntrega, infIntermed } = projetarNota(
+  const { genItems, totals, enderecoDest, enderecoEntrega, infIntermed } = projetarNota(
     bundle,
     items,
     emitRtc === true,
   );
 
-  // Compute frete value upfront so it can ride into both the totals
-  // aggregator (NF-e level) and onto a det's prod.vFrete (item level)
-  // when the issuer contracts the carrier (modalidade='0').
-  const freteEmitente =
-    bundle.frete?.modalidade === MODALIDADE_FRETE.cif && (bundle.frete.valorCobrado ?? 0) > 0;
-  const vFrete = freteEmitente ? (bundle.frete!.valorCobrado as number) : 0;
-  if (vFrete > 0 && genItems.length > 0) {
-    // Mirror of Flutter `pedido_nfe_base.dart:932`: stamp the full frete
-    // value onto the first <det>'s <prod>. Phase D could split this
-    // proportionally across items; Flutter doesn't. The target must be the
-    // first COMPOSING item — a det-level vFrete on an indTot='0' item would
-    // fall out of the indTot-conditioned ICMSTot.vFrete Σ-rule (#398).
-    const at = genItems.findIndex((g) => g.indTot !== '0');
-    if (at === -1) {
-      // Every item is fora do total: no composing det can carry the frete, so
-      // ICMSTot.vFrete could never equal the indTot-gated Σ det vFrete and
-      // SEFAZ would reject. Fail loudly instead of stamping an excluded det.
-      throw new NFeOrchestratorError(
-        `pedido '${bundle.pedidoId}': frete por conta do emitente (R$ ${vFrete.toFixed(2)}) ` +
-          `mas nenhum item compõe o total da NF-e (indTot='0' em todos) — ` +
-          `não há det para receber o vFrete`,
-      );
-    }
-    const target = genItems[at]!;
-    genItems[at] = { ...target, vFrete };
-  }
-
-  // Total discount = Σ per-item <vDesc> (unit discount + apportioned
-  // descontoTotal), computed once in buildGenItems and carried on each genItem.
-  // Only COMPOSING items count — an indTot='0' item keeps its det-level vDesc
-  // but its value never entered ICMSTot.vProd, so subtracting its discount
-  // from the totals would understate vNF (#398).
-  const vDesc = roundReais(
-    genItems.reduce((sum, gi) => sum + (gi.indTot !== '0' ? (gi.vDesc ?? 0) : 0), 0),
-  );
-  const totals = aggregateTotals(
-    // `vProd` = GROSS (rolls into ICMSTot.vProd = Σ wire <vProd>); `vBaseTributavel`
-    // = net-of-unit-discount base for the RTC total (matches the per-item base
-    // buildGenItems passes to buildImpostoXml) — also the PIS/COFINS percent
-    // base, so ICMSTot vPIS/vCOFINS equal Σ item values (602/603). vNF
-    // subtracts `vDesc` below. `qTrib` is the det's `<qTrib>`, the per-unit
-    // PIS/COFINS `qBCProd` (same `it.quantidade` buildItemImpostoXml passes).
-    // `indTot` mirrors the det projection (same `indTotFor`) so the wire flag
-    // and the ICMSTot gating can never diverge.
-    items.map((it) => ({
-      item: {
-        vProd: it.vProdBruto,
-        vBaseTributavel: it.vProd,
-        qTrib: it.quantidade,
-        indTot: indTotFor(it),
-      },
-      imposto: it.imposto,
-      ajuste: ajusteDoItem(bundle, it),
-    })),
-    { vFrete, vDesc },
-    { emitRtc: emitRtc === true, grupos: modoGruposFor(bundle) },
-  );
   // A troca's returned items pay for part of the nota (`coberturaDoPedido`);
   // they are not a pagamento row, so they join <pag> below as crédito loja.
   // Decided BEFORE the payments are built: the FOB freight separation counts
@@ -705,7 +796,10 @@ export function buildGeneratorInput(
     // The same value isInterstateFor decided the CFOPs with — the generator
     // decides idDest and emits <entrega> from it (#422).
     ...(enderecoEntrega ? { enderecoEntrega } : {}),
-    itens: genItems,
+    itens:
+      totals.simples != null
+        ? genItems.map((g, i) => ({ ...g, vItem: totals.simples!.vItens[i]! }))
+        : genItems,
     totalXml: buildTotalXml(totals),
     transpXml: buildTranspXml(transpOpts),
     pagXml: buildPagXml(payments, vTroco),
@@ -741,6 +835,7 @@ export function buildGenItems(
   isInterstate: boolean,
   emitRtc = false,
   grupos: ModoGruposImposto = modoGruposFor(bundle),
+  simples: ReadonlyArray<IbsCbsSimplesItem | null> | null = null,
 ): GeneratorItem[] {
   const cfopField = isInterstate ? 'cfopInterestadual' : 'cfop';
   const vDescByIndex = apportionDescontos(items, bundle);
@@ -811,9 +906,17 @@ export function buildGenItems(
       qTrib: it.quantidade,
       vUnTrib: it.precoDeVenda,
       indTot: indTotFor(it),
+      ...(simples?.[i] ? { cAtivSN: simples[i].cAtivSN } : {}),
       // Tribute base stays net-of-unit-discount (`it.vProd`, matches the legacy
       // Flutter `item.subtotal`), unaffected by the gross wire value above.
-      impostoXml: buildItemImpostoXml(it, emitRtc, grupos, ajusteDoItem(bundle, it), where),
+      impostoXml: buildItemImpostoXml(
+        it,
+        emitRtc,
+        grupos,
+        ajusteDoItem(bundle, it),
+        simples?.[i] ?? undefined,
+        where,
+      ),
       // det/DFeReferenciado (#330) — judged by the document rules in projetarNota.
       ...(it.dfeReferenciado
         ? {
@@ -871,6 +974,7 @@ function buildItemImpostoXml(
   emitRtc: boolean,
   grupos: ModoGruposImposto,
   ajuste: AjusteIbsCbsItem | undefined,
+  simples: IbsCbsSimplesItem | undefined,
   where: string,
 ): string {
   if (it.imposto.configuracaoISSQN != null) {
@@ -885,7 +989,12 @@ function buildItemImpostoXml(
     return buildImpostoXml(
       it.imposto,
       { vProd: it.vProd, qTrib: it.quantidade },
-      { emitRtc, grupos, ...(ajuste != null ? { ajuste } : {}) },
+      {
+        emitRtc,
+        grupos,
+        ...(ajuste != null ? { ajuste } : {}),
+        ...(simples != null ? { simples } : {}),
+      },
     );
   } catch (err) {
     if (err instanceof NFeTributeError || err instanceof TributeFormatError) {
@@ -1038,7 +1147,7 @@ export interface FreteForaDaNota {
  * Leave a freight the nota does not carry OUT of `<pag>` (and `<cobr>`).
  *
  * Under any modalidade but CIF (`'0'`) the freight is not in vNF — only CIF
- * stamps `vFrete` (see `buildGeneratorInput`). But a channel can still have
+ * stamps `vFrete` (see `somarNota`). But a channel can still have
  * collected it from the buyer: Mercado Livre imports as FOB (`'1'`) and
  * registers the shipment's own payment (`GET /shipments/{id}/payments`) as a
  * second pagamento beside the order's, or folds `shipping_cost` into the

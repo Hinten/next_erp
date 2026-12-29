@@ -32,6 +32,9 @@
  */
 import { parseWireDecimal } from '@delfrance/core/wire';
 
+import { cAtivSNSchema } from './simplesNacional/cAtivSN';
+import type { GTribSNItem, IbsCbsSimplesItem } from './simplesNacional/ibsCbsNaNota';
+
 /** One `<det>` of an authorized nota, as a devolução needs it. */
 export interface ItemDoProc {
   /** `det/@nItem` — 1 to 990. */
@@ -103,18 +106,21 @@ const ABERTURA_DET = new RegExp(`<${PREFIXO}det[\\s>]`, 'g');
 const DET = new RegExp(`<${PREFIXO}det(\\s[^>]*)?>([\\s\\S]*?)</${PREFIXO}det>`, 'g');
 const ATRIBUTO_NITEM = /\snItem\s*=\s*(["'])(\d+)\1/;
 
-/**
- * The `<det>` lines of an `<nfeProc>` / `<NFe>` XML, in document order, or
- * `null` when the document is absent or ANY line is unreadable — see the module
- * header for why it is never partial.
- */
-export function lerItensDoProc(xml: unknown): ItemDoProc[] | null {
+/** One raw `<det>`: its number, its `<prod>` and everything inside it. */
+interface DetBruto {
+  readonly nItem: number;
+  readonly prod: string;
+  readonly corpo: string;
+}
+
+/** Every `<det>` of the document, or `null` when it is absent or ANY one cannot be delimited. */
+function detsDoProc(xml: unknown): DetBruto[] | null {
   if (typeof xml !== 'string' || xml.length === 0) return null;
   // ⚠️ Scope first: the dets live in `<infNFe>`; nothing outside it is a line.
   const infNFe = elemento(xml, 'infNFe');
   if (infNFe === null) return null;
 
-  const itens: ItemDoProc[] = [];
+  const dets: DetBruto[] = [];
   const vistos = new Set<number>();
   for (const [, atributos = '', corpo = ''] of infNFe.matchAll(DET)) {
     const nItemBruto = ATRIBUTO_NITEM.exec(atributos)?.[2];
@@ -124,6 +130,26 @@ export function lerItensDoProc(xml: unknown): ItemDoProc[] | null {
 
     const prod = elemento(corpo, 'prod');
     if (prod === null) return null;
+    dets.push({ nItem, prod, corpo });
+  }
+
+  // Every `<det` opening must have become a line: a det the pattern above could
+  // not close (or one with no attributes at all) would otherwise vanish.
+  const aberturas = infNFe.match(ABERTURA_DET)?.length ?? 0;
+  if (dets.length === 0 || dets.length !== aberturas) return null;
+  return dets;
+}
+
+/**
+ * The `<det>` lines of an `<nfeProc>` / `<NFe>` XML, in document order, or
+ * `null` when the document is absent or ANY line is unreadable — see the module
+ * header for why it is never partial.
+ */
+export function lerItensDoProc(xml: unknown): ItemDoProc[] | null {
+  const dets = detsDoProc(xml);
+  if (dets === null) return null;
+  const itens: ItemDoProc[] = [];
+  for (const { nItem, prod } of dets) {
     const cProd = textoDe(prod, 'cProd');
     const xProd = textoDe(prod, 'xProd');
     const uCom = textoDe(prod, 'uCom');
@@ -134,10 +160,63 @@ export function lerItensDoProc(xml: unknown): ItemDoProc[] | null {
     }
     itens.push({ nItem, cProd, xProd, uCom, qCom, vUnCom });
   }
-
-  // Every `<det` opening must have become a line: a det the pattern above could
-  // not close (or one with no attributes at all) would otherwise vanish.
-  const aberturas = infNFe.match(ABERTURA_DET)?.length ?? 0;
-  if (itens.length === 0 || itens.length !== aberturas) return null;
   return itens;
+}
+
+/** What one `<det>` of an authorized nota states about the Simples Nacional's IBS/CBS. */
+export type IbsCbsSimplesNoDet =
+  /** No `<IBSCBS>`: a nota from before the filial started sending it. */
+  | { readonly tipo: 'semGrupo' }
+  | {
+      readonly tipo: 'simples';
+      readonly item: IbsCbsSimplesItem;
+      /** `qCom` — a partial return takes its share of the values. */
+      readonly quantidade: number;
+    }
+  /** An `<IBSCBS>` that is not the Simples' (`gIBSCBS`, no `cAtivSN`…) or cannot be read. */
+  | { readonly tipo: 'outro' };
+
+/**
+ * The Simples Nacional's IBS/CBS of every `<det>`, by `nItem` — what a devolução
+ * mirrors (NT 2026.005 §2.4). `null` under the same all-or-nothing rule as
+ * {@link lerItensDoProc}.
+ */
+export function lerIbsCbsSimplesDoProc(
+  xml: unknown,
+): ReadonlyMap<number, IbsCbsSimplesNoDet> | null {
+  const dets = detsDoProc(xml);
+  return dets && new Map(dets.map((det) => [det.nItem, ibsCbsSimplesDoDet(det)]));
+}
+
+function ibsCbsSimplesDoDet({ prod, corpo }: DetBruto): IbsCbsSimplesNoDet {
+  const imposto = elemento(corpo, 'imposto');
+  const grupo = imposto === null ? null : elemento(imposto, 'IBSCBS');
+  if (grupo === null) return { tipo: 'semGrupo' };
+
+  const cAtivSN = cAtivSNSchema.safeParse(textoDe(prod, 'cAtivSN'));
+  const CST = textoDe(grupo, 'CST');
+  const cClassTrib = textoDe(grupo, 'cClassTrib');
+  const quantidade = parseWireDecimal(textoDe(prod, 'qCom'));
+  const trib = elemento(grupo, 'gTribSN');
+  const gTribSN = trib === null ? null : lerGTribSN(trib);
+  if (
+    !cAtivSN.success ||
+    CST === null ||
+    cClassTrib === null ||
+    quantidade === null ||
+    gTribSN === 'ilegivel' ||
+    elemento(grupo, 'gIBSCBS') !== null
+  ) {
+    return { tipo: 'outro' };
+  }
+  return { tipo: 'simples', quantidade, item: { cAtivSN: cAtivSN.data, CST, cClassTrib, gTribSN } };
+}
+
+function lerGTribSN(grupo: string): GTribSNItem | 'ilegivel' {
+  const pIBSSN = parseWireDecimal(textoDe(grupo, 'pIBSSN'));
+  const vIBSSN = parseWireDecimal(textoDe(grupo, 'vIBSSN'));
+  const pCBSSN = parseWireDecimal(textoDe(grupo, 'pCBSSN'));
+  const vCBSSN = parseWireDecimal(textoDe(grupo, 'vCBSSN'));
+  if (pIBSSN === null || vIBSSN === null || pCBSSN === null || vCBSSN === null) return 'ilegivel';
+  return { pIBSSN, vIBSSN, pCBSSN, vCBSSN };
 }

@@ -79,6 +79,38 @@ describe('GET /api/marketplace/mercado-livre/categorias/atributos', () => {
     expect((await GET(req('?integracaoId=int-1'))).status).toBe(400);
   });
 
+  it.each([
+    ['sem prefixo do site', 'NOPE'],
+    ['pontos e fragmento', '..%2Fusers%2Fme%23'],
+    ['query', 'MLB31447%3Fx%3D'],
+    ['barra', 'MLB31447%2Fattributes'],
+    ['pontos codificados', '%252e%252e'],
+    ['barra invertida', '..%5Cx'],
+    ['minúsculas', 'mlb31447'],
+    ['espaço', 'MLB31447%20'],
+    ['longo demais', `MLB${'1'.repeat(19)}`],
+  ])(
+    '400s on a categoryId that is not an ML category id (%s), before the account is loaded',
+    async (_rotulo, categoryId) => {
+      const res = await GET(req(`?integracaoId=int-1&categoryId=${categoryId}`));
+      expect(res.status).toBe(400);
+      expect(h.loadCtx).not.toHaveBeenCalled();
+      expect(h.getCategory).not.toHaveBeenCalled();
+    },
+  );
+
+  // The near-miss half: a well-formed id still reaches ML unchanged.
+  it.each(['MLB1', `MLB${'1'.repeat(18)}`])('accepts the category id %s', async (categoryId) => {
+    const res = await GET(req(`?integracaoId=int-1&categoryId=${categoryId}`));
+    expect(res.status).toBe(200);
+    expect(h.getCategory).toHaveBeenCalledWith(categoryId);
+  });
+
+  it('400s on an integracaoId that is not a document id', async () => {
+    expect((await GET(req('?integracaoId=a%2Fb&categoryId=MLB31447'))).status).toBe(400);
+    expect(h.loadCtx).not.toHaveBeenCalled();
+  });
+
   it('400s on an unknown escopo', async () => {
     expect((await GET(req(`${LEAF}&escopo=qualquer`))).status).toBe(400);
   });
