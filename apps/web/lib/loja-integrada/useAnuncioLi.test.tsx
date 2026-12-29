@@ -78,10 +78,10 @@ afterEach(() => {
 });
 
 /** The hook under a tab that can hide, as the product page hides its own. */
-async function abrir(contaId = 'conta-1') {
+async function abrir(contaId = 'conta-1', produtoId = 'prod-pai') {
   let atual: LeituraDoAnuncioLi | undefined;
   function Sonda() {
-    atual = useAnuncioLi(contaId, 'prod-pai');
+    atual = useAnuncioLi(contaId, produtoId);
     return null;
   }
   const arvore = (filho: ReactNode, aba: 'visible' | 'hidden') => (
@@ -274,6 +274,16 @@ describe('useAnuncioLi: guardar', () => {
     await passar(0, () => void aba.atual.guardar(atualizar));
     expect(atualizar).not.toHaveBeenCalled();
     expect(aba.atual.card).toBeUndefined();
+  });
+
+  it('two products of one conta keep their own cards', async () => {
+    const um = await abrir('conta-1', 'prod-pai');
+    const outro = await abrir('conta-1', 'prod-outro');
+    expect(pedidos.map((p) => p.ids[1])).toEqual(['prod-pai', 'prod-outro']);
+    await pedido(1).responder(cartao(1));
+    expect(outro.atual.card).toBeUndefined();
+    await pedido(2).responder(cartao(2));
+    expect([um.atual.card, outro.atual.card]).toEqual([cartao(1), cartao(2)]);
   });
 
   it('two contas of one product keep their own cards', async () => {

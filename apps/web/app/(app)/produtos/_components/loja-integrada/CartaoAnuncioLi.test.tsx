@@ -261,6 +261,12 @@ describe('what the card says', () => {
     expect(screen.queryByText(/Última atualização/)).toBeNull();
   });
 
+  it('nothing wrong: no box, and no title over notes that are not there', async () => {
+    await abrir();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText('Avisos')).toBeNull();
+  });
+
   const COM_PROBLEMAS = {
     estado: erro,
     acao: enviar,
@@ -428,6 +434,28 @@ describe('the links', () => {
     expect(screen.queryByRole('table')).toBeNull();
   });
 
+  it('a problem that a later read brings opens the list too', async () => {
+    await abrir();
+    expect(screen.queryByRole('table')).toBeNull();
+    await atualizar(
+      cartao({ vinculos: [vinculadoLi(PAI_LI, 500), vinculoComProblemaLi(FILHO_LI)] }),
+    );
+    expect(linhas()).toHaveLength(2);
+  });
+
+  it('the main product’s link has a problem: no store id, no address, and never "no link"', async () => {
+    await abrir({ vinculos: [vinculoComProblemaLi(PAI_LI), vinculadoLi(FILHO_LI, 501)] });
+    expect(screen.getByText('1 de 2 itens vinculados')).toBeDefined();
+    expect(screen.queryByText(/Produto na loja/)).toBeNull();
+    expect(screen.queryByText(/Nenhum produto da loja vinculado/)).toBeNull();
+    expect(screen.queryByRole('link')).toBeNull();
+  });
+
+  it('a card with no item has no list to open', async () => {
+    await abrir({ vinculos: [] });
+    expect(temBotao('Ver itens')).toBe(false);
+  });
+
   it.each([
     ['an address a browser may open', 'https://loja.invalid/camisa', true],
     ['a script', 'javascript:alert(1)', false],
@@ -474,6 +502,16 @@ describe('the buttons', () => {
       expect(desligado(nome)).toBe(true);
       expect(botao(nome).getAttribute('aria-describedby')).toBe(motivo.id);
     }
+  });
+
+  it('two reasons at once: each button names its own', async () => {
+    await abrir(rodando(pausar));
+    const razaoDe = (nome: string) =>
+      document.getElementById(botao(nome).getAttribute('aria-describedby') ?? '')?.textContent;
+    expect(['Pausar', 'Reativar'].map(razaoDe)).toEqual([
+      'Pausar: A pausa já está em andamento.',
+      'Reativar: Espere a ação em andamento terminar.',
+    ]);
   });
 
   it('while an Enviar runs a Pausar takes it over, and a Reativar says why it waits', async () => {
@@ -552,6 +590,21 @@ describe('Pausar', () => {
     // Not even on the way: with a closing animation that would be the last one.
     expect(naSituacao).not.toHaveBeenCalled();
     expect(mudarStatusAnuncio).not.toHaveBeenCalled();
+  });
+
+  it('Escape closes the dialog and sends nothing', async () => {
+    await abrir();
+    const { dialogo } = await pedirPausa();
+    fireEvent.keyDown(dialogo, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(mudarStatusAnuncio).not.toHaveBeenCalled();
+  });
+
+  it('the dialog opens on Cancelar: an Enter pauses nothing', async () => {
+    await abrir();
+    const { dialogo } = await pedirPausa();
+    const cancelar = within(dialogo).getByRole('button', { name: 'Cancelar' });
+    await waitFor(() => expect(document.activeElement).toBe(cancelar));
   });
 
   it.each([
@@ -639,6 +692,23 @@ describe('Pausar', () => {
 });
 
 describe('Reativar', () => {
+  it('a queued one whose read fails still says that the product is coming back', async () => {
+    await abrir({ pausado: true });
+    cairLeitura();
+    mudarStatusAnuncio.mockResolvedValue(linha());
+    fireEvent.click(botao('Reativar'));
+    expect(await screen.findByText(VELHOS)).toBeDefined();
+    expect(situacao().textContent).toBe('Voltando à lojaLeva alguns minutos.');
+  });
+
+  it('while it goes, its own button shows it, and the other one only waits', async () => {
+    await abrir({ pausado: true });
+    mudarStatusAnuncio.mockReturnValue(adiada<RespostaAnuncioStatusLi>().promessa);
+    fireEvent.click(botao('Reativar'));
+    const gira = (nome: string) => botao(nome).hasAttribute('data-loading');
+    expect(['Pausar', 'Reativar'].map(gira)).toEqual([false, true]);
+  });
+
   it('goes at once, with no dialog', async () => {
     await abrir({ pausado: true });
     anuncio.mockResolvedValue(cartao(rodando(reativar)));
@@ -754,6 +824,30 @@ describe('the end of a click', () => {
     await clicar(new LojaIntegradaClientNetworkError());
     expect(resultado().textContent).toBe('');
     expect(situacao().textContent).not.toContain('Vinculado');
+  });
+
+  it('a refusal whose read fails leaves the situation as it was', async () => {
+    await abrir();
+    cairLeitura();
+    await clicar(linha({ resultado: falha }));
+    expect(resultado().textContent).toBe('Frase da linha.');
+    expect(situacao().textContent).toContain('Vinculado');
+    expect(screen.getByText(VELHOS)).toBeDefined();
+  });
+
+  it('a bug of ours is no doubt about the store: it escapes, and the buttons come back', async () => {
+    const escapou = vi.fn();
+    process.on('unhandledRejection', escapou);
+    try {
+      await abrir();
+      await clicar(new RangeError('bug'));
+      await waitFor(() =>
+        expect(escapou).toHaveBeenCalledWith(expect.any(RangeError), expect.anything()),
+      );
+      expect(resultado().textContent).toBe('');
+    } finally {
+      process.off('unhandledRejection', escapou);
+    }
   });
 
   it('a lost answer whose read fails too is a doubt: the card on screen is no proof', async () => {
@@ -1040,6 +1134,32 @@ describe('Desvincular', () => {
     expect(anuncio).toHaveBeenCalledTimes(2);
     await atualizar();
     expect(resultado().textContent).toBe('');
+  });
+
+  it('the dialog opens on Cancelar: an Enter unlinks nothing', async () => {
+    await abrir();
+    const { dialogo } = await pedir();
+    const cancelar = within(dialogo).getByRole('button', { name: 'Cancelar' });
+    await waitFor(() => expect(document.activeElement).toBe(cancelar));
+  });
+
+  it('a bug of ours says nothing about the links: it escapes, and the dialog can be closed', async () => {
+    const escapou = vi.fn();
+    process.on('unhandledRejection', escapou);
+    try {
+      await abrir();
+      desvincularAnuncio.mockRejectedValue(new RangeError('bug'));
+      const { dialogo, confirmar } = await pedir();
+      fireEvent.click(confirmar);
+      await waitFor(() =>
+        expect(escapou).toHaveBeenCalledWith(expect.any(RangeError), expect.anything()),
+      );
+      expect(resultado().textContent).toBe('');
+      fireEvent.click(within(dialogo).getByRole('button', { name: 'Cancelar' }));
+      expect(screen.queryByRole('dialog')).toBeNull();
+    } finally {
+      process.off('unhandledRejection', escapou);
+    }
   });
 
   it('nothing was left to unlink', async () => {

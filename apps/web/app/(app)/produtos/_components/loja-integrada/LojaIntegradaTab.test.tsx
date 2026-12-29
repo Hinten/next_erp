@@ -145,7 +145,11 @@ describe('before any store is asked', () => {
     await waitFor(() => expect(temCartao()).toBe(true));
   });
 
-  it('a variation’s page leads to the main product and reads nothing', async () => {
+  it.each([
+    ['who may read the contas', [PERM.integracao.read]],
+    ['who may not: the link needs no permission', []],
+  ])('a variation’s page leads to the main product and reads nothing, for %s', async (_c, bits) => {
+    h.bits = new Set(bits);
     montar({ produto: { ...PRINCIPAL, paiId: 'prod-raiz' } });
     expect(screen.getByRole('alert').textContent).toBe(
       'O anúncio da Loja Integrada fica no produto principal. Abrir o produto principal',
@@ -172,6 +176,16 @@ describe('before any store is asked', () => {
           'Integrações.',
       ),
     ).toBeDefined();
+    await nadaLido();
+  });
+
+  it('without the read permission in such a build: the permission is what to ask for', async () => {
+    h.bits = new Set();
+    h.client = null;
+    h.indisponivel = 'inseguro';
+    montar();
+    expect(screen.getByText(/o seu cargo precisa da permissão de leitura/)).toBeDefined();
+    expect(screen.queryByRole('alert')).toBeNull();
     await nadaLido();
   });
 
@@ -219,6 +233,8 @@ describe('which contas get a card', () => {
         loja('conta-0', 'Loja Parada', { ativo: false }),
         ...DUAS,
         loja('conta-3', 'Outro Canal', { tipo: INTEGRACAO_TIPO.shopee }),
+        // A raw document that does not say whether it is active.
+        loja('conta-4', 'Loja Sem Estado', { ativo: undefined }),
       ]);
     montar();
     await waitFor(() => expect(temCartao()).toBe(true));

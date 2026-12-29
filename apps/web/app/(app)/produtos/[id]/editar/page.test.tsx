@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen } from '@testing-library/react';
 import { initializeApp } from 'firebase/app';
 import { getFirestore, queryEqual, type Query } from 'firebase/firestore';
+import { FormProvider, useForm } from 'react-hook-form';
 import { buildQuery, limit, whereEqual } from '@delfrance/data';
 import { AfterSaveBlockedError, type FieldConfig, type FieldRenderProps } from '@delfrance/ui';
 import { CAMPO_MUDANCAS_REFERENCIAS, CAMPO_REFERENCIAS } from '@/lib/produtos/fotosReferencia';
@@ -42,6 +43,7 @@ import { MENSAGEM_RASCUNHO_SHOPEE_PENDENTE } from '@/lib/produtos/rascunhoShopee
  */
 
 interface Capturado {
+  title?: ReactNode;
   schema?: { shape: Record<string, unknown> };
   sections?: string[];
   excludedFields?: string[];
@@ -307,6 +309,30 @@ it('opens with the product settings in Dados gerais and ends with Histórico', (
   });
 });
 
+it('the heading names the produto only once its own document is there', () => {
+  function Cabecalho() {
+    const form = useForm({ defaultValues: { nome: 'Camisa', sku: 'SKU-A' } });
+    return <FormProvider {...form}>{capturado().title}</FormProvider>;
+  }
+  const titulo = () => {
+    const { container, unmount } = render(
+      <MantineTestProvider>
+        <Cabecalho />
+      </MantineTestProvider>,
+    );
+    const texto = container.querySelector('h2')?.textContent;
+    unmount();
+    return texto;
+  };
+  h.docs.set('produtos/p1', { nome: 'Camisa', sku: 'SKU-A', paiId: null });
+  const atualizar = montar();
+  expect(titulo()).toBe('Editar Camisa - SKU-A');
+  // The last produto's document is still in hand.
+  h.carregandoDoc = true;
+  atualizar();
+  expect(titulo()).toBe('Editar produto');
+});
+
 describe('direct variation editing', () => {
   const parent = { nome: 'Camiseta', sku: 'shopee', filhoUnicoId: 'p1', paiId: null };
   const child = { nome: 'Camiseta', sku: 'shopee-UN', paiId: 'root' };
@@ -440,8 +466,8 @@ describe('produtos/[id]/editar — the Loja Integrada tab (step 11)', () => {
   it('hands the tab the main product, the names and SKUs', () => {
     h.docs.set('produtos/p1', { nome: 'Camisa', sku: 'SKU-A', paiId: null, ehKit: false });
     h.filhos = [
-      { id: 'f1', data: { nome: 'Camisa M', sku: 'SKU-A-M', paiId: 'p1' } },
-      { id: 'f2', data: { nome: 'Camisa G', paiId: 'p1' } },
+      { id: 'prod-filho-1', data: { nome: 'Camisa M', sku: 'SKU-A-M', paiId: 'p1' } },
+      { id: 'prod-filho-2', data: { nome: 'Camisa G', paiId: 'p1' } },
     ];
     montar();
     expect(abaLi()).toEqual({
@@ -449,8 +475,8 @@ describe('produtos/[id]/editar — the Loja Integrada tab (step 11)', () => {
       db,
       produto: { paiId: null, nome: 'Camisa', sku: 'SKU-A' },
       filhos: [
-        { id: 'f1', nome: 'Camisa M', sku: 'SKU-A-M' },
-        { id: 'f2', nome: 'Camisa G', sku: null },
+        { id: 'prod-filho-1', nome: 'Camisa M', sku: 'SKU-A-M' },
+        { id: 'prod-filho-2', nome: 'Camisa G', sku: null },
       ],
     });
   });
@@ -463,24 +489,32 @@ describe('produtos/[id]/editar — the Loja Integrada tab (step 11)', () => {
 
   it('a stored rename reaches the tab, the main product’s and a variation’s', () => {
     h.docs.set('produtos/p1', { nome: 'Camisa', sku: 'SKU-A', paiId: null });
-    h.filhos = [{ id: 'f1', data: { nome: 'Camisa M', sku: 'SKU-A-M', paiId: 'p1' } }];
+    h.filhos = [{ id: 'prod-filho-1', data: { nome: 'Camisa M', sku: 'SKU-A-M', paiId: 'p1' } }];
     const atualizar = montar();
     abaLi();
     h.docs.set('produtos/p1', { nome: 'Camisa Nova', sku: 'SKU-B', paiId: null });
     atualizar();
     expect(abaLi()?.produto).toEqual({ paiId: null, nome: 'Camisa Nova', sku: 'SKU-B' });
-    h.filhos = [{ id: 'f1', data: { nome: 'Camisa Média', sku: 'SKU-B-M', paiId: 'p1' } }];
+    h.filhos = [
+      { id: 'prod-filho-1', data: { nome: 'Camisa Média', sku: 'SKU-B-M', paiId: 'p1' } },
+    ];
     atualizar();
-    expect(abaLi()?.filhos).toEqual([{ id: 'f1', nome: 'Camisa Média', sku: 'SKU-B-M' }]);
+    expect(abaLi()?.filhos).toEqual([{ id: 'prod-filho-1', nome: 'Camisa Média', sku: 'SKU-B-M' }]);
   });
 
   it('a raw document (it failed its schema) hands over no name the tab would trip on', () => {
     h.docs.set('produtos/p1', { nome: 7, sku: 7001 });
-    h.filhos = [{ id: 'f1', data: { nome: null, sku: 7002, paiId: 'p1' } }];
+    h.filhos = [
+      { id: 'prod-filho-1', data: { nome: null, sku: 7002, paiId: 'p1' } },
+      { id: 'prod-filho-2', data: { nome: 8, sku: null, paiId: 'p1' } },
+    ];
     montar();
     expect(abaLi()).toMatchObject({
       produto: { paiId: null, nome: null, sku: null },
-      filhos: [{ id: 'f1', nome: null, sku: null }],
+      filhos: [
+        { id: 'prod-filho-1', nome: null, sku: null },
+        { id: 'prod-filho-2', nome: null, sku: null },
+      ],
     });
   });
 

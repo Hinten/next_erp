@@ -141,6 +141,13 @@ describe('situacaoDoCartaoLi', () => {
       'Frase do backend.',
     ],
     [
+      'that document, though it says a job runs',
+      { ...rodando(enviar), codigo: CODIGO_ANUNCIO_ILEGIVEL_LI, mensagem: 'Frase do backend.' },
+      'Registro ilegível',
+      'red',
+      'Frase do backend.',
+    ],
+    [
       'an Enviar runs',
       rodando(enviar),
       'Enviando',
@@ -190,6 +197,13 @@ describe('situacaoDoCartaoLi', () => {
       `${ENVIO_PAROU} ${SEM_LINK}`,
     ],
     [
+      'a Pausar stopped over a link problem: the product may still be on sale',
+      { ...parou(pausar), vinculos: [quebrado(PAI)] },
+      'Parou sem terminar',
+      'orange',
+      PAUSA_PAROU,
+    ],
+    [
       'a Pausar stopped and the product was unlinked',
       { ...parou(pausar), vinculos: NENHUM },
       'Sem vínculo',
@@ -203,6 +217,22 @@ describe('situacaoDoCartaoLi', () => {
       'Vínculo com problema',
       'orange',
       PAI_QUEBRADO,
+      true,
+    ],
+    [
+      'the main product’s link has a problem, so nobody knows whether its first send ended',
+      { primeiraTerminada: false, vinculos: [quebrado(PAI), ligado(FILHO, 501)] },
+      'Vínculo com problema',
+      'orange',
+      PAI_QUEBRADO,
+      true,
+    ],
+    [
+      'a variation’s link has one and the main product is in the trash',
+      { vinculos: [ligado(PAI, 500, true), quebrado(FILHO)] },
+      'Vínculo com problema',
+      'orange',
+      FILHO_QUEBRADO,
       true,
     ],
     [
@@ -231,6 +261,20 @@ describe('situacaoDoCartaoLi', () => {
     ],
 
     ['an Enviar failed', falhou(enviar), 'O envio não terminou', 'red', null],
+    [
+      'an Enviar failed on a product in the trash: its own reason first',
+      { ...falhou(enviar), vinculos: [ligado(PAI, 500, true)] },
+      'O envio não terminou',
+      'red',
+      null,
+    ],
+    [
+      'the first Enviar failed before it showed the product',
+      { ...falhou(enviar), primeiraTerminada: false },
+      'O envio não terminou',
+      'red',
+      null,
+    ],
     [
       'an Enviar left items behind',
       falhou(enviar, COM_PROBLEMAS),
@@ -286,6 +330,20 @@ describe('situacaoDoCartaoLi', () => {
 
     ['a test ended', { estado: simulado, acao: enviar }, 'Teste terminado', 'gray', TESTE],
     [
+      'a test ended on a product in the trash',
+      { estado: simulado, acao: enviar, vinculos: [ligado(PAI, 500, true)] },
+      'Teste terminado',
+      'gray',
+      TESTE,
+    ],
+    [
+      'a test ended on a product its first send did not show',
+      { estado: simulado, acao: enviar, primeiraTerminada: false },
+      'Teste terminado',
+      'gray',
+      TESTE,
+    ],
+    [
       'a test of a pause ended on a product the ERP paused before',
       { estado: simulado, acao: pausar, pausado: true },
       'Teste terminado',
@@ -319,6 +377,20 @@ describe('situacaoDoCartaoLi', () => {
     [
       'the store’s product in the trash, over an Enviar that ended well',
       { estado: concluido, acao: enviar, vinculos: [ligado(PAI, 500, true)] },
+      'Na lixeira da loja',
+      'orange',
+      NA_LIXEIRA,
+    ],
+    [
+      'in the trash and paused: a Reativar would not bring it back',
+      { pausado: true, vinculos: [ligado(PAI, 500, true)] },
+      'Na lixeira da loja',
+      'orange',
+      NA_LIXEIRA,
+    ],
+    [
+      'in the trash before its first send showed it',
+      { primeiraTerminada: false, vinculos: [ligado(PAI, 500, true)] },
       'Na lixeira da loja',
       'orange',
       NA_LIXEIRA,
@@ -415,6 +487,11 @@ describe('the buttons', () => {
       { ...rodando(enviar), vinculos: NENHUM },
       [pausar],
     ],
+    [
+      'no link while a Pausar stops that create: it stays, and says why it is off',
+      { ...rodando(pausar), vinculos: NENHUM },
+      [pausar],
+    ],
     ['only a variation linked', { vinculos: [semLink(PAI), ligado(FILHO, 501)] }, ['desvincular']],
     [
       'only a variation’s link, with a problem',
@@ -480,6 +557,16 @@ describe('the buttons', () => {
       { pausar: ANTES, reativar: ANTES, desvincular: null },
     ],
     [
+      'the main product’s link has one, so its first send is not known to have ended',
+      { vinculos: [quebrado(PAI)], primeiraTerminada: false },
+      { pausar: ANTES, reativar: ANTES, desvincular: null },
+    ],
+    [
+      'the main product’s link has one while a Pausar runs: the pause is what to wait for',
+      { ...rodando(pausar), vinculos: [quebrado(PAI)] },
+      { pausar: 'A pausa já está em andamento.', reativar: ESPERE, desvincular: ESPERE },
+    ],
+    [
       'the main product’s link has one while an Enviar runs: the backend refuses the pause too',
       { ...rodando(enviar), vinculos: [quebrado(PAI)] },
       { pausar: ANTES, reativar: ESPERE, desvincular: ESPERE },
@@ -540,6 +627,11 @@ describe('after a click', () => {
   ])('aposAcaoIncertaLi: %s', (_caso, depois, esperado) => {
     expect(aposAcaoIncertaLi(antes, depois, pausar)).toBe(esperado);
   });
+
+  it('aposAcaoIncertaLi: the first action ever on this product ended meanwhile', () => {
+    const depois = cartao({ estado: concluido, acao: pausar, atualizadoEm: 2_000 });
+    expect(aposAcaoIncertaLi(cartao(), depois, pausar)).toBeNull();
+  });
 });
 
 describe('intervaloDoCartaoLi', () => {
@@ -559,6 +651,7 @@ describe('intervaloDoCartaoLi', () => {
       false,
     ],
     ['a job ran and the backend fails', { status: 'error', data: roda, error: http(503) }, 10_000],
+    ['a job ran and the backend broke', { status: 'error', data: roda, error: http(500) }, 10_000],
     [
       'a job ran and the last status below an outage came',
       { status: 'error', data: roda, error: http(499) },
