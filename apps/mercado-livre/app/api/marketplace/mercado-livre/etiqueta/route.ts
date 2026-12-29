@@ -18,6 +18,8 @@
  * `QUERY_INVALIDA` · 404 `PEDIDO_NAO_ENCONTRADO` · 409
  * `FRETE_NAO_MERCADO_LIVRE` / `FRETE_SEM_EXTERNAL_ID` / `ML_CONTA_INATIVA` /
  * `ML_INVOICE_PENDING` (NF-e not uploaded to ML yet) /
+ * `ML_ETIQUETA_EM_PROCESSAMENTO` (ML still says `invoice_pending` but already
+ * holds this pedido's NF-e: nothing to send, only to wait) /
  * `ML_ETIQUETA_AGENDADA` (ML holds the shipment for a later day — `pending`/
  * `buffered`; carries `liberacaoEm`, and the NF-e upload is already scheduled
  * for then, see `lib/marketplace/nfe/nfeUpload.ts`) /
@@ -25,6 +27,7 @@
  * conta/token/network errors map via `respond.ts`.
  */
 import { NextResponse } from 'next/server';
+import type { Firestore } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { INTEGRACAO_FRETE, idFromRef } from '@delfrance/schemas';
 import { pedidoCollection } from '@delfrance/data/admin/collections';
@@ -41,6 +44,7 @@ import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
 import { getAdminFirestore } from '@/lib/firebase/admin';
 import { loadMercadoLivreContext } from '@/lib/marketplace/core/mercadoLivre';
 import { isMercadoLivreError, mercadoLivreErrorResponse } from '@/lib/marketplace/core/respond';
+import { chavesDeVendaDoPedido, lerNotaNoEnvio } from '@/lib/marketplace/nfe/notaNoEnvio';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -128,6 +132,39 @@ async function etiquetaAgendada(
         'A NF-e será enviada automaticamente; imprima a etiqueta a partir desse horário.',
       code: 'ML_ETIQUETA_AGENDADA',
       liberacaoEm: new Date(liberacaoMs).toISOString(),
+    },
+    { status: 409 },
+  );
+}
+
+/**
+ * 409 `ML_ETIQUETA_EM_PROCESSAMENTO` when ML refuses the label with
+ * `invoice_pending` although it already holds this pedido's NF-e; `null` for
+ * anything else, a failed read included, so the caller keeps asking for the
+ * note. The distinct code matters: `ML_INVOICE_PENDING` makes the browser
+ * re-send the NF-e and wait 15 s.
+ */
+async function etiquetaEmProcessamento(
+  db: Firestore,
+  api: MercadoLivreApi,
+  pedidoId: string,
+  shipmentId: string,
+): Promise<NextResponse | null> {
+  const chaves = await chavesDeVendaDoPedido(db, pedidoId);
+  if (chaves.length === 0) return null;
+  try {
+    if ((await lerNotaNoEnvio(api, shipmentId, chaves)).situacao !== 'mesma') return null;
+  } catch (err) {
+    if (isMercadoLivreError(err)) return null;
+    throw err;
+  }
+  return NextResponse.json(
+    {
+      error:
+        'O Mercado Livre já recebeu a NF-e deste envio, mas ainda não liberou a etiqueta. ' +
+        'Não é preciso reenviar a nota: tente imprimir de novo mais tarde. Se demorar, fale com ' +
+        `o suporte do Mercado Livre e informe o envio ${shipmentId}.`,
+      code: 'ML_ETIQUETA_EM_PROCESSAMENTO',
     },
     { status: 409 },
   );
@@ -246,6 +283,9 @@ export async function GET(req: Request): Promise<NextResponse> {
     // failure instead of the actionable 409.
     if (err instanceof MercadoLivreLabelUnavailableError) {
       if (err.mlMessage.includes('invoice_pending')) {
+        const emProcessamento =
+          api == null ? null : await etiquetaEmProcessamento(db, api, pedidoId, shipmentId);
+        if (emProcessamento != null) return emProcessamento;
         return NextResponse.json(
           {
             error:

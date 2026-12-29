@@ -2,7 +2,7 @@ import { inflateRawSync } from 'node:zlib';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextResponse } from 'next/server';
 import { PERM } from '@delfrance/auth';
-import { ESTADO_FRETE, ESTADO_PEDIDO, INTEGRACAO_FRETE } from '@delfrance/schemas';
+import { ESTADO_FRETE, ESTADO_NFE, ESTADO_PEDIDO, INTEGRACAO_FRETE } from '@delfrance/schemas';
 
 // verifyCaller / loadMercadoLivreContext / the ML api factory are mocked; the
 // route's own logic (query validation, the strict pedido ladder, byte sniffing,
@@ -12,20 +12,28 @@ const h = vi.hoisted(() => ({
   verifyCaller: vi.fn(),
   get: vi.fn(),
   docPaths: [] as string[],
+  getNfes: vi.fn(),
+  colPaths: [] as string[],
   loadCtx: vi.fn(),
   getLabels: vi.fn(),
   getShipment: vi.fn(),
+  getInvoice: vi.fn(),
   apiConfigs: [] as Array<{
     getAccessToken: () => Promise<string>;
     onAccessTokenRejected?: (token: string) => void;
   }>,
 }));
 
-// Fake Firestore exposing only the collection().doc().get() chain the route
-// exercises — the real pedidoCollection handle resolves the path against it.
+// Fake Firestore exposing only the two reads the route makes: the pedido doc and,
+// after an `invoice_pending` refusal, the pedido's nfev4 collection. The real
+// handles resolve the paths against it.
 vi.mock('@/lib/firebase/admin', () => ({
   getAdminFirestore: () => ({
     collection: (path: string) => ({
+      get: () => {
+        h.colPaths.push(path);
+        return h.getNfes();
+      },
       doc: (id: string) => ({
         get: () => {
           h.docPaths.push(`${path}/${id}`);
@@ -58,7 +66,11 @@ vi.mock('@delfrance/integrations-mercado-livre', async (importActual) => {
       onAccessTokenRejected?: (token: string) => void;
     }) => {
       h.apiConfigs.push(config);
-      return { getShipmentLabels: h.getLabels, getShipment: h.getShipment };
+      return {
+        getShipmentLabels: h.getLabels,
+        getShipment: h.getShipment,
+        getShipmentInvoiceData: h.getInvoice,
+      };
     },
   };
 });
@@ -222,12 +234,15 @@ const QUERY = `?pedidoId=${PEDIDO_ID}&formato=pdf`;
 beforeEach(() => {
   vi.clearAllMocks();
   h.docPaths.length = 0;
+  h.colPaths.length = 0;
   h.apiConfigs.length = 0;
   h.verifyCaller.mockResolvedValue({ caller: { uid: 'u1', permissions: undefined } });
   h.get.mockResolvedValue({ exists: true, data: () => pedidoDoc() });
   h.loadCtx.mockResolvedValue(mlContext());
   h.getLabels.mockResolvedValue({ bytes: PDF_BYTES, contentType: 'application/pdf' });
   h.getShipment.mockResolvedValue({ id: 44440001, status: 'handling', substatus: null });
+  h.getNfes.mockResolvedValue({ docs: [] });
+  h.getInvoice.mockRejectedValue(new MercadoLivreHttpError('ML 404', 404, null));
 });
 
 describe('GET /api/marketplace/mercado-livre/etiqueta', () => {
@@ -409,6 +424,94 @@ describe('GET /api/marketplace/mercado-livre/etiqueta', () => {
     const res = await GET(req(QUERY));
     expect(res.status).toBe(409);
     expect((await res.json()).code).toBe('ML_INVOICE_PENDING');
+  });
+
+  // 2026-12-29, one live shipment: ML had our note and still answered
+  // `invoice_pending`, so "send the note" was the wrong instruction.
+  describe('invoice_pending while ML already holds a note', () => {
+    // Synthetic keys: the right shape, no real issuer.
+    const CHAVE = `352612${'0'.repeat(12)}${'1'.repeat(26)}`;
+    const QUASE_IGUAL = `${CHAVE.slice(0, 43)}2`;
+    const nfeDeVenda = (over: Record<string, unknown> = {}) => ({
+      data: () => ({
+        estado: ESTADO_NFE.aprovada,
+        xml_nfe_proc:
+          `<nfeProc><NFe><infNFe versao="4.00" Id="NFe${CHAVE}"><ide><tpNF>1</tpNF>` +
+          '<tpAmb>1</tpAmb><finNFe>1</finNFe></ide></infNFe></NFe></nfeProc>',
+        ...over,
+      }),
+    });
+
+    beforeEach(() => {
+      h.getLabels.mockRejectedValue(
+        new MercadoLivreLabelUnavailableError(
+          'Etiqueta indisponível no Mercado Livre: invoice_pending',
+          'Shipment 44440001 is in invoice_pending substatus',
+        ),
+      );
+      h.getNfes.mockResolvedValue({ docs: [nfeDeVenda()] });
+      h.getInvoice.mockResolvedValue({ id: 1, status: null, fiscal_key: CHAVE });
+    });
+
+    it('our note: 409 ML_ETIQUETA_EM_PROCESSAMENTO, and says not to re-send', async () => {
+      const res = await GET(req(QUERY));
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({
+        code: 'ML_ETIQUETA_EM_PROCESSAMENTO',
+        error:
+          'O Mercado Livre já recebeu a NF-e deste envio, mas ainda não liberou a etiqueta. ' +
+          'Não é preciso reenviar a nota: tente imprimir de novo mais tarde. Se demorar, fale com ' +
+          'o suporte do Mercado Livre e informe o envio 44440001.',
+      });
+      expect(h.colPaths).toEqual([`pedidos/${PEDIDO_ID}/nfev4`]);
+      expect(h.getInvoice).toHaveBeenCalledExactlyOnceWith(SHIPMENT_ID);
+    });
+
+    it.each<[string, () => void]>([
+      [
+        'another note, one digit away (near-miss)',
+        () => h.getInvoice.mockResolvedValue({ id: 1, fiscal_key: QUASE_IGUAL }),
+      ],
+      [
+        'a note with no comparable chave',
+        () => h.getInvoice.mockResolvedValue({ id: 1, fiscal_key: null }),
+      ],
+      [
+        'no note (404)',
+        () => h.getInvoice.mockRejectedValue(new MercadoLivreHttpError('ML 404', 404, null)),
+      ],
+      [
+        'a failed question',
+        () => h.getInvoice.mockRejectedValue(new MercadoLivreHttpError('ML 500', 500, null)),
+      ],
+    ])('%s: stays ML_INVOICE_PENDING', async (_titulo, preparar) => {
+      preparar();
+      const res = await GET(req(QUERY));
+      expect(res.status).toBe(409);
+      expect((await res.json()).code).toBe('ML_INVOICE_PENDING');
+    });
+
+    it('no approved sale NF-e: stays ML_INVOICE_PENDING without asking ML', async () => {
+      h.getNfes.mockResolvedValue({ docs: [nfeDeVenda({ estado: ESTADO_NFE.gerado })] });
+      expect((await (await GET(req(QUERY))).json()).code).toBe('ML_INVOICE_PENDING');
+      expect(h.getInvoice).not.toHaveBeenCalled();
+    });
+
+    it('an unexpected error rethrows', async () => {
+      h.getInvoice.mockRejectedValue(new Error('boom'));
+      await expect(GET(req(QUERY))).rejects.toThrow('boom');
+    });
+
+    it('a printable label, or another refusal, never looks the note up', async () => {
+      h.getLabels.mockResolvedValue({ bytes: PDF_BYTES, contentType: 'application/pdf' });
+      await GET(req(QUERY));
+      h.getLabels.mockRejectedValue(
+        new MercadoLivreLabelUnavailableError('x', 'Shipment 44440001 not ready_to_print'),
+      );
+      await GET(req(QUERY));
+      expect(h.colPaths).toEqual([]);
+      expect(h.getInvoice).not.toHaveBeenCalled();
+    });
   });
 
   it('409s ML_ETIQUETA_INDISPONIVEL with the ML message for other label refusals', async () => {

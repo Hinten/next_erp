@@ -1053,8 +1053,8 @@ export type MlShipmentSla = z.infer<typeof mlShipmentSlaSchema>;
 /**
  * `POST/GET /shipments/{shipmentId}/invoice_data` — the saved invoice record
  * (JSON) ML keeps for a shipment after the NF-e XML upload (Step 12, #739).
- * Tolerant: only the identifiers + `status` the caller keys on are typed; every
- * other field ML sends (`invoice_number`, `fiscal_key`…) rides through
+ * Tolerant: only the identifiers, `status` and `fiscal_key` the callers key on
+ * are typed; every other field ML sends (`invoice_number`…) rides through
  * `.passthrough()` untyped.
  */
 export const mlShipmentInvoiceSchema = z
@@ -1062,6 +1062,12 @@ export const mlShipmentInvoiceSchema = z
     id: wireInt().nullable().optional(),
     shipment_id: wireInt().nullable().optional(),
     status: z.string().nullable().optional(),
+    /**
+     * The note's chave. ML's own examples print it both quoted and as a bare
+     * 44-digit JSON number, which no JS number holds exactly, so only the
+     * STRING form can be compared.
+     */
+    fiscal_key: z.union([z.string(), z.number()]).nullable().optional(),
   })
   .passthrough();
 export type MlShipmentInvoice = z.infer<typeof mlShipmentInvoiceSchema>;

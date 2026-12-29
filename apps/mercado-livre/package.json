@@ -25,6 +25,7 @@
     "probe:package-format": "dotenv -e ../../.env.local -- tsx scripts/probe-package-format.ts",
     "reparo:uptin": "dotenv -e ../../.env.local -- tsx scripts/reparo-uptin.ts",
     "pedidos:a-despachar": "dotenv -e ../../.env.local -- tsx scripts/pedidos-a-despachar.ts",
+    "inspect:nota-envio": "dotenv -e ../../.env.local -- tsx scripts/inspect-nota-envio.ts",
     "inspect:pedido": "dotenv -e ../../.env.local -- tsx scripts/inspect-pedido.ts",
     "dump:notificacoes": "dotenv -e ../../.env.local -- tsx scripts/dump-notificacoes.ts",
     "snapshot:produto": "dotenv -e ../../.env.local -- tsx scripts/snapshot-produto.ts",
