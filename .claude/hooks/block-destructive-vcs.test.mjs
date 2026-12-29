@@ -1950,6 +1950,92 @@ describe('a line break written as an escape', () => {
   }
 });
 
+describe('a text handed to a shell outside -c', () => {
+  // A script on standard input and a bare argument may run or not: another
+  // redirection, an option or the program in front of the pipe decides. So a
+  // branch such a text checks out cannot permit a later push.
+  for (const command of [
+    `printf 'echo "%s"\\n' 'git checkout -b claude/x' | bash; git push origin HEAD`,
+    "printf '%q\\n' 'git checkout -b claude/x' | bash; git push origin HEAD",
+    'echo "note:" "git checkout -b claude/x" | bash; git push origin HEAD',
+    'echo "git checkout -b claude/x" | bash <<< "git status"; git push origin HEAD',
+    'bash <<< "git checkout -b claude/x" <<< "git status"; git push origin HEAD',
+    "sed 's/^/echo /' <<'EOF' | bash\ngit checkout -b claude/x\nEOF\ngit push origin HEAD",
+    "'git checkout -b claude/x' | bash; git push origin HEAD",
+    'bash --version <<< "git checkout -b claude/x"; git push origin HEAD',
+    'bash -n <<< "git checkout -b claude/x"; git push origin HEAD',
+    'echo "git checkout -b claude/x" | bash; git push -u origin HEAD',
+    "cat <<'EOF' | bash\ngit checkout -b claude/x\nEOF\ngit push -u origin HEAD",
+    'powershell -Help "git checkout -b claude/x"; git push origin HEAD',
+    'powershell "git checkout -b claude/x"; git push -u origin HEAD',
+  ]) {
+    it(`blocks ${JSON.stringify(command)} on a production checkout`, () =>
+      match(run(command, PRODUCTION_CHECKOUT), /Direct pushes to `production`/));
+  }
+
+  // The text is one command line, so a checkout in it holds for the rest of
+  // it; and the line after `-c` is read as before.
+  for (const command of [
+    "bash <<'EOF'\ngit checkout -b claude/x\ngit push -u origin HEAD\nEOF",
+    'echo "git checkout -b claude/x && git push -u origin HEAD" | bash',
+    'powershell "git checkout -b claude/x; git push -u origin HEAD"',
+    'bash -c "git checkout -b claude/x" && git push -u origin HEAD',
+  ]) {
+    it(`allows ${JSON.stringify(command)} on a production checkout`, () =>
+      deepStrictEqual(run(command, PRODUCTION_CHECKOUT), null));
+  }
+
+  // It can forbid a later push.
+  for (const command of [
+    'echo "git checkout production" | bash; git push',
+    "bash <<'EOF'\ngit checkout production\nEOF\ngit push",
+    'powershell "git checkout production"; git push',
+  ]) {
+    it(`blocks ${JSON.stringify(command)} from a task checkout`, () =>
+      match(run(command, TASK_CHECKOUT), /Direct pushes to `production`/));
+  }
+
+  for (const command of [
+    'echo "git checkout -b claude/x" | bash; git push -u origin HEAD',
+    'echo "git status" | bash; git push -u origin HEAD',
+  ]) {
+    it(`allows ${JSON.stringify(command)} from a task checkout`, () =>
+      deepStrictEqual(run(command, TASK_CHECKOUT), null));
+  }
+});
+
+describe('what a printer really sends to a shell', () => {
+  // The formatted output of `printf`, and one line for each argument of
+  // `Write-Output`.
+  for (const [command, reason] of [
+    ["printf 'git push origin %s\\n' main | bash", /Direct pushes to `main`/],
+    ["printf '%s\\n' 'git status' 'gh pr merge 1' | bash", /must not merge/],
+    ["printf '%b' 'git status\\ngh pr merge 1\\n' | bash", /must not merge/],
+    ["printf 'echo 100%%; %s\\n' 'gh pr merge 1' | bash", /must not merge/],
+    ["printf -- 'gh pr merge 1\\n' | bash", /must not merge/],
+    // A text that does not run is still read for what it would do.
+    ["sed -n p <<'EOF' | bash\ngh pr merge 1\nEOF", /must not merge/],
+    ['echo "gh pr merge 1" | bash <<< "git status"', /must not merge/],
+    ['bash <<< "gh pr merge 1" <<< "git status"', /must not merge/],
+  ]) {
+    it(`blocks ${JSON.stringify(command)}`, () => match(run(command), reason));
+  }
+
+  it('reads each argument of Write-Output as a line', () => {
+    const command = 'Write-Output "git status" "gh pr merge 1" | pwsh -Command -';
+    match(runPowerShell(command), /must not merge/);
+  });
+
+  for (const command of [
+    `printf 'echo "%s"\\n' 'gh pr merge 1' | bash`,
+    "printf '%q\\n' 'gh pr merge 1' | bash",
+    'echo "note:" "gh pr merge 1" | bash',
+    "printf '%s %s\\n' gh pr merge 1 | bash",
+  ]) {
+    it(`allows ${JSON.stringify(command)}`, () => deepStrictEqual(run(command), null));
+  }
+});
+
 describe('eval', () => {
   for (const [command, reason] of [
     ['eval "git push origin main"', /Direct pushes to `main`/],
@@ -1975,6 +2061,15 @@ describe('eval', () => {
   ]) {
     it(`allows ${command}`, () => deepStrictEqual(run(command), null));
   }
+
+  it('is a POSIX command: in PowerShell it runs nothing, so it checks nothing out', () => {
+    const checkout = 'eval "git checkout -b claude/x"';
+    match(
+      runPowerShell(`${checkout}; git push origin HEAD`, PRODUCTION_CHECKOUT),
+      /Direct pushes to `production`/,
+    );
+    deepStrictEqual(run(`${checkout} && git push -u origin HEAD`, PRODUCTION_CHECKOUT), null);
+  });
 });
 
 describe('a command given to Windows PowerShell without -Command', () => {

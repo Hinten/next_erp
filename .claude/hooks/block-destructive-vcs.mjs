@@ -30,7 +30,6 @@ const POWERSHELL_FILE_FLAG = /^-f(?:i(?:le?)?)?$/i;
 const POSIX_SHELL_VALUE_FLAG = /^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file)$/;
 const POWERSHELL_VALUE_FLAG = /^-(?:ex\w*|ep|w\w*|o\w*|inp\w*|if|config\w*|settings\w*)$/i;
 // Commands whose arguments are what the next command of a pipe reads.
-const PRINTERS = new Set(['echo', 'printf', 'write-output']);
 // The letters that stand for a line break, a carriage return and a tab after
 // the escape character: a backslash inside `$'…'`, a `printf` format and
 // `echo -e`, a backtick in PowerShell.
@@ -1416,35 +1415,65 @@ function withPrintedEscapes(word) {
   );
 }
 
+// A `printf` conversion: `%s`, `%-10s`, `%.3f`, and `%%` for a percent sign.
+const PRINTF_CONVERSION = /%[-+ #0]*(?:\*|\d+)?(?:\.(?:\*|\d+)?)?([%A-Za-z])/g;
+
+/**
+ * What `printf` prints: its format, once for every round of arguments, with
+ * each conversion replaced by the next argument. `%b` reads the escapes in
+ * its argument, and `%q` quotes it, so it stays one word for the shell that
+ * reads the text.
+ */
+function printfOutput(words) {
+  const args = words[0] === '--' ? words.slice(1) : words;
+  if (args.length === 0) return '';
+  const [format, ...values] = args;
+  const text = withPrintedEscapes(format);
+  let output = '';
+  let used = 0;
+  let before;
+  do {
+    before = used;
+    output += text.replace(PRINTF_CONVERSION, (conversion, kind) => {
+      if (kind === '%') return '%';
+      const value = values[used++] ?? '';
+      if (kind === 'b') return withPrintedEscapes(value);
+      return kind === 'q' ? `'${value.replaceAll("'", String.raw`'\''`)}'` : value;
+    });
+  } while (used < values.length && used > before);
+  return output;
+}
+
 /**
  * What a command sends down a pipe, as far as its own words say: the
- * arguments of `echo`, `printf` and `Write-Output` (together and one by one),
- * a bare string, and the text redirected into it (`cat <<'EOF' | bash`).
- * The options of a POSIX `echo` (`-n`, `-e`) are not part of its text.
+ * arguments of a POSIX `echo` on one line (its options `-n` and `-e` are not
+ * part of them), the formatted output of `printf`, the arguments of
+ * `Write-Output` one to a line, a bare string, and the text redirected into
+ * the command (`cat <<'EOF' | bash`).
  */
 function printedText(tokens, heredocs, powershell) {
   const [name, ...args] = commandWords(tokens);
   if (name === undefined) return [];
   const { texts, rest } = redirectedInput(args, heredocs);
   const printer = executableName(name);
-  if (PRINTERS.has(printer)) {
+  if (printer === 'printf') texts.push(printfOutput(rest));
+  else if (printer === 'write-output' || (printer === 'echo' && powershell)) {
+    texts.push(rest.join('\n'));
+  } else if (printer === 'echo') {
     let first = 0;
-    if (printer === 'echo' && !powershell) {
-      while (first < rest.length && /^-[neE]+$/.test(rest[first])) first++;
-    }
-    const escapes =
-      printer === 'printf' || rest.slice(0, first).some((option) => option.includes('e'));
-    const words = rest.slice(first).map((word) => (escapes ? withPrintedEscapes(word) : word));
-    texts.push(words.join(' '), ...words);
+    while (first < rest.length && /^-[neE]+$/.test(rest[first])) first++;
+    const escapes = rest.slice(0, first).some((option) => option.includes('e'));
+    const text = rest.slice(first).join(' ');
+    texts.push(escapes ? withPrintedEscapes(text) : text);
   } else if (args.length === 0) texts.push(name);
   return texts;
 }
 
 /**
- * What a nested shell is given to run. `lines` are the command lines among
- * its arguments: the one after `-c` / `/c` / `-Command`, and the bare
- * argument Windows PowerShell reads as a command (`powershell "gh …"`; pwsh
- * and the POSIX shells read theirs as a script file). `input` is null unless
+ * What a nested shell is given to run. `lines` holds the command line after
+ * `-c` / `/c` / `-Command`; `bare`, the bare argument Windows PowerShell
+ * reads as a command (`powershell "gh …"`; pwsh and the POSIX shells read
+ * theirs as a script file). `input` is null unless
  * the shell reads its script from standard input (no command line and no
  * script file, `bash -s`, `pwsh -Command -`); then it lists the here-strings
  * and heredoc bodies redirected into the shell.
@@ -1459,7 +1488,7 @@ function nestedShellInput(words, name, shell, heredocs) {
   const given = end < words.length && shell.flag.test(words[end]) ? words.slice(end + 1) : null;
 
   const { texts, rest } = redirectedInput(words.slice(1, end), heredocs);
-  const lines = [];
+  const bare = [];
   let operand = false;
   let fromInput = false;
   for (let index = 0; index < rest.length; index++) {
@@ -1468,20 +1497,24 @@ function nestedShellInput(words, name, shell, heredocs) {
       if (BARE_REDIRECTION.test(arg)) index++;
     } else if ((powershell ? POWERSHELL_VALUE_FLAG : POSIX_SHELL_VALUE_FLAG).test(arg)) index++;
     else if (!(name === 'cmd' ? /^\//.test(arg) : /^[-+]/.test(arg))) {
-      if (!operand && name === 'powershell') lines.push(rest.slice(index).join(' '));
+      if (!operand && name === 'powershell') bare.push(rest.slice(index).join(' '));
       operand = true;
     } else if (!powershell && !operand && /^-[A-Za-z]*s[A-Za-z]*$/.test(arg)) fromInput = true;
   }
 
   if (given === null) {
     const file = end < words.length;
-    return { lines, input: !file && (fromInput || !operand) ? texts : null };
+    return { lines: [], bare, input: !file && (fromInput || !operand) ? texts : null };
   }
   // `-Command -` reads the command from standard input.
   if (powershell && given[0] === '-') {
-    return { lines, input: [...texts, ...redirectedInput(given.slice(1), heredocs).texts] };
+    return {
+      lines: [],
+      bare,
+      input: [...texts, ...redirectedInput(given.slice(1), heredocs).texts],
+    };
   }
-  return { lines: [...lines, given.join(' ')], input: null };
+  return { lines: [given.join(' ')], bare, input: null };
 }
 
 /**
@@ -1489,7 +1522,11 @@ function nestedShellInput(words, name, shell, heredocs) {
  * directory it is in (with `previous` and `stack` for `cd -` and `popd`);
  * `moves`, what the last `git checkout` / `git switch` in each working tree
  * did to its checked-out branch; `variables`, the ones it set to a value that
- * can be read; and `heredocs`, the heredoc bodies taken out of its text.
+ * can be read; `heredocs`, the heredoc bodies taken out of its text; and
+ * `handed`, how to take a text a nested shell is handed outside `-c` (a
+ * script on standard input, a bare argument): with `counts`, a branch it
+ * checks out is checked out for the commands after it; without, the text is
+ * only read for what it would do. `seen` records that there was such a text.
  */
 function dangerousCommand(command, context, dialect) {
   const powershell = dialect === 'powershell';
@@ -1538,14 +1575,32 @@ function dangerousCommand(command, context, dialect) {
 
     const shell = NESTED_SHELLS.get(executable);
     if (shell) {
-      const { lines, input } = nestedShellInput(words, executable, shell, context.heredocs);
-      // A script on standard input is a command line like the one after `-c`.
-      for (const line of [...lines, ...(input ?? []), ...(input ? piped : [])]) {
-        const reason = dangerousCommand(line, inside(), shell.dialect);
+      const { lines, bare, input } = nestedShellInput(
+        words,
+        executable,
+        shell,
+        context.heredocs,
+      );
+      // A script on standard input is a command line like the one after `-c`,
+      // and so is the bare argument. Whether the shell runs such a text is
+      // less sure than for `-c` (another redirection, an option, the program
+      // in front of the pipe can change it), so it is `handed`: see there.
+      const handed = [...bare, ...(input ?? []), ...(input ? piped : [])];
+      if (handed.length > 0) context.handed.seen = true;
+      const scripts = [
+        ...lines.map((text) => ({ text, nested: inside() })),
+        ...handed.map((text) => ({
+          text,
+          nested: context.handed.counts ? inside() : { ...inside(), moves: new Map(context.moves) },
+        })),
+      ];
+      for (const { text, nested } of scripts) {
+        const reason = dangerousCommand(text, nested, shell.dialect);
         if (reason) return reason;
       }
-    } else if (executable === 'eval') {
+    } else if (executable === 'eval' && !powershell) {
       // `eval` joins its arguments and runs the result here, as a command line.
+      // PowerShell has no such command, so nothing runs there.
       const reason = dangerousCommand(words.slice(1).join(' '), context, dialect);
       if (reason) return reason;
     } else if (
@@ -1603,14 +1658,24 @@ process.stdin.on('end', () => {
   }
   if (!command) process.exit(0);
 
-  const context = {
-    cwd,
-    previous: null,
-    stack: [],
-    moves: new Map(),
-    variables: new Map(),
-    heredocs: [],
+  const check = (counts) => {
+    const handed = { counts, seen: false };
+    const context = {
+      cwd,
+      previous: null,
+      stack: [],
+      moves: new Map(),
+      variables: new Map(),
+      heredocs: [],
+      handed,
+    };
+    return { reason: dangerousCommand(String(command), context, dialect), seen: handed.seen };
   };
-  const reason = dangerousCommand(String(command), context, dialect);
+  // A text handed to a shell may run or not. The command line is refused if
+  // it is refused either way, so such a text can forbid a later push (it
+  // checks out `production`) and cannot permit one (it checks out a task
+  // branch, and then does not run).
+  const first = check(true);
+  const reason = first.reason ?? (first.seen ? check(false).reason : null);
   if (reason) deny(reason);
 });
