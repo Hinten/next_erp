@@ -493,6 +493,19 @@ describe('two variations with one combination', () => {
       expect(lidas(umaDeDuas, soSistema)).toEqual([]);
       // One row is finished, and the other is not.
       expect(lidas(VALOR, { tamanho: [{ value: 'P' }, { sistema: 'BR' }] })).toEqual([]);
+      // What is missing is one more item: of the axis, or of a list inside it.
+      const doisItens = comRegras({});
+      const { tamanho } = doisItens.properties as Record<string, Objeto>;
+      const comDois = {
+        ...doisItens,
+        properties: { ...ESQUEMA.properties, tamanho: { ...tamanho, minItems: 2 } },
+      };
+      expect(lidas(comDois, { tamanho: [{ value: 'P' }] })).toEqual([]);
+      expect(lidas(comDois, { tamanho: [{ value: 'P' }, { value: 'M' }] })).toEqual(REPETIDAS);
+      const notas = comRegras({
+        properties: { ...PARTES, nota: { ...lista(PARTES), minItems: 2 } },
+      });
+      expect(lidas(notas, { tamanho: [{ value: 'P', nota: [{ value: 'a' }] }] })).toEqual([]);
       const { items } = lista(PARTES);
       const semLista = { ...items, required: ['value'] };
       const unico = { ...ESQUEMA, properties: { ...ESQUEMA.properties, tamanho: semLista } };
@@ -509,6 +522,14 @@ describe('two variations with one combination', () => {
       expect(lidas(VALOR, { tamanho: [deles, { sistema: 'US', ...EN }] })).toEqual(REPETIDAS);
       expect(lidas(VALOR, { tamanho: [deles, {}] })).toEqual(REPETIDAS);
       expect(lidas({ ...VALOR, required: ['marca'] }, inteiro)).toEqual(REPETIDAS);
+      // A part nobody can fill in here, and one of a row that is to be removed.
+      const fechado = comRegras({ required: ['value', 'sumido'], additionalProperties: false });
+      expect(lidas(fechado, inteiro)).toEqual(REPETIDAS);
+      const { items } = lista(PARTES);
+      const nota = { type: 'array', items: { ...items, required: ['value'] } };
+      const comNota = comRegras({ properties: { ...PARTES, nota } });
+      const outraLingua = [{ value: 'a' }, { sistema: 'US', ...EN }];
+      expect(lidas(comNota, { tamanho: [{ value: 'P', nota: outraLingua }] })).toEqual(REPETIDAS);
       // There, and refused.
       const curto = comRegras({ properties: { ...PARTES, value: { ...texto, maxLength: 1 } } });
       expect(lidas(curto, { tamanho: [{ value: 'PP' }] })).toEqual(REPETIDAS);
@@ -519,6 +540,16 @@ describe('two variations with one combination', () => {
       const avisos = ['combinacao-repetida aviso', 'combinacao-repetida aviso'];
       expect(lidas(codigo, { codigo: [{ sistema: 'BR' }] })).toEqual(avisos);
       expect(lidas(codigo, { codigo: [{ sistema: 'BR', value: '1' }] })).toEqual(REPETIDAS);
+    });
+
+    it('is always asked for in another row of the page', () => {
+      const membro = filho('a', { ...de('Azul', 'P'), ...soSistema }, { esquema: VALOR });
+      const { avaliacao, conferidos, projecao } = membro.ficha!;
+      const ficha = { valores: conferidos, ilegiveis: [] };
+      const daPagina = problemasLocaisAmazon({ chave: 'a', projecao, ficha, avaliacao });
+      expect(daPagina.filter(({ atributos }) => atributos.includes('tamanho'))).toMatchObject([
+        { falta: true, destino: { lugares: [['tamanho', 0, 'value']], preencher: true } },
+      ]);
     });
   });
 });
