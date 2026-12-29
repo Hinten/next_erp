@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactNode } from 'react';
+import { type ComponentProps, type ReactNode, useState } from 'react';
 import { FormProvider, useForm } from 'react-hook-form';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -30,6 +30,7 @@ import {
   LojaIntegradaClientHttpError,
   LojaIntegradaClientNetworkError,
 } from '@/lib/loja-integrada/client';
+import { SEM_RASCUNHO_LI } from '@/lib/loja-integrada/fichaAnuncio';
 import { QUERY_DEFAULT_OPTIONS } from '@/lib/query/QueryProvider';
 import { lojaIntegradaClientFalso } from '@/lib/testing/lojaIntegradaClientFalso';
 import { MantineTestProvider } from '@/lib/testing/mantine';
@@ -145,12 +146,20 @@ function FormularioDoProduto({ children }: { children: ReactNode }) {
   );
 }
 
-function montar(over: Partial<ComponentProps<typeof CartaoAnuncioLi>> = {}) {
+type PropsDoCartao = Omit<ComponentProps<typeof CartaoAnuncioLi>, 'rascunho' | 'onRascunho'>;
+
+/** What was typed is held above the card, as in the tab. */
+function CartaoComRascunho(props: PropsDoCartao) {
+  const [rascunho, setRascunho] = useState(SEM_RASCUNHO_LI);
+  return <CartaoAnuncioLi {...props} rascunho={rascunho} onRascunho={setRascunho} />;
+}
+
+function montar(over: Partial<PropsDoCartao> = {}) {
   render(
     <MantineTestProvider>
       <QueryClientProvider client={qc}>
         <FormularioDoProduto>
-          <CartaoAnuncioLi
+          <CartaoComRascunho
             contaId="conta-1"
             produtoId={PAI_LI}
             produto={{ nome: 'Camisa Exemplo', sku: 'SKU-A' }}

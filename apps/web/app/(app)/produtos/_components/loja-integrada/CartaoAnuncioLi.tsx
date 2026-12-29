@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ZodError } from 'zod';
 import {
   Alert,
@@ -99,6 +99,9 @@ export interface CartaoAnuncioLiProps {
   }[];
   /** The page holds unsaved product changes that the form around this card does not know of. */
   readonly produtoSujoForaDoFormulario: boolean;
+  /** What was typed and chosen on this card. Held above it: a card is read again, and may go. */
+  readonly rascunho: RascunhoCartaoLi;
+  readonly onRascunho: (atualizar: (antes: RascunhoCartaoLi) => RascunhoCartaoLi) => void;
 }
 
 /**
@@ -109,11 +112,16 @@ export interface CartaoAnuncioLiProps {
 export function CartaoAnuncioLi(props: CartaoAnuncioLiProps) {
   const leitura = useAnuncioLi(props.contaId, props.produtoId);
   const { card, erro, reler } = leitura;
-  // Held where the card is read, so what a click stores and what it clears are painted together.
-  const [guardado, setRascunho] = useState<RascunhoCartaoLi>(SEM_RASCUNHO_LI);
+  const { rascunho: guardado, onRascunho } = props;
+  // Drawn without what the card has outrun, and then stored without it: a later card would wake it.
+  const rascunho = card === undefined ? guardado : rascunhoVivoLi(card, guardado);
+  useEffect(() => {
+    if (card !== undefined && rascunho !== guardado) {
+      onRascunho((antes) => rascunhoVivoLi(card, antes));
+    }
+  }, [card, rascunho, guardado, onRascunho]);
+
   if (card !== undefined) {
-    const rascunho = rascunhoVivoLi(card, guardado);
-    if (rascunho !== guardado) setRascunho(rascunho);
     return (
       <OuterFormDirty>
         {(formularioSujo) => (
@@ -122,7 +130,6 @@ export function CartaoAnuncioLi(props: CartaoAnuncioLiProps) {
             card={card}
             leitura={leitura}
             rascunho={rascunho}
-            onRascunho={setRascunho}
             produtoSujo={formularioSujo || props.produtoSujoForaDoFormulario}
           />
         )}
@@ -200,8 +207,6 @@ function CartaoLidoLi({
 }: CartaoAnuncioLiProps & {
   card: RespostaAnuncioLi;
   leitura: LeituraDoAnuncioLi;
-  rascunho: RascunhoCartaoLi;
-  onRascunho: (atualizar: (antes: RascunhoCartaoLi) => RascunhoCartaoLi) => void;
   produtoSujo: boolean;
 }) {
   const { erro, reler, guardar } = leitura;

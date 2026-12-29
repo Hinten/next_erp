@@ -5,7 +5,13 @@ import { FirebaseError, initializeApp } from 'firebase/app';
 import { getFirestore } from 'firebase/firestore';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PERM } from '@delfrance/auth';
-import { INTEGRACAO_TIPO } from '@delfrance/schemas';
+import {
+  ACAO_ANUNCIO_LI,
+  ESTADO_ANUNCIO_LI,
+  INTEGRACAO_TIPO,
+  MODO_LI,
+  type RespostaAnuncioLi,
+} from '@delfrance/schemas';
 import { SectionTabs } from '@delfrance/ui';
 
 import { chaveAnuncioLi } from '@/lib/loja-integrada/useAnuncioLi';
@@ -20,7 +26,8 @@ import { LojaIntegradaTab, type LojaIntegradaTabProps } from './LojaIntegradaTab
 
 /**
  * The produto's Loja Integrada tab (master plan step 11): when a store may be asked at all, and
- * which contas get a card. The card itself is `CartaoAnuncioLi.test.tsx`. The contas come through
+ * which contas get a card, and what the page is told of the text nobody sent. The card itself is
+ * `CartaoAnuncioLi.test.tsx`; a hidden tab, `ContaTabs.persistence.test.tsx`. The contas come through
  * the app's real shared read, with Firestore doubled at its one call.
  */
 
@@ -76,16 +83,20 @@ const DUAS = [loja('conta-1', 'Loja Exemplo'), loja('conta-2', 'Loja Dois')];
 const PRINCIPAL = { paiId: null, nome: 'Camisa Exemplo', sku: 'SKU-A' };
 
 const anuncio = vi.fn<LojaIntegradaClient['anuncio']>();
+const publicarAnuncio = vi.fn<LojaIntegradaClient['publicarAnuncio']>();
+const onDirtyChange = vi.fn<(sujo: boolean) => void>();
 let qc: QueryClient;
 
 beforeEach(() => {
-  h.client = lojaIntegradaClientFalso({ anuncio });
+  h.client = lojaIntegradaClientFalso({ anuncio, publicarAnuncio });
   h.indisponivel = null;
   h.bits = new Set([PERM.integracao.read]);
   h.lendoBits = false;
   h.lerContas = () => Promise.resolve(DUAS);
   h.leiturasDeContas = 0;
   anuncio.mockReset().mockResolvedValue(respostaAnuncioLiFalsa());
+  publicarAnuncio.mockReset();
+  onDirtyChange.mockReset();
   qc = new QueryClient({
     defaultOptions: { queries: { ...QUERY_DEFAULT_OPTIONS.queries, retryDelay: 0 } },
   });
@@ -99,6 +110,7 @@ const aba = (over: Partial<LojaIntegradaTabProps> = {}) => (
     produto={PRINCIPAL}
     filhos={[{ id: FILHO_LI, nome: 'Camisa Exemplo M', sku: 'SKU-A-M' }]}
     produtoSujoForaDoFormulario={false}
+    onDirtyChange={onDirtyChange}
     {...over}
   />
 );
@@ -290,5 +302,172 @@ describe('which contas get a card', () => {
     expect(screen.getByRole('tab', { name: 'Loja Exemplo' }).getAttribute('aria-selected')).toBe(
       'true',
     );
+  });
+});
+
+describe('what was typed and not sent', () => {
+  const ESCREVE = [PERM.integracao.read, PERM.integracao.write];
+  const comTexto = (descricao: string, fichaEm: number, over: Partial<RespostaAnuncioLi> = {}) => {
+    const ficha = { categorias: null, marca: null, destaque: null, usado: null, descricao };
+    return respostaAnuncioLiFalsa({ ficha, fichaEm, atualizadoEm: fichaEm, ...over });
+  };
+  /** Of the conta on screen: the other panels are hidden. */
+  const descricao = () =>
+    screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Descrição só para esta loja' });
+  const digitar = (texto: string) => fireEvent.change(descricao(), { target: { value: texto } });
+  const clicar = (nome: string) => fireEvent.click(screen.getByRole('button', { name: nome }));
+  const irPara = async (conta: RegExp) => {
+    fireEvent.click(screen.getByRole('tab', { name: conta }));
+    await waitFor(() => expect(temCartao()).toBe(true));
+  };
+  /** Which contas' tabs say that something there was not sent. */
+  const marcadas = () => screen.getAllByRole('tab').map((t) => t.dataset.dirty === 'true');
+  /** Everything the page was told, in order. */
+  const avisos = () => onDirtyChange.mock.calls.map(([sujo]) => sujo);
+  async function relerContas(contas: () => Promise<readonly Conta[]>, zerar = false) {
+    h.lerContas = contas;
+    const filtro = { queryKey: ['integracoes'] };
+    await act(async () => {
+      await (zerar ? qc.resetQueries(filtro) : qc.refetchQueries(filtro));
+      await new Promise((pronto) => setTimeout(pronto, 0));
+    });
+  }
+  async function abrir(card = comTexto('Texto guardado.', 1_000)) {
+    h.bits = new Set(ESCREVE);
+    anuncio.mockResolvedValue(card);
+    montar();
+    await waitFor(() => expect(temCartao()).toBe(true));
+  }
+
+  it('the tab not opened yet tells the page nothing', async () => {
+    h.bits = new Set(ESCREVE);
+    render(
+      arvore(
+        <SectionTabs
+          sections={['Dados gerais', 'Loja Integrada']}
+          contents={{ 'Dados gerais': <div>dados</div>, 'Loja Integrada': aba() }}
+        />,
+      ),
+    );
+    await nadaLido();
+    expect(avisos()).toEqual([]);
+  });
+
+  it.each([
+    ['two contas', DUAS],
+    ['no conta', []],
+  ])('opened, with nothing typed: nothing to lose, said once — %s', async (_caso, contas) => {
+    h.bits = new Set(ESCREVE);
+    h.lerContas = () => Promise.resolve(contas);
+    montar();
+    await screen.findByText(contas.length > 0 ? 'Vinculado' : /Nenhuma conta ativa/);
+    if (contas.length > 0) await irPara(/Loja Dois/);
+    expect(avisos()).toEqual([false]);
+  });
+
+  it('typed in one conta, the other one opened: still not sent, and its tab says so', async () => {
+    await abrir();
+    digitar('Texto da primeira.');
+    expect(avisos()).toEqual([false, true]);
+    expect(marcadas()).toEqual([true, false]);
+    await irPara(/Loja Dois/);
+    // The second card is its own: nothing of the first one's text is here.
+    expect(descricao().value).toBe('Texto guardado.');
+    expect(marcadas()).toEqual([true, false]);
+
+    digitar('Texto da segunda.');
+    expect(marcadas()).toEqual([true, true]);
+    clicar('Desfazer alterações');
+    expect(marcadas()).toEqual([true, false]);
+    // One answer for the whole tab: the second card, clean again, does not speak for the first.
+    expect(avisos()).toEqual([false, true]);
+
+    await irPara(/Loja Exemplo/);
+    expect(descricao().value).toBe('Texto da primeira.');
+    clicar('Desfazer alterações');
+    expect(marcadas()).toEqual([false, false]);
+    expect(avisos()).toEqual([false, true, false]);
+  });
+
+  it('NEAR-MISS: an option of the next send is a choice, not typed text', async () => {
+    await abrir(comTexto('Texto guardado.', 1_000, { primeiraTerminada: false }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Mostrar na loja quando terminar' }));
+    expect(
+      screen.getByRole<HTMLInputElement>('checkbox', { name: 'Mostrar na loja quando terminar' })
+        .checked,
+    ).toBe(false);
+    expect(avisos()).toEqual([false]);
+  });
+
+  it('a send that started took it', async () => {
+    await abrir();
+    digitar('Texto novo.');
+    anuncio.mockResolvedValue(
+      comTexto('Texto novo.', 2_000, {
+        emAndamento: true,
+        estado: ESTADO_ANUNCIO_LI.executando,
+        acao: ACAO_ANUNCIO_LI.enviar,
+      }),
+    );
+    publicarAnuncio.mockResolvedValue({ execucao: 'exec-1', modo: MODO_LI.on, fichaEm: 2_000 });
+    clicar('Enviar');
+    await waitFor(() => expect(avisos()).toEqual([false, true, false]));
+    expect(marcadas()).toEqual([false, false]);
+  });
+
+  it('the same text saved by somebody else: nothing left to send, and it never comes back', async () => {
+    await abrir();
+    digitar('O mesmo texto.');
+    const ler = async (texto: string, fichaEm: number) => {
+      anuncio.mockResolvedValue(comTexto(texto, fichaEm));
+      clicar('Atualizar');
+      await waitFor(() => expect(descricao().value).toBe(texto));
+      await act(async () => {});
+    };
+    await ler('O mesmo texto.', 2_000);
+    expect(avisos()).toEqual([false, true, false]);
+    await ler('Um terceiro texto.', 3_000);
+    expect(avisos()).toEqual([false, true, false]);
+    expect(screen.queryByRole('button', { name: 'Desfazer alterações' })).toBeNull();
+  });
+
+  it('a conta no longer listed holds nobody back; listed again, its text is there', async () => {
+    await abrir();
+    digitar('Texto da primeira.');
+    await relerContas(() =>
+      Promise.resolve([loja('conta-1', 'Loja Exemplo', { ativo: false }), DUAS[1]!]),
+    );
+    expect(abas()).toEqual(['Loja Dois']);
+    expect(avisos()).toEqual([false, true, false]);
+    await relerContas(() => Promise.resolve(DUAS));
+    expect(avisos()).toEqual([false, true, false, true]);
+    await irPara(/Loja Exemplo/);
+    expect(descricao().value).toBe('Texto da primeira.');
+  });
+
+  it('while the contas are not known the text counts, and it outlives the failed read', async () => {
+    await abrir();
+    digitar('Texto da primeira.');
+    await relerContas(() => Promise.reject(new FirebaseError('unavailable', 'offline')), true);
+    expect(screen.getByText('Não foi possível ler as contas da Loja Integrada.')).toBeDefined();
+    expect(temCartao()).toBe(false);
+    expect(avisos()).toEqual([false, true]);
+    h.lerContas = () => Promise.resolve(DUAS);
+    clicar('Tentar novamente');
+    await waitFor(() => expect(temCartao()).toBe(true));
+    expect(descricao().value).toBe('Texto da primeira.');
+    expect(avisos()).toEqual([false, true]);
+  });
+
+  it('another produto starts clean: the text was of the last one', async () => {
+    h.bits = new Set(ESCREVE);
+    anuncio.mockResolvedValue(comTexto('Texto guardado.', 1_000));
+    const mudar = montar();
+    await waitFor(() => expect(temCartao()).toBe(true));
+    digitar('Texto da primeira.');
+    mudar({ produtoId: 'prod-outro' });
+    await waitFor(() => expect(temCartao()).toBe(true));
+    expect(descricao().value).toBe('Texto guardado.');
+    expect(avisos()).toEqual([false, true, false]);
   });
 });

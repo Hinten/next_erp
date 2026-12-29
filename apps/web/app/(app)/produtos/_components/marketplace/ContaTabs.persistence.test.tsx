@@ -1,9 +1,40 @@
 import { useEffect } from 'react';
-import { describe, expect, it } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MantineProvider } from '@mantine/core';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { initializeApp } from 'firebase/app';
+import { getFirestore } from 'firebase/firestore';
+import { INTEGRACAO_TIPO, MODO_LI, type RespostaPublicarLi } from '@delfrance/schemas';
+import { SectionTabs } from '@delfrance/ui';
 
+import {
+  type LojaIntegradaClient,
+  LojaIntegradaClientNetworkError,
+} from '@/lib/loja-integrada/client';
+import { QUERY_DEFAULT_OPTIONS } from '@/lib/query/QueryProvider';
+import { lojaIntegradaClientFalso } from '@/lib/testing/lojaIntegradaClientFalso';
+import { PAI_LI, respostaAnuncioLiFalsa } from '@/lib/testing/respostaAnuncioLiFalsa';
+import { LojaIntegradaTab } from '../loja-integrada/LojaIntegradaTab';
 import { ContaTabs } from './ContaTabs';
+
+const h = vi.hoisted(() => ({ client: null as LojaIntegradaClient | null }));
+vi.mock('firebase/firestore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('firebase/firestore')>()),
+  getDocs: () => {
+    const conta = (id: string, nome: string) => ({
+      id,
+      data: () => ({ nome, tipo: INTEGRACAO_TIPO.lojaIntegrada, ativo: true }),
+    });
+    return Promise.resolve({ docs: [conta('conta-1', 'Loja A'), conta('conta-2', 'Loja B')] });
+  },
+}));
+vi.mock('@/lib/loja-integrada/client', async (importActual) => ({
+  ...(await importActual<Record<string, unknown>>()),
+  useBackendLojaIntegrada: () => ({ client: h.client, indisponivel: null }),
+  useLojaIntegradaClient: () => h.client,
+}));
+vi.mock('@/lib/auth', () => ({ usePermission: () => ({ allowed: true, loading: false }) }));
 
 /**
  * ⚠️ These tests deliberately render WITHOUT `env="test"`.
@@ -76,5 +107,117 @@ describe('ContaTabs persistence', () => {
     expect(log).toEqual(['conta-a:mount', 'conta-b:mount']);
     expect(screen.getByTestId('probe-conta-a')).toBeTruthy();
     expect(screen.getByTestId('probe-conta-b')).toBeTruthy();
+  });
+});
+
+/**
+ * The Loja Integrada tab, one level up: `SectionTabs` suspends it (it is not a persistent section),
+ * so its cards stop reading while it is hidden, and React Query forgets what nobody reads. What a
+ * person typed there has to outlive both.
+ */
+describe('the Loja Integrada tab hidden behind another produto tab', () => {
+  const db = getFirestore(initializeApp({ projectId: 'demo-oculta-li' }, 'oculta-li'), 'default');
+  const anuncio = vi.fn<LojaIntegradaClient['anuncio']>();
+  const publicarAnuncio = vi.fn<LojaIntegradaClient['publicarAnuncio']>();
+  const onDirtyChange = vi.fn<(sujo: boolean) => void>();
+  const GUARDADA = {
+    ficha: {
+      categorias: null,
+      marca: null,
+      destaque: null,
+      usado: null,
+      descricao: 'Texto guardado.',
+    },
+    fichaEm: 1_000,
+    atualizadoEm: 1_000,
+    primeiraTerminada: false,
+  };
+  let qc: QueryClient;
+
+  beforeEach(() => {
+    h.client = lojaIntegradaClientFalso({ anuncio, publicarAnuncio });
+    anuncio.mockReset().mockResolvedValue(respostaAnuncioLiFalsa(GUARDADA));
+    publicarAnuncio.mockReset();
+    onDirtyChange.mockReset();
+  });
+  afterEach(() => qc.clear());
+
+  /** `gcTime`: how long a read that nobody shows is remembered. */
+  async function abrir(gcTime?: number) {
+    const { queries } = QUERY_DEFAULT_OPTIONS;
+    qc = new QueryClient({ defaultOptions: { queries: { ...queries, gcTime } } });
+    render(
+      <MantineProvider>
+        <QueryClientProvider client={qc}>
+          <SectionTabs
+            sections={['Dados gerais', 'Loja Integrada']}
+            contents={{
+              'Dados gerais': <div>dados</div>,
+              'Loja Integrada': (
+                <LojaIntegradaTab
+                  produtoId={PAI_LI}
+                  db={db}
+                  produto={{ paiId: null, nome: 'Camisa Exemplo', sku: 'SKU-A' }}
+                  filhos={[]}
+                  produtoSujoForaDoFormulario={false}
+                  onDirtyChange={onDirtyChange}
+                />
+              ),
+            }}
+          />
+        </QueryClientProvider>
+      </MantineProvider>,
+    );
+    switchTo('Loja Integrada');
+    await screen.findByRole('status', { name: 'Situação do anúncio' });
+  }
+  const descricao = () =>
+    screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Descrição só para esta loja' });
+  const mostrar = () =>
+    screen.getByRole<HTMLInputElement>('checkbox', { name: 'Mostrar na loja quando terminar' });
+  const avisos = () => onDirtyChange.mock.calls.map(([sujo]) => sujo);
+
+  it('keeps the typed text and the choice, and the page is never told that they are gone', async () => {
+    await abrir(1);
+    fireEvent.change(descricao(), { target: { value: 'Texto novo.' } });
+    fireEvent.click(mostrar());
+    switchTo('Loja B');
+    await waitFor(() => expect(anuncio).toHaveBeenLastCalledWith('conta-2', PAI_LI));
+    switchTo('Dados gerais');
+    // Hidden for longer than its reads are remembered, the one of the contas included.
+    await waitFor(() => expect(qc.getQueryCache().getAll()).toEqual([]));
+    expect(avisos()).toEqual([false, true]);
+
+    switchTo('Loja Integrada');
+    expect(screen.getByRole('status', { name: 'Carregando as contas' })).toBeTruthy();
+    await screen.findByRole('status', { name: 'Situação do anúncio' });
+    expect(descricao().value).toBe('Texto novo.');
+    expect(mostrar().checked).toBe(false);
+    expect(avisos().slice(1)).not.toContain(false);
+  });
+
+  it('a send answered while it is hidden has started when it shows again', async () => {
+    await abrir();
+    fireEvent.change(descricao(), { target: { value: 'Texto novo.' } });
+    let responder: (resposta: RespostaPublicarLi) => void = () => undefined;
+    publicarAnuncio.mockReturnValue(
+      new Promise((resolve) => {
+        responder = resolve;
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Enviar' }));
+    switchTo('Dados gerais');
+    // No read tells it from here on: what shows can only come from the answer.
+    anuncio.mockRejectedValue(new LojaIntegradaClientNetworkError());
+    await act(async () => {
+      responder({ execucao: 'exec-1', modo: MODO_LI.on, fichaEm: 2_000 });
+      await new Promise((pronto) => setTimeout(pronto, 0));
+    });
+
+    switchTo('Loja Integrada');
+    expect(screen.getByText('Enviando')).toBeTruthy();
+    expect(descricao().value).toBe('Texto novo.');
+    expect(screen.queryByRole('button', { name: 'Desfazer alterações' })).toBeNull();
+    expect(avisos()).toEqual([false, true, false]);
   });
 });

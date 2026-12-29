@@ -128,6 +128,11 @@ export function rascunhoVivoLi(
     : { ...rascunho, edicao, skuProcurado };
 }
 
+/** What the produto's save says instead of leaving the page: only the Enviar takes what was typed. */
+export const MENSAGEM_FICHA_LI_PENDENTE =
+  'A aba Loja Integrada tem alterações não enviadas: use «Enviar» ou «Desfazer alterações». O que ' +
+  'você alterou no produto já foi salvo.';
+
 /** Saved by a click that started no Enviar: a start stamps the card and the job with one clock. */
 export function digitadaENaoEnviadaLi(card: RespostaAnuncioLi): boolean {
   const { fichaEm, atualizadoEm } = card;

@@ -7,7 +7,12 @@ import { useParams, useRouter } from 'next/navigation';
 import { Alert, Anchor, Stack } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { z } from 'zod';
-import { type FieldConfig, ObjectView, stripMarkedForDeletion } from '@delfrance/ui';
+import {
+  AfterSaveBlockedError,
+  type FieldConfig,
+  ObjectView,
+  stripMarkedForDeletion,
+} from '@delfrance/ui';
 import { PERM } from '@delfrance/auth';
 import {
   type Anexo,
@@ -50,6 +55,7 @@ import {
   type MudancasReferencias,
   separarFotosArquivadas,
 } from '@/lib/produtos/fotosReferencia';
+import { MENSAGEM_FICHA_LI_PENDENTE } from '@/lib/loja-integrada/fichaAnuncio';
 import { exigirComposicaoDasVariacoes } from '@/lib/produtos/kitChildren';
 import { exigirRascunhosShopeeSalvos } from '@/lib/produtos/rascunhoShopeePendente';
 import { getFirebaseFirestore, getFirebaseStorage } from '@/lib/firebase/client';
@@ -274,6 +280,14 @@ export default function EditarProdutoPage() {
   const handleShopeeDirtyChange = useCallback((dirty: boolean) => {
     shopeeDirtyRef.current = dirty;
     setShopeeDirty(dirty);
+  }, []);
+  // What was typed in the Loja Integrada tab follows the same rules, for the same reasons: only its
+  // own «Enviar» takes it, so the flag arms the leave-guard and stops the post-save navigation.
+  const [liDirty, setLiDirty] = useState(false);
+  const liDirtyRef = useRef(false);
+  const handleLiDirtyChange = useCallback((dirty: boolean) => {
+    liDirtyRef.current = dirty;
+    setLiDirty(dirty);
   }, []);
   // The variation set the Kit tab consumes (the per-variation grid + the
   // component-picker exclusion: a kit can't contain itself or its variations).
@@ -743,7 +757,8 @@ export default function EditarProdutoPage() {
         label: SECTION_LOJA_INTEGRADA,
         section: SECTION_LOJA_INTEGRADA,
         // Self-contained tab (step 11): each click goes through apps/loja-integrada
-        // under its own permission, not under this form's `disabled`.
+        // under its own permission, not under this form's `disabled`. No flush: text
+        // typed there reaches this page through `onDirtyChange` alone (`liDirty` above).
         renderInput: () => (
           <LojaIntegradaTab
             produtoId={params.id}
@@ -751,6 +766,7 @@ export default function EditarProdutoPage() {
             produto={produtoLi}
             filhos={filhosLi}
             produtoSujoForaDoFormulario={produtoSujoForaDoFormulario}
+            onDirtyChange={handleLiDirtyChange}
           />
         ),
       },
@@ -875,6 +891,7 @@ export default function EditarProdutoPage() {
       filhosLi,
       handleMlDirtyChange,
       handleShopeeDirtyChange,
+      handleLiDirtyChange,
       produtoSujoForaDoFormulario,
     ],
   );
@@ -968,10 +985,15 @@ export default function EditarProdutoPage() {
       excludedFields={showMcp ? PRODUTO_EXCLUDED_FIELDS : EXCLUDED_SEM_MCP}
       transientFields={PRODUTO_TRANSIENT_FIELDS_EDITAR}
       // Pending Mercado Livre, independent-variation-price, per-variation kit
-      // composition and Shopee draft edits live outside this RHF form, so all
-      // four must arm the shared leave guard.
+      // composition, Shopee draft and Loja Integrada listing edits live outside
+      // this RHF form, so each of them must arm the shared leave guard.
       extraDirty={
-        mlDirty || variationPriceDirty || variationDraftDirty || kitVariacoesDirty || shopeeDirty
+        mlDirty ||
+        variationPriceDirty ||
+        variationDraftDirty ||
+        kitVariacoesDirty ||
+        shopeeDirty ||
+        liDirty
       }
       transactionWrites={(id, values, context) => {
         preparedConversionRef.current = null;
@@ -1194,6 +1216,8 @@ export default function EditarProdutoPage() {
         // because the leave-guard does not see `onSaved`'s programmatic
         // `router.replace`. An ML block above wins with its own message.
         exigirRascunhosShopeeSalvos(shopeeDirtyRef.current);
+        // The same stop for the Loja Integrada tab.
+        if (liDirtyRef.current) throw new AfterSaveBlockedError(MENSAGEM_FICHA_LI_PENDENTE);
         setAssistantResetRevision((previous) => previous + 1);
         setAssistantMarkState(undefined);
         setAssistantHandoffId(undefined);
