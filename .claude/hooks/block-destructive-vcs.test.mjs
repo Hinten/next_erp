@@ -1977,6 +1977,9 @@ describe('a PowerShell string that ends in @', () => {
     'gh pr create --title "ping @" --body @"\ngh pr merge 1\n"@',
     "git commit -m 'ping @' -m @'\ngh pr merge 1\n'@",
     'gh pr comment 1 --body say`"hi`" @"\ngh pr merge 1\n"@',
+    // An escaped quote outside a string opens none, so the here-string after
+    // it is still one, whatever quotes its body holds.
+    'gh pr comment 1 --body say`"hi @"\nit said "no; gh pr merge 1\n"@',
     'git status # note\ngh pr comment 1 --body @"\ngh pr merge 1\n"@',
     'git log --grep=#12 -1; gh pr comment 1 --body @"\ngh pr merge 1\n"@',
     'gh pr comment 1 --body @"\ngh pr merge 1',
