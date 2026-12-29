@@ -15,6 +15,7 @@ import {
   andamentoPrecoLiFalso as andamento,
   enviosPrecoLiFalsos as envios,
 } from '@/lib/testing/andamentoPrecoLiFalso';
+import { formatarInstanteJob } from '@/lib/marketplace/contaJobs/cadencia';
 import {
   INTERVALO_ANDAMENTO_PRECO_LI_MS,
   descreverFalhaAndamentoPrecoLi,
@@ -81,6 +82,22 @@ describe('the texts', () => {
       '1 preço com falha',
     ]);
     expect(t.aviso).toBeNull();
+  });
+
+  it('⭐ sending: the end foreseen, and only while it sends', () => {
+    const previstoAteMs = 1_800_000_000_000;
+    const de = (situacao: AndamentoAtualizacaoPrecoLi['situacao'], previsto: number | null) =>
+      textosAndamentoPrecoLi(
+        andamento({
+          situacao,
+          envios: envios({ total: 9, enviados: 3, pendentes: 6, previstoAteMs: previsto }),
+        }),
+      ).linhas.filter((l) => l.includes('Término previsto'));
+    expect(de(SITUACAO_ATUALIZACAO_PRECO_LI.enviando, previstoAteMs)).toEqual([
+      `Os envios saem um de cada vez. Término previsto: por volta de ${formatarInstanteJob(previstoAteMs)}.`,
+    ]);
+    expect(de(SITUACAO_ATUALIZACAO_PRECO_LI.enviando, null)).toEqual([]);
+    expect(de(SITUACAO_ATUALIZACAO_PRECO_LI.parada, previstoAteMs)).toEqual([]);
   });
 
   it('says what was held because the request may not lower', () => {

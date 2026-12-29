@@ -346,6 +346,7 @@ describe('POST …/preco/atualizar — 409 or 202', () => {
     expect(res.status).toBe(409);
     const erro = erroContaLojaIntegradaSchema.parse(await corpoDe(res));
     expect(erro.code).toBe(CODIGO_ERRO_LI.precoDrenando);
+    expect(erro.error).toContain('desta ou de outra conta da Loja Integrada');
     expect(erro.error).toContain('15/01 às 22:30 (horário de Brasília)');
     expect(h.tarefas).toEqual([]);
 

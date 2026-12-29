@@ -43,6 +43,7 @@ import {
 
 import { janelaPrecoLi } from './agendadorPreco';
 import { chaveContagemEnvioPrecoLi } from './andamentoPrecoLi';
+import { INTERVALO_SLOT_PRECO_LOTE_LI_MS } from './slotPrecoLi';
 
 /**
  * How long without a sign of life before a request reads as stopped. Past the longest honest
@@ -53,11 +54,27 @@ export const SILENCIO_PARADA_PRECO_LI_MS = 30 * 60_000;
 const maior = (...ms: readonly (number | null | undefined)[]): number =>
   Math.max(0, ...ms.map((m) => m ?? 0));
 
+/**
+ * When the sends should end: the last one's scheduled instant, or later when they run behind it —
+ * never sooner than the prices still without a result take, one per interval. `null` until one is
+ * scheduled.
+ */
+function terminoPrevistoMs(
+  run: AtualizacaoPrecoLiDoc,
+  pendentes: number,
+  agoraMs: number,
+): number | null {
+  const agendadoMs = run.ultimoEnvioPrevistoMs;
+  if (agendadoMs === null || pendentes === 0) return agendadoMs;
+  return Math.max(agendadoMs, agoraMs + pendentes * INTERVALO_SLOT_PRECO_LOTE_LI_MS);
+}
+
 /** The sends' counts, always adding up to `total` ({@link EnviosAtualizacaoPrecoLi}). */
 function enviosDe(
   run: AtualizacaoPrecoLiDoc,
   contagem: ContagemEnvioPrecoLi | null,
   conferenciaAcabou: boolean,
+  agoraMs: number,
 ): EnviosAtualizacaoPrecoLi | null {
   if (run.aEnviar === null) return null;
   const n = (valor: number | undefined): number => valor ?? 0;
@@ -78,12 +95,13 @@ function enviosDe(
   // result wins, and the parts still add up.
   const naoEnfileirados = Math.max(0, Math.min(foraDaFila, run.aEnviar - comResultado));
   const total = Math.max(run.aEnviar, comResultado);
+  const pendentes = total - comResultado - naoEnfileirados;
   return {
     total,
     ...desfechos,
     naoEnfileirados,
-    pendentes: total - comResultado - naoEnfileirados,
-    previstoAteMs: run.ultimoEnvioPrevistoMs,
+    pendentes,
+    previstoAteMs: terminoPrevistoMs(run, pendentes, agoraMs),
   };
 }
 
@@ -98,7 +116,7 @@ export function situarAtualizacaoPrecoLi(p: {
   const { pedido, run, contagem, agoraMs } = p;
   const S = SITUACAO_ATUALIZACAO_PRECO_LI;
   const conferenciaAcabou = run.concluidaEmMs !== null || run.falhouEmMs !== null;
-  const envios = enviosDe(run, contagem, conferenciaAcabou);
+  const envios = enviosDe(run, contagem, conferenciaAcabou, agoraMs);
   const emSilencio = (desdeMs: number): boolean => agoraMs - desdeMs > SILENCIO_PARADA_PRECO_LI_MS;
 
   const decidir = (): readonly [SituacaoAtualizacaoPrecoLi, MotivoParadaPrecoLi | null] => {

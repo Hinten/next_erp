@@ -158,6 +158,38 @@ describe('sending', () => {
     });
   });
 
+  it('⭐ the end foreseen is the last scheduled send, and moves later only when the sends run behind it', () => {
+    const run = {
+      ...ENCERRADA,
+      aEnviar: 2000,
+      enfileirados: 2000,
+      ultimoEnvioPrevistoMs: T0 + 300 * MIN,
+    };
+    const previsto = (aposMs: number, enviados: number) =>
+      situar(run, { aposMs, contagem: { enviados } }).envios?.previstoAteMs;
+    expect(previsto(60 * MIN, 500)).toBe(T0 + 300 * MIN);
+    // 1 000 still to go, one every 8 s, from now.
+    expect(previsto(290 * MIN, 1000)).toBe(T0 + 290 * MIN + 8_000_000);
+    expect(previsto(400 * MIN, 2000)).toBe(T0 + 300 * MIN);
+    // NEAR MISS: nothing scheduled yet is no estimate, however many are pending.
+    expect(
+      situar({ ...run, ultimoEnvioPrevistoMs: null }, { aposMs: MIN }).envios?.previstoAteMs,
+    ).toBeNull();
+  });
+
+  it('⚠️ the conferência ending says nothing of the sends: all queued and none answered is "enviando"', () => {
+    const run = {
+      ...ENCERRADA,
+      aEnviar: 2000,
+      enfileirados: 2000,
+      ultimoEnvioPrevistoMs: T0 + 300 * MIN,
+    };
+    expect(situar(run, { aposMs: 60 * MIN })).toMatchObject({
+      situacao: 'enviando',
+      envios: { total: 2000, enviados: 0, pendentes: 2000 },
+    });
+  });
+
   it('⭐ a queue due hours from now is not a stall; silence past the last due send is — and a late result revives it', () => {
     const previsto = { ...ENCERRADA, ultimoEnvioPrevistoMs: T0 + 180 * MIN };
     expect(situar(previsto, { aposMs: 120 * MIN }).situacao).toBe('enviando');

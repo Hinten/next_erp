@@ -1152,6 +1152,8 @@ id or index, no store call. The contract is `packages/schemas/src/andamentoPreco
 - **The situation** is decided at each read from those facts (`situarAtualizacaoPrecoLi`): `aguardando`,
   `lendo`, `enviando`, `concluida`, `descartada` (with the causa of "A lost request") or `parada` —
   no sign of life for 30 minutes past the last instant a send was due.
+- **The end foreseen** (`previstoAteMs`) is the last send's scheduled instant, or now plus one
+  interval per price still without a result when the sends run behind it.
 - ⚠️ **It only observes.** Nothing that decides or sends a price reads it, and a failed progress write
   is ONE WARNING (`andamento da atualização de preços não salvo`). Residual: a count that could not be
   saved leaves its price without a result, so the request ends as `parada`; the queue's log line is

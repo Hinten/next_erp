@@ -281,7 +281,9 @@ export function textosAndamentoPrecoLi(a: AndamentoAtualizacaoPrecoLi): TextosAn
     ...linhasDaComparacao(a),
     ...linhasDosEnvios(a),
     ...(a.situacao === S.enviando && envios !== null && envios.previstoAteMs !== null
-      ? [`Último envio na fila previsto para ${formatarInstanteJob(envios.previstoAteMs)}.`]
+      ? [
+          `Os envios saem um de cada vez. Término previsto: por volta de ${formatarInstanteJob(envios.previstoAteMs)}.`,
+        ]
       : []),
   ];
 

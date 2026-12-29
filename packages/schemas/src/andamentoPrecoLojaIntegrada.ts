@@ -255,7 +255,7 @@ export const enviosAtualizacaoPrecoLiSchema = z.object({
   naoEnfileirados: contagemSchema,
   /** No result yet. */
   pendentes: contagemSchema,
-  /** MS. When the last send queued so far is due, when known. */
+  /** MS. When the sends should end, when known: the last scheduled one, later if they run behind. */
   previstoAteMs: millisSinceEpoch().nullable(),
 });
 export type EnviosAtualizacaoPrecoLi = z.infer<typeof enviosAtualizacaoPrecoLiSchema>;
