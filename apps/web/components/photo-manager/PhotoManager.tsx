@@ -32,6 +32,7 @@ import {
   IconFolderUp,
   IconGripVertical,
   IconMaximize,
+  IconPhotoOff,
   IconPhotoPlus,
   IconStar,
   IconStarFilled,
@@ -68,6 +69,7 @@ import { DELETE_MARK } from '@delfrance/ui';
 import { ARCHIVE_MARK, type FotoEditavel, semMarca } from '@/lib/produtos/fotosReferencia';
 import { chaveDeMidia, idFromRef } from './arquivoRef';
 import { FotoViewerModal } from './FotoViewerModal';
+import { UNAVAILABLE_LABEL } from './ImageViewerModal';
 import { ConversaoHeicError, prepararFotoParaEnvio } from './heic';
 import classes from './PhotoManager.module.css';
 
@@ -870,6 +872,17 @@ function SortableFoto({
   // function later produces the derivative.
   const original = useDocSnapshot(deriv.data ? null : originalRef);
   const url = deriv.data?.data?.url ?? original.data?.data?.url ?? null;
+  // A listener that ended in an error (the record may not be read, or the read
+  // failed) delivers nothing more, so waiting on it would spin for ever: say the
+  // photo is unavailable instead. Only the listener the card is still waiting on
+  // decides — the original's, or the derivative's when the photo names no
+  // original — and only once the derivative has answered, since it is the
+  // preferred source and may still deliver. A derivative error alone is not
+  // final: the original is then read as the fallback. Every error code reads the
+  // same on the card; the code itself goes in the placeholder's `title`, so a
+  // refusal and an outage can still be told apart.
+  const finalError = originalRef ? original.error : deriv.error;
+  const unavailable = !deriv.loading && finalError !== undefined;
 
   return (
     <Paper ref={setNodeRef} style={style} withBorder p={4} pos="relative">
@@ -909,6 +922,23 @@ function SortableFoto({
               }}
             />
           </UnstyledButton>
+        ) : unavailable ? (
+          // The card keeps its reorder, cover and remove controls below: a photo
+          // that cannot be shown can still be taken off the produto.
+          <Stack
+            align="center"
+            justify="center"
+            gap={4}
+            h={140}
+            role="img"
+            aria-label={UNAVAILABLE_LABEL}
+            title={finalError?.code}
+          >
+            <IconPhotoOff size={32} color="var(--mantine-color-gray-5)" aria-hidden />
+            <Text size="xs" c="dimmed">
+              {UNAVAILABLE_LABEL}
+            </Text>
+          </Stack>
         ) : (
           <Group justify="center" h={140}>
             <Loader size="sm" />

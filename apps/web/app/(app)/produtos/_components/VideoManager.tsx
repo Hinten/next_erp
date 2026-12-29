@@ -15,7 +15,13 @@ import {
 } from '@mantine/core';
 import { Dropzone, type FileWithPath } from '@mantine/dropzone';
 import { notifications } from '@mantine/notifications';
-import { IconArrowBackUp, IconGripVertical, IconTrash, IconVideoPlus } from '@tabler/icons-react';
+import {
+  IconArrowBackUp,
+  IconGripVertical,
+  IconTrash,
+  IconVideoOff,
+  IconVideoPlus,
+} from '@tabler/icons-react';
 import {
   closestCenter,
   DndContext,
@@ -45,6 +51,8 @@ import { buildSortableIds } from '@/components/photo-manager/PhotoManager';
 
 const VIDEO_MIME = ['video/mp4', 'video/quicktime', 'video/mpeg', 'video/x-msvideo'];
 const MAX_VIDEO_BYTES = 30 * 1024 * 1024;
+/** Accessible label for the placeholder shown when the video can't be displayed. */
+const UNAVAILABLE_LABEL = 'Vídeo indisponível';
 
 /** A `Video` plus the transient staged-deletion marker (keyed by `DELETE_MARK`). */
 type EditableVideo = Video & { [DELETE_MARK]?: boolean };
@@ -294,6 +302,12 @@ function SortableVideo({
   }, [db, video.arquivoOuterRef]);
   const snap = useDocSnapshot(ref);
   const url = snap.data?.data?.url ?? null;
+  // A listener that ended in an error (the record may not be read, or the read
+  // failed) delivers nothing more, so waiting on it would spin for ever: say the
+  // video is unavailable instead. Every error code reads the same on the card;
+  // the code itself goes in the placeholder's `title`, so a refusal and an
+  // outage can still be told apart.
+  const unavailable = snap.error !== undefined;
 
   return (
     <Paper ref={setNodeRef} style={style} withBorder p={4} pos="relative">
@@ -312,6 +326,23 @@ function SortableVideo({
               background: '#000',
             }}
           />
+        ) : unavailable ? (
+          // The card keeps its reorder and remove controls: a video that cannot
+          // be shown can still be taken off the produto.
+          <Stack
+            align="center"
+            justify="center"
+            gap={4}
+            h={160}
+            role="img"
+            aria-label={UNAVAILABLE_LABEL}
+            title={snap.error?.code}
+          >
+            <IconVideoOff size={32} color="var(--mantine-color-gray-5)" aria-hidden />
+            <Text size="xs" c="dimmed">
+              {UNAVAILABLE_LABEL}
+            </Text>
+          </Stack>
         ) : (
           <Group justify="center" h={160}>
             <Loader size="sm" />
