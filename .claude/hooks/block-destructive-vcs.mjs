@@ -756,9 +756,17 @@ function recordAssignments(tokens, variables) {
     const command = substitutedCommand(text) ?? (value.length > 1 ? text : '');
     variables.set(name.toLowerCase(), asksForBranch(command) ? CURRENT_BRANCH : text);
   };
-  const loop = (name, values) => {
-    if (values.length > 0) variables.set(name.toLowerCase(), values);
-    else variables.delete(name.toLowerCase());
+  // A loop that runs no turn leaves its variable as it was. That is sure not
+  // to happen only for a list of literal names: a list with no names runs no
+  // turn, a name the shell still expands may come out empty, and PowerShell's
+  // quotes are gone by here, so a word there may be a command with no output.
+  // In those cases what the variable held before stays as one more reading.
+  const loop = (name, values, unquoted = false) => {
+    const key = name.toLowerCase();
+    const runs = values.length > 0 && !unquoted && !values.some(expands);
+    const before = runs ? undefined : variables.get(key);
+    const names = [...(before === undefined ? [] : [before].flat()), ...values];
+    if (names.length > 0) variables.set(key, names);
   };
   const listed = (value) => value.flatMap((word) => word.split(',')).filter(Boolean);
 
@@ -788,8 +796,8 @@ function recordAssignments(tokens, variables) {
   if (words[1]?.toLowerCase() === 'in') {
     const values = listed(words.slice(2));
     const array = values.length === 1 && values[0] === '@';
-    loop(name, array ? [] : values);
-    return array ? (value) => loop(name, listed(value)) : null;
+    loop(name, array ? [] : values, true);
+    return array ? (value) => loop(name, listed(value), true) : null;
   }
   return null;
 }
@@ -808,7 +816,8 @@ function readings(variables) {
       .flatMap((reading) =>
         value.map((one) => {
           const next = new Map(reading);
-          if (expands(one)) next.delete(name);
+          // An earlier value may be the checked-out branch, which is no text.
+          if (typeof one === 'string' && expands(one)) next.delete(name);
           else next.set(name, one);
           return next;
         }),

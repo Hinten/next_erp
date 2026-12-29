@@ -2219,6 +2219,40 @@ describe('a loop over literal names', () => {
       /Direct pushes to `production`/,
     );
   });
+
+  // A loop that runs no turn leaves its variable as it was.
+  for (const [command, tool] of [
+    ['B=production; for B in; do echo skipped; done; git push origin "$B"', 'Bash'],
+    ['B=production; for B in $(ls); do echo "$B"; done; git push origin "$B"', 'Bash'],
+    ['B=production; for B in $NAMES; do echo "$B"; done; git push origin "HEAD:$B"', 'Bash'],
+    ['B=production; for B in; do :; done; for B in; do :; done; git push origin "$B"', 'Bash'],
+    ["$b = 'production'; foreach ($b in @()) { }; git push origin $b", 'PowerShell'],
+    ["$b = 'production'; foreach ($b in $names) { }; git push origin $b", 'PowerShell'],
+    ["$b = 'production'; foreach ($b in Get-Names) { }; git push origin HEAD:$b", 'PowerShell'],
+    ["$b = 'production'; foreach ($b in @(Get-Names)) { }; git push origin $b", 'PowerShell'],
+  ]) {
+    it(`blocks ${command}: the loop may run no turn`, () =>
+      match(run(command, TASK_CHECKOUT, tool), /Direct pushes to `production`/));
+  }
+
+  it('keeps the checked-out branch a variable held before a loop with no names', () => {
+    const command = 'b=$(git branch --show-current); for b in; do :; done; git push origin "$b"';
+    match(run(command, PRODUCTION_CHECKOUT), /Direct pushes to `production`/);
+    deepStrictEqual(run(command), null);
+  });
+
+  for (const [command, tool] of [
+    // Literal names: the loop runs, and the last name is what the variable holds.
+    ['B=production; for B in claude/x; do echo "$B"; done; git push origin "$B"', 'Bash'],
+    ['B=production; for B in claude/a claude/b; do git push origin "$B"; done', 'Bash'],
+    ['B=claude/x; for B in; do echo skipped; done; git push origin "$B"', 'Bash'],
+    ['B=claude/x; for B in $(ls); do echo "$B"; done; git push origin "$B"', 'Bash'],
+    ['B=production; for B in; do :; done; B=claude/x; git push origin "$B"', 'Bash'],
+    ["$b = 'claude/x'; foreach ($b in @()) { }; git push origin $b", 'PowerShell'],
+    ["$b = 'production'; foreach ($b in @()) { }; $b = 'claude/x'; git push origin $b", 'PowerShell'],
+  ]) {
+    it(`allows ${command}`, () => deepStrictEqual(run(command, TASK_CHECKOUT, tool), null));
+  }
 });
 
 describe('more ways to ask for the checked-out branch', () => {
