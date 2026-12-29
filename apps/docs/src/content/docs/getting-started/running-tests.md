@@ -138,13 +138,14 @@ afterwards — there is no shared persistent test account.
 The `emulator` project needs the Firebase Emulator Suite (JDK 21+ and
 `firebase-tools`), never a real project: `firebase.e2e.json` serves
 `apps/functions` from source. Build both apps in emulator mode, then let
-`emulators:exec` hand the emulator hosts to Playwright. `e2e-emulator.yml` is
-the reference for the exact build env:
+`emulators:exec` hand the emulator hosts to Playwright. `e2e-reusable.yml` is
+the reference for the exact build env (CI runs this project in four shards,
+`--shard=i/4`, one job each; locally one run is enough):
 
 ```bash
 pnpm --filter @delfrance/functions build
 # NEXT_PUBLIC_USE_FIREBASE_EMULATOR=true plus the demo-erp config from
-# e2e-emulator.yml's "Build web (emulator mode)" step:
+# e2e-reusable.yml's "Configure the Firebase emulators" step:
 pnpm --filter @delfrance/web exec next build
 firebase emulators:exec --config firebase.e2e.json --project demo-erp \
   --only auth,firestore,storage,functions \

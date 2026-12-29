@@ -1,7 +1,7 @@
 name: E2E (reusable)
 
 # Shared engine for the themed e2e workflows (e2e-cadastros.yml,
-# e2e-vendas.yml). Called via `workflow_call` from a thin `pull_request`
+# e2e-vendas.yml, e2e-emulator.yml). Called via `workflow_call` from a thin `pull_request`
 # caller, so it runs from the PR-head definition (it self-tests on the PR that
 # introduces it, unlike workflow_run). It builds apps/web for production,
 # serves it with `next start` (Playwright's webServer), and runs the caller's
@@ -33,8 +33,11 @@ on:
           Playwright `--shard=i/N` for a lane split across several jobs. Empty
           (the default) runs the whole selection in one job. Safe here because
           Playwright distributes whole test GROUPS and never splits one, and
-          every spec in these lanes is `test.describe.serial` — so a shard
-          boundary always falls between files, never inside a serial block.
+          nearly every spec in these lanes is `test.describe.serial` — so a
+          shard boundary falls between files, never inside a serial block. A
+          spec that is NOT serial (theme-readability.emulator) can be split
+          between shards, which is safe only because each of its tests is
+          independent: every worker seeds its own `e2ePrefix` graph.
           ⚠️ It balances by TEST COUNT, not duration.
         required: false
         default: ''
@@ -151,7 +154,14 @@ jobs:
       # to the @playwright/test version. This is a no-op when the image tag
       # matches the lockfile; it only re-fetches the browser if a Playwright bump
       # outruns the tag. When upgrading @playwright/test, bump the
-      # `container.image` tag above to match.
+      # `container.image` tag above to match; ci-lane-gates.test.js asserts it.
+      #
+      # ⚠️ Do NOT add `playwright install-deps` or `--with-deps` here. The image
+      # already carries those libraries, so apt would add nothing except a fresh
+      # dependency on the Ubuntu archive being reachable — which, on the bare
+      # runner, cost the emulator lane a red gate on 2026-08-27 (a 403 from an
+      # unrelated apt source) and two CANCELLED ones on 2026-11-11 (the archive's
+      # DNS). ci-lane-gates.test.js fails on any apt-backed install in this job.
       - name: Ensure Chromium matches the lockfile
         run: pnpm --filter @delfrance/web exec playwright install chromium
 
@@ -174,6 +184,12 @@ jobs:
             echo 'NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=demo-erp.appspot.com'
             echo 'NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=000000000000'
             echo 'NEXT_PUBLIC_FIREBASE_APP_ID=1:000000000000:web:demo'
+            # No default in the client: an unset one fails every Mercado Pago call
+            # before any request. The `.invalid` origin never resolves;
+            # pedidos-link-pagamento.emulator's `page.route` fake answers it before
+            # DNS. Set for EVERY emulator caller, so all of them build the same
+            # bundle and can share the `nextjs-web-e2e-emulator-*` build cache.
+            echo 'NEXT_PUBLIC_MERCADO_PAGO_URL=http://mercado-pago.e2e.invalid'
           } >> "$GITHUB_ENV"
           npm i -g firebase-tools@15.38.1
 

@@ -119,10 +119,22 @@ const LANES = {
       '@delfrance/whatsapp-app',
       '@delfrance/migrations',
     ],
+    // ⚠️ The four `emulator-N` jobs are a PARTITION of the `emulator` project
+    // (`--shard=i/4`), the same relationship as e2e-vendas' two. As ONE job the
+    // suite was 13-22 min, the slowest check on every PR (measured 2026-12-29):
+    // 264 tests already saturated the runner's 4 vCPUs, so only more runners
+    // could shorten it. Certifying fewer than all four would report a lane where
+    // a quarter of the specs ran NOWHERE. Assertion 5d pins the numerators.
     jobs: [
+      { id: 'emulator-1', check: 'emulator-1 / e2e', class: 'required' },
+      { id: 'emulator-2', check: 'emulator-2 / e2e', class: 'required' },
+      { id: 'emulator-3', check: 'emulator-3 / e2e', class: 'required' },
+      { id: 'emulator-4', check: 'emulator-4 / e2e', class: 'required' },
+      // apps/whatsapp's `*.firestore.test.ts` (vitest.firestore.config.ts), on a
+      // Firestore emulator of its own. This lane is their only runner.
       {
-        id: 'e2e-emulator',
-        check: 'Emulator e2e (auth + firestore + functions)',
+        id: 'whatsapp-firestore',
+        check: 'WhatsApp Firestore suite (emulator)',
         class: 'required',
       },
     ],
@@ -1495,9 +1507,9 @@ describe('CI lanes always report', () => {
         }
         // Two gate shapes exist on purpose, and the split is by JOB COUNT, not by
         // lane family: a multi-job gate carries a `JOBS:` manifest, a single-job
-        // gate names its one job in `E2E_JOB_NAME`. The four domain lanes and
-        // e2e-vendas (sharded in two) are manifest-shaped; e2e-cadastros and
-        // e2e-emulator are single-job. Unifying the two shapes is a deliberate
+        // gate names its one job in `E2E_JOB_NAME`. The four domain lanes,
+        // e2e-vendas (sharded in two) and e2e-emulator (sharded in four) are
+        // manifest-shaped; e2e-cadastros is single-job. Unifying the two shapes is a deliberate
         // follow-up. Either way the invariant is the same: the gate must look the
         // job up by the name that job actually publishes.
         if (gate.includes('JOBS: |')) {
@@ -2068,7 +2080,7 @@ describe('CI lanes always report', () => {
   // ⚠️ PROSE IS NOT AN INVOCATION, AND IT HIDES HERE IN TWO PLACES. `jobBlocks`
   // cannot know that a trailing comment block documents the NEXT job, so prose
   // lands in the previous job's body — and e2e-reusable.yml's container note and
-  // e2e-emulator.yml's "do NOT add" warning both name `install-deps` in a
+  // its "do NOT add" warning both name `install-deps` in a
   // comment. Hence `stripComments` below. But a comment is not
   // the only prose: the retry loop used to `echo` a warning naming the very command
   // it wraps, and matching that line made this assertion pass while nothing real
@@ -2133,7 +2145,7 @@ describe('CI lanes always report', () => {
         'It now depends on every apt source on the runner image being reachable, and',
         'that has already cost a red required check (a 403 from an unrelated repo) and',
         'two CANCELLED ones (an Ubuntu archive DNS outage), none caused by the PR.',
-        'Run the job in the Playwright image instead (see e2e-emulator.yml), where the',
+        'Run the job in the Playwright image instead (see e2e-reusable.yml), where the',
         'system libraries are already there, and keep only `playwright install',
         'chromium`. If it truly cannot move, it needs the apt-source trim (in the git',
         'history of copilot-setup-steps.yml) and a `timeout` on every attempt.',
@@ -2154,11 +2166,13 @@ describe('CI lanes always report', () => {
     //     libraries are already there. So a job in the image may not run apt AT ALL.
     //   - Bump @playwright/test without the tags. `Ensure Chromium` then downloads
     //     the new browser on every run, onto an image whose system libraries were
-    //     built for the old one. There are now TWO copies of the tag, and this is
-    //     what keeps them from drifting apart.
+    //     built for the old one.
+    //
+    // ONE copy of the tag since e2e-emulator.yml became a caller of the engine
+    // (it carried a second `container:` of its own while it was a single job).
+    // A lane that grows its own browser job again adds its row here.
     const CONTAINER_JOBS = {
       '.github/workflows/e2e-reusable.yml': 'e2e',
-      '.github/workflows/e2e-emulator.yml': 'e2e-emulator',
     };
 
     /** The job-level `container` image, in either the string or the mapping form. */

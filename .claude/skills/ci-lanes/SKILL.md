@@ -52,7 +52,7 @@ Everything here exists because of these. None is obvious, all three bite.
 | --- | --- | --- |
 | e2e-cadastros | `E2E gate (cadastros)` | `web`, `functions` |
 | e2e-vendas | `E2E gate (vendas)` | `web`, `functions` |
-| e2e-emulator | `E2E gate (emulator)` | `web`, `functions` |
+| e2e-emulator | `E2E gate (emulator)` | `web`, `functions`, `whatsapp-app`, `migrations` |
 | ci-nfe | `CI gate (nfe)` | `nfe-app`, `integrations-nfe` |
 | ci-freight | `CI gate (freight)` | `melhor-envio-app`, `integrations-freight-br` |
 | ci-mercado-livre | `CI gate (mercado-livre)` | `mercado-livre-app` |
@@ -642,6 +642,44 @@ passthrough args to EVERY matched package, so that shards `@delfrance/schemas`,
 signal. Use `pnpm --filter <pkg> exec vitest run --shard=i/N`, which targets one
 workspace and exits 1 on an unknown package name (unlike `turbo run`, so the
 `--dry=json` guard the other lanes need has no equivalent hazard here).
+
+### Sharding an e2e lane: `e2e-vendas` in two, `e2e-emulator` in four — measured
+
+Both lanes call `e2e-reusable.yml` once per shard (`shard: i/N`, `run_slot`,
+`slug`, `emulator: true`), each job with its own Emulator Suite, build and
+`next start`. Assertion 5d in `ci-lane-gates.test.js` covers any lane that
+declares a `shard:`: numerators exactly 1..N, identical `projects:`, distinct
+`run_slot` and `slug`, every shard certified by the gate.
+
+`e2e-emulator` was ONE job until 2026-12-29 and the slowest check on every PR.
+Over 8 runs that day:
+
+| | one job |
+| --- | --- |
+| suite job wall | 13.4–22.4 min |
+| Playwright step (264 tests, 4 workers) | 10.7–18.8 min |
+| everything else (container, install, two builds, WhatsApp vitest) | ~3 min |
+| other lanes on the same PR | `CI test` 9.5 min, cadastros 9 min, vendas 7 min |
+
+⚠️ **The runner was already saturated**: total test time (2248–3634 s) divided
+by 4 workers equals the step's wall clock, so a worker bump buys nothing and
+only more runners help. Four is where the lane drops under the other ~9-minute
+lanes; a fifth was simulated at ~30 s more. The WhatsApp Firestore suite moved
+to its own job (`WhatsApp Firestore suite (emulator)`) at the same time.
+
+⚠️ **`--shard` balances by test COUNT, not duration**, and the tail of the
+alphabet is heavy here: `theme-readability.emulator` is 4 tests and 20–25 % of
+all test time. So the last shard is the slowest by design, not by accident.
+
+⚠️ **Never split an e2e lane by adding a Playwright project.** The workflow YAML
+comes from the merge ref and `playwright.config.ts` from the PR head, so a
+`--project=` name newer than a branch fails with "Project(s) not found" on every
+older PR until `main` is merged in. `--project=<existing> --shard=i/N` is
+understood by any head. Same skew as the scope script above.
+
+⚠️ **A caller that only delegates builds nothing itself**, so it is not a row in
+`functions-region-supplied.test.js`'s `KNOWN_BUILDERS` and has no `container:`
+for the image-pin assertion; the engine carries both.
 
 ### ⚠️ `turbo run <task>` has TWO ways to exit 0 having run nothing — and so does `pnpm`
 
