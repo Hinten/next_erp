@@ -644,8 +644,8 @@ export interface CarimbosDoLog {
 const CAMINHO_DE_ARQUIVO = /^arquivos\/([^/]+)$/;
 
 /**
- * Read a previous `--apply` run's `out/` log and list the documents it stamped:
- * the `change` lines of the field `acesso` whose `to` is `'mensagem'`, on a
+ * Read a previous `--apply` run's `out/` log and list the documents it logged
+ * as stamped: the `change` lines of the field `acesso` whose `to` is `'mensagem'`, on a
  * path `arquivos/<id>`. Every other line — skips, the report, another field,
  * a revert run's own `to: null` lines — names nothing to undo.
  *

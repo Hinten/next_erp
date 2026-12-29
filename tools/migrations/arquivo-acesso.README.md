@@ -228,9 +228,12 @@ and `filename`, because legacy object names carry a `media/` prefix those fields
 
 ### Verification
 
-- Re-run the dry-run: **L1 must be 0**, and `ja-marcado` must equal the stamps logged so far.
+- Re-run the dry-run: **L1 must be 0**, and `ja-marcado` must equal the `change` rows logged so
+  far. A higher `ja-marcado` means a stamp landed with no `change` row: see
+  [Rollback](#rollback).
 - `stamped AND named by a product` must be 0.
-- Every `change` row of the `--apply` log is one stamped document. Nothing else was written.
+- Every `change` row of the `--apply` log is one stamped document. The run wrote nothing else,
+  except a stamp whose acknowledgement was lost (see [Rollback](#rollback)).
 - With a user who has the product permissions only, the product screens show the same photos as
   before.
 
@@ -251,11 +254,30 @@ stamp is still there. A dry-run log is refused: nothing was written by that run.
 has no stamp any more, or that is gone, is skipped and never recreated. After a revert, the next
 `--apply` stamps those records again unless what points at them changed.
 
+`--revert` undoes only the rows logged as `change`. A stamp can be in the database without one,
+when the commit lands and its acknowledgement is lost:
+
+- The Admin SDK retries the commit by itself. The retry carries the old `lastUpdateTime`, so it
+  fails the guard, and the re-read finds the record stamped. The row is a `skip` with
+  `reason: "reclassificado:ja-marcado"`, the same row as for a stamp another run wrote. The log
+  cannot tell the two apart.
+- The write is rejected (the retries ran out, or the error is one the SDK does not retry). The
+  run stops with an error and the record gets no row at all. The next run counts it as
+  `ja-marcado`.
+
+Both are rare. Before a rollback, read the `reclassificado:ja-marcado` rows of the `--apply`
+log: each may be a stamp that same run wrote. To undo one, use the one-record log described
+below. Its row must be a `change` row (`kind: "change"`, `path: "arquivos/<id>"`,
+`field: "acesso"`, `to: "mensagem"`), because `--revert` does not read `skip` rows. After a run
+that ended with an error, run the dry-run and compare its `ja-marcado` count with the `change`
+rows logged so far, as under [Verification](#verification). A higher count is the number of
+stamps that have no row.
+
 **Pass only a log written for the same project.** Ids are content hashes and staging is a copy
 of production, so the same id exists in both. The first row of every log names the project the
 run read, and `--revert` refuses a log whose row names another project. To undo one record, pass
-a log holding that first row and the record's row. A log with no project row is accepted with a
-warning; check by hand that it belongs to the project.
+a log holding that first row and the record's `change` row. A log with no project row is
+accepted with a warning; check by hand that it belongs to the project.
 
 ## Writes and races
 
@@ -266,8 +288,9 @@ write is `update({ acesso: 'mensagem' }, { lastUpdateTime })` with that snapshot
   the stamp, the write is retried with the new `updateTime` (three attempts). If not, it is
   logged as `reclassificado:<verdict>`.
 - A document that vanished is `deleted`: skipped, never recreated (`update` does not create).
-- Any other error stops the run, after the stamps that landed are logged. The run is idempotent,
-  so the answer is to run it again.
+- Any other error stops the run, after the stamps the run saw land are logged. A stamp whose
+  acknowledgement was lost can be in the database with no `change` row (see
+  [Rollback](#rollback)). The run is idempotent, so the answer is to run it again.
 
 ⚠️ The reference sets are a point-in-time reading. A product reference added after the owner
 walks is not seen by that run; the precondition guards the arquivo document, not the documents
@@ -302,12 +325,13 @@ name.
 | `skip`, `reason: "ref-so-tolerante"` / `"ref-ilegivel"`                     | a product ref only the lenient reader, or no reader, understood  |
 | `skip`, `reason: "ref-fora-do-padrao"`                                      | a message media ref in neither encoding                          |
 | `skip`, `reason: "id-de-mensagem-nao-reconhecido:<verdict>"`                | a `wa_…` / `chat_<128 hex>` id the classifier does not recognise |
-| `skip`, `reason: "deleted"` / `"reclassificado:…"` / `"changed-since-read"` | a stamp that did not land, and why                               |
+| `skip`, `reason: "deleted"` / `"reclassificado:…"` / `"changed-since-read"` | a stamp the run did not see land, and why                        |
 | `skip`, `path: "(relatorio)"`, `reason: "resumo"`                           | the whole report                                                 |
 
 `produto`, `produto-por-forma`, plain `restrito-por-regra` and `ja-marcado` are counted, not
 listed: after the first pass they are almost every document. A record with an unrecognised
-message id gets its row above **besides** the row of its verdict, so it can appear twice.
+message id gets its row above **besides** the row of its verdict, so it can appear twice. A
+`reclassificado:ja-marcado` row may be a stamp this same run wrote: see [Rollback](#rollback).
 
 ## Limits
 
@@ -317,3 +341,7 @@ message id gets its row above **besides** the row of its verdict, so it can appe
 - A `sem-referencia` record in a folder the orphan sweeps do not govern (`media`, none, a
   three-segment `whatsapp/…`) is not removed by them either. L3 is the list to decide on.
 - The stamp is a field on the `arquivos` document. It does not move or change the Storage object.
+- The log holds the stamps a run saw land, not every stamp that landed. A stamp whose
+  acknowledgement was lost has no `change` row, so `--revert` does not undo it. When its write
+  was rejected no row names the record, and the dry-run counts `ja-marcado` without listing it:
+  the comparison under [Verification](#verification) says how many, not which.
