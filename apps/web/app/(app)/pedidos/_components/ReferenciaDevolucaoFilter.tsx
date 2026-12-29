@@ -17,7 +17,8 @@ const opcoes: readonly [OpcaoBusca<ModoToolbar>, ...OpcaoBusca<ModoToolbar>[]] =
     value: 'busca',
     label: 'Busca geral',
     campo: 'Buscar entradas',
-    descricao: 'Número da entrada, pedido de origem, código de rastreio ou ID do envio',
+    descricao:
+      'Número da entrada, pedido de origem, código de rastreio, ID do envio ou código da devolução',
   },
   {
     value: 'nfe',

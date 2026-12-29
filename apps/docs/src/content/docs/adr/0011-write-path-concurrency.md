@@ -243,11 +243,21 @@ twice costs money or a credential. No transaction can enclose the external act,
 and OCC arbitrates writes, not calls to someone else's API, so the tiers alone
 let two runs both perform it.
 
-That shape exists four times today in the list below, and each is a lease:
+That shape exists five times today in the list below, and each is a lease:
 
 - **Shopee token refresh** (`apps/shopee/lib/shopee/core/tokenStore.ts`) — the
   refresh token is single-use and rotating, so two instances spending it can
   burn the pair.
+- **Mercado Livre token refresh**
+  (`apps/mercado-livre/lib/marketplace/core/tokenStore.ts`) — the same shape. ML
+  was trusted to reject the second use of a refresh token; on 2026-12-25 it accepted
+  two at once and only the later pair worked. 30 s, never renewed, corrupt or
+  far-future reads as none. Its request has no timeout, so it relies on the second
+  half of condition 5. Comparing the refresh token spent is not enough here, because
+  ML may issue a second pair that kills the first: the holder of the latest turn
+  always writes, and a holder that was taken over writes only until then, leaving the
+  new lease in place. The lease lives on the `current` document; an account that has
+  only migrated documents gets one, copied from the newest, with the first lease.
 - **Access-claim propagation** (`packages/data/src/admin/cargoClaims/service.ts`)
   — a worker pages Firebase Auth custom-claim writes under a lease longer than
   its own lifetime.

@@ -134,6 +134,13 @@ export const MSG_CRIACAO_INCERTA_ADOTA_SEM_ATESTACAO =
 /** A `criarKitNativo` that is not a JSON boolean (#1912). */
 export const MSG_CRIAR_KIT_NATIVO_INVALIDO = 'criarKitNativo deve ser true ou false.';
 
+/** A `confirmarRecriarVariacoes` that is not a signature this route ever answered. */
+export const MSG_CONFIRMAR_RECRIAR_INVALIDO =
+  'confirmarRecriarVariacoes deve ser a assinatura do resumo de variações, como a rota a respondeu.';
+
+/** A `baixarPreco` that is not a JSON boolean. */
+export const MSG_BAIXAR_PRECO_INVALIDO = 'baixarPreco deve ser true ou false.';
+
 /**
  * `criarKitNativo` beside anything that names or picks another arm (#1912): the
  * intent is a native kit's FIRST create, which is always unnamed.
@@ -212,7 +219,8 @@ function lerIdOpcional(src: Record<string, unknown>, nome: string): LeituraCorpo
 /**
  * `{ integracaoId, produtoId, linkDocId?, status?, categoryId?, principal?,
  * recriar?, converterEmKit?, criarKitNativo?, confirmarSegundoAnuncio?,
- * confirmarCriacaoIncerta?, criacaoIncertaAdota? }`.
+ * confirmarCriacaoIncerta?, criacaoIncertaAdota?, confirmarRecriarVariacoes?,
+ * baixarPreco? }`.
  */
 export interface CorpoPublicar {
   readonly integracaoId: string;
@@ -270,6 +278,14 @@ export interface CorpoPublicar {
    * FRESH scan does exactly this; anything else refuses with nothing sent.
    */
   readonly criacaoIncertaAdota: readonly number[] | null;
+  /**
+   * The `assinatura` of the re-creation summary the operator confirmed
+   * (`recriarVariacoes.ts`); `null` = none, so a publish that would replace the
+   * listing's variations answers 409 with the summary instead.
+   */
+  readonly confirmarRecriarVariacoes: string | null;
+  /** "Permitir baixar preços", for that re-creation alone. Absent/`null` ⇒ `false`. */
+  readonly baixarPreco: boolean;
 }
 
 /**
@@ -350,6 +366,17 @@ function lerCriacaoIncertaAdota(
   return ok([...(bruto as number[])]);
 }
 
+/** The signature is a sha256 in hex: anything else confirms nothing we ever showed. */
+const ASSINATURA_DE_RECRIACAO = /^[0-9a-f]{64}$/;
+
+function lerAssinaturaDeRecriacao(src: Record<string, unknown>): LeituraCorpo<string | null> {
+  const bruto = src['confirmarRecriarVariacoes'];
+  if (bruto === undefined || bruto === null) return ok(null);
+  return typeof bruto === 'string' && ASSINATURA_DE_RECRIACAO.test(bruto)
+    ? ok(bruto)
+    : erro(MSG_CONFIRMAR_RECRIAR_INVALIDO);
+}
+
 export function lerCorpoPublicar(body: unknown): LeituraCorpo<CorpoPublicar> {
   const src = objeto(body);
   if (!src.ok) return src;
@@ -386,6 +413,10 @@ export function lerCorpoPublicar(body: unknown): LeituraCorpo<CorpoPublicar> {
   if (!confirmarCriacaoIncerta.ok) return confirmarCriacaoIncerta;
   const criacaoIncertaAdota = lerCriacaoIncertaAdota(src.valor);
   if (!criacaoIncertaAdota.ok) return criacaoIncertaAdota;
+  const confirmarRecriarVariacoes = lerAssinaturaDeRecriacao(src.valor);
+  if (!confirmarRecriarVariacoes.ok) return confirmarRecriarVariacoes;
+  const baixarPreco = lerFlag(src.valor, 'baixarPreco', MSG_BAIXAR_PRECO_INVALIDO);
+  if (!baixarPreco.ok) return baixarPreco;
   // The expectation QUALIFIES an attestation (§I1): alone it would mean nothing
   // the server checks, so it is refused rather than ignored.
   if (criacaoIncertaAdota.valor !== null && !confirmarCriacaoIncerta.valor) {
@@ -422,6 +453,8 @@ export function lerCorpoPublicar(body: unknown): LeituraCorpo<CorpoPublicar> {
     confirmarSegundoAnuncio: confirmarSegundoAnuncio.valor,
     confirmarCriacaoIncerta: confirmarCriacaoIncerta.valor,
     criacaoIncertaAdota: criacaoIncertaAdota.valor,
+    confirmarRecriarVariacoes: confirmarRecriarVariacoes.valor,
+    baixarPreco: baixarPreco.valor,
   });
 }
 

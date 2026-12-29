@@ -227,6 +227,29 @@ function procCom(cProds: readonly string[]): string {
   return `<nfeProc><NFe><infNFe Id="NFe" versao="4.00">${dets}</infNFe></NFe></nfeProc>`;
 }
 
+describe('ReferenciaPorItemSection — débito 09 (retorno por recusa parcial)', () => {
+  const EXIGE = /Este tipo de nota exige a referência por item.*\(SEFAZ 1038\)/;
+  const debito = (tpNFDebito: string) => ({ id: 'op', data: { finNFe: 6, tipo: 1, tpNFDebito } });
+
+  afterEach(() => {
+    mocks.operacao = undefined;
+  });
+
+  it('warns that SEFAZ refuses it with no item reference (1038), and not once it has one', () => {
+    mocks.operacao = debito('09');
+    render(<Host itens={[linha('a', 'Camiseta')]} />);
+    expect(screen.getByText(EXIGE)).toBeTruthy();
+    fireEvent.change(chaveDoItem(1), { target: { value: CHAVE } });
+    expect(screen.queryByText(EXIGE)).toBeNull();
+  });
+
+  it('NEAR-MISS: débito 06 needs no item reference', () => {
+    mocks.operacao = debito('06');
+    render(<Host itens={[linha('a', 'Camiseta')]} />);
+    expect(screen.queryByText(EXIGE)).toBeNull();
+  });
+});
+
 describe('ReferenciaPorItemSection — devolução (VC02-14, #1683)', () => {
   const DEVOLUCAO = { id: 'opDev', data: { finNFe: 4, tipo: 0 } };
 

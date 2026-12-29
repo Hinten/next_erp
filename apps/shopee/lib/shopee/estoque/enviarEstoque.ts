@@ -142,6 +142,7 @@ import {
   type AlvoDoLink,
 } from './linkEstoque';
 import type { TarefaDeEstoqueShopee } from './planoEstoque';
+import { ehParcialDeclarado } from './parcialEstoque';
 import { aplicarPiso, ehRecusaDePiso, pisoPorModelo } from './reservaPromocao';
 import type { AgendadorEstoqueShopee } from './shopeeStockTasks';
 
@@ -515,26 +516,6 @@ function classificarCodigoDeEstoque(
 
   // ---- K ----
   return { arm: 'desconhecida' };
-}
-
-/**
- * The ONE code the page documents as carrying a `failure_list` beside a
- * non-empty `error` — the whole reason `payloadNoErro` exists on this operation.
- */
-const CODIGO_PARCIAL_DECLARADO = 'error_busi_update_stock_failed';
-
-/**
- * Whether a {@link ShopeeApiPartialError} is the partial the seam declares, or
- * merely an ordinary refusal whose body happened to re-parse.
- *
- * ⚠️ The transport's flag is CODE-BLIND by design, so the class is evidence
- * that the payload survived — never evidence of what the refusal MEANS. Only
- * the declared code may take the attribution path; everything else belongs to
- * the lettered arms, which is where the conta pauses and the fingerprints live.
- */
-function ehParcialDeclarado(err: ShopeeApiPartialError): boolean {
-  const nu = shopeeCodeSemPrefixoDeModulo(err.code) ?? err.code;
-  return nu === CODIGO_PARCIAL_DECLARADO;
 }
 
 /**
