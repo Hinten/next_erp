@@ -34,7 +34,7 @@ function emBranco({ parametros, regra }: ErroFichaAmazon): boolean {
 }
 
 /** Is it only not filled in yet? */
-function soFalta(erro: ErroFichaAmazon): boolean {
+export function soFalta(erro: ErroFichaAmazon): boolean {
   const { parametros, regra } = erro;
   if (regra === R.required || emBranco(erro)) return true;
   // One of several is enough, and the error names only the missing ones.
