@@ -122,6 +122,14 @@ prefix_rule(
     not_match = ["gh secret list", "gh variable list", "gh variable get NAME"],
 )
 
+prefix_rule(
+    pattern = ["gh", "repo", ["edit", "delete"]],
+    decision = "forbidden",
+    justification = "Do not change repository settings or delete a repository; ask the repository owner.",
+    match = ["gh repo edit --visibility public", "gh repo edit", "gh repo delete o/r --yes"],
+    not_match = ["gh repo view", "gh repo list", "gh repo clone o/r"],
+)
+
 # GET is the default method, so a read never needs the flag. The hook also
 # refuses the spellings a prefix cannot express: -XPOST, --method=PUT, a method
 # given after the endpoint, and a -f/-F/--input body.

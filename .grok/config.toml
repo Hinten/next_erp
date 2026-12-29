@@ -8,7 +8,8 @@
 # branch: a push to it starts the production deploy workflows, so it is reached
 # only through a pull request (`gh pr create --base production`). `gh api` is
 # for GET requests; `gh api graphql` is not pre-approved, so it asks first.
-# Workflow dispatch, workflow switches, secrets and variables are denied.
+# Workflow dispatch, workflow switches, secrets, variables and repository
+# settings (`gh repo edit`, `gh repo delete`) are denied.
 # `gh run rerun` is neither denied nor pre-approved, so it asks first.
 
 [permission]
@@ -139,6 +140,11 @@ deny = [
   "Bash(gh variable set *)",
   "Bash(gh variable delete *)",
   "Bash(gh variable remove *)",
+  # Repository settings are the owner's.
+  "Bash(gh repo edit *)",
+  "Bash(gh repo edit)",
+  "Bash(gh repo delete *)",
+  "Bash(gh repo delete)",
   "Read(.env)",
   "Read(.env.local)",
   "Read(secrets/**)",
