@@ -98,6 +98,7 @@ const aba = (over: Partial<LojaIntegradaTabProps> = {}) => (
     db={db}
     produto={PRINCIPAL}
     filhos={[{ id: FILHO_LI, nome: 'Camisa Exemplo M', sku: 'SKU-A-M' }]}
+    produtoSujoForaDoFormulario={false}
     {...over}
   />
 );

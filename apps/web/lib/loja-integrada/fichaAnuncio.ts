@@ -19,7 +19,7 @@ import {
   textoEmBrancoLi,
 } from '@delfrance/schemas';
 
-import { aposAcaoIncertaLi, ehNovoLi, principalLi } from './anuncio';
+import { aposAcaoIncertaLi, ehNovoLi, ehVinculadoLi, principalLi } from './anuncio';
 
 /* -------------------------------------------------------------------------- */
 /*                              What a person typed                            */
@@ -97,6 +97,37 @@ export function juntarFichaLi(card: RespostaAnuncioLi, edicao: EdicaoFichaLi): E
   };
 }
 
+/** What a person typed and chose on one card, and no Enviar took yet. */
+export interface RascunhoCartaoLi {
+  readonly edicao: EdicaoFichaLi | null;
+  /** "Mostrar na loja quando terminar"; `null`: nobody touched it. */
+  readonly mostrar: boolean | null;
+  /** The SKU that "Já procurei no painel" was marked for. */
+  readonly skuProcurado: string | null;
+}
+
+export const SEM_RASCUNHO_LI: RascunhoCartaoLi = {
+  edicao: null,
+  mostrar: null,
+  skuProcurado: null,
+};
+
+/**
+ * The draft without what the card has outrun: a dead edit, and the word about a SKU the card does
+ * not ask for now. The same object when there is nothing to drop. ⚠️ To be stored, never only shown:
+ * a later card would wake both of them up, and an old "Já procurei" allows a second product.
+ */
+export function rascunhoVivoLi(
+  card: RespostaAnuncioLi,
+  rascunho: RascunhoCartaoLi,
+): RascunhoCartaoLi {
+  const edicao = edicaoVivaLi(card, rascunho.edicao);
+  const skuProcurado = rascunho.skuProcurado === card.skuIncerto ? rascunho.skuProcurado : null;
+  return edicao === rascunho.edicao && skuProcurado === rascunho.skuProcurado
+    ? rascunho
+    : { ...rascunho, edicao, skuProcurado };
+}
+
 /** Saved by a click that started no Enviar: a start stamps the card and the job with one clock. */
 export function digitadaENaoEnviadaLi(card: RespostaAnuncioLi): boolean {
   const { fichaEm, atualizadoEm } = card;
@@ -166,7 +197,7 @@ export function aposEnviarIncertoLi(
 }
 
 /* -------------------------------------------------------------------------- */
-/*                             The description that goes                       */
+/*                        The description and the photos that go               */
 /* -------------------------------------------------------------------------- */
 
 type TextoCompostoLi = Extract<DescricaoCompostaLi, { tipo: 'texto' }>;
@@ -210,4 +241,34 @@ export function resumoDaDescricaoLi(card: RespostaAnuncioLi, propria: string | n
         : 'A tabela de medidas deste produto não foi encontrada: a descrição e as fotos da loja ' +
             'ficam como estão.';
   }
+}
+
+/**
+ * What an Enviar does with the photos. `troca`: it takes away the ones the store shows, whoever put
+ * them there. Until the first send has shown the product, only the ERP's own are ever taken away.
+ */
+export function resumoDasFotosLi(card: RespostaAnuncioLi): {
+  readonly texto: string;
+  readonly troca: boolean;
+} {
+  const n = card.fotosErp;
+  const vinculado = ehVinculadoLi(principalLi(card).tipo);
+  if (vinculado && tabelaDoCartaoLi(card.tabela).tipo === 'nao-encontrada') {
+    const texto =
+      'A descrição e as fotos da loja não mudam enquanto a tabela de medidas não for encontrada.';
+    return { texto, troca: false };
+  }
+  if (n === 0) {
+    const texto = vinculado
+      ? 'Sem fotos no ERP: as da loja ficam.'
+      : 'Sem fotos no ERP: o produto vai sem foto.';
+    return { texto, troca: false };
+  }
+  if (vinculado && card.primeiraTerminada) {
+    const texto =
+      `As fotos do ERP (${String(n)}) substituem TODAS as fotos da loja, inclusive as que foram ` +
+      'postas pelo painel.';
+    return { texto, troca: true };
+  }
+  return { texto: n === 1 ? 'Vai 1 foto do ERP.' : `Vão ${String(n)} fotos do ERP.`, troca: false };
 }

@@ -22,7 +22,11 @@ import {
   edicaoVivaLi,
   editarFichaLi,
   juntarFichaLi,
+  type RascunhoCartaoLi,
+  rascunhoVivoLi,
   resumoDaDescricaoLi,
+  resumoDasFotosLi,
+  SEM_RASCUNHO_LI,
   type EdicaoFichaLi,
 } from './fichaAnuncio';
 
@@ -172,6 +176,46 @@ describe('juntarFichaLi: keep what I typed', () => {
   it('two people who typed the same leave nothing to send', () => {
     const card = guardado({ marca: 6, usado: true }, 2_000);
     expect(edicaoVivaLi(card, juntarFichaLi(card, digitar({ marca: 6 })))).toBeNull();
+  });
+});
+
+describe('rascunhoVivoLi: what the card has outrun is dropped', () => {
+  const INCERTO = cartao({ ...CARD, skuIncerto: 'SKU-A' });
+  const TUDO: RascunhoCartaoLi = {
+    edicao: digitar({ marca: 6 }),
+    mostrar: false,
+    skuProcurado: 'SKU-A',
+  };
+
+  it('nothing outrun: the very same object, so storing it again changes nothing', () => {
+    expect(rascunhoVivoLi(INCERTO, TUDO)).toBe(TUDO);
+    expect(rascunhoVivoLi(CARD, SEM_RASCUNHO_LI)).toBe(SEM_RASCUNHO_LI);
+  });
+
+  it.each<[string, RespostaAnuncioLi, Partial<RascunhoCartaoLi>]>([
+    [
+      'a dead edit',
+      cartao({ ...INCERTO, ficha: { ...GUARDADA, marca: 6 }, fichaEm: 2_000 }),
+      { edicao: null },
+    ],
+    [
+      'the word about a SKU the card no longer asks for',
+      { ...INCERTO, skuIncerto: null },
+      { skuProcurado: null },
+    ],
+    [
+      'the word about one SKU when the card asks for another',
+      { ...INCERTO, skuIncerto: 'SKU-B' },
+      { skuProcurado: null },
+    ],
+  ])('%s goes, and the rest stays', (_caso, card, saiu) => {
+    expect(rascunhoVivoLi(card, TUDO)).toEqual({ ...TUDO, ...saiu });
+  });
+
+  it('NEAR-MISS: an edit in conflict is alive, whatever the stored card became', () => {
+    const mudou = guardado({ marca: 7 }, 2_000);
+    const rascunho = { ...SEM_RASCUNHO_LI, edicao: digitar({ marca: 6 }) };
+    expect(rascunhoVivoLi(mudou, rascunho)).toBe(rascunho);
   });
 });
 
@@ -386,5 +430,52 @@ describe('resumoDaDescricaoLi', () => {
     ],
   ])('%s', (_caso, over, propria, esperado) => {
     expect(resumoDaDescricaoLi(cartao(over), propria)).toBe(esperado);
+  });
+});
+
+describe('resumoDasFotosLi', () => {
+  const NOVO = { vinculos: [semLink(PAI)] };
+  const PRIMEIRO = { primeiraTerminada: false };
+  const TABELA_PERDIDA = { tabela: { tipo: 'nao-encontrada', texto: null } };
+  const PARADAS =
+    'A descrição e as fotos da loja não mudam enquanto a tabela de medidas não for encontrada.';
+
+  it.each<[string, Partial<RespostaAnuncioLi>, string, boolean]>([
+    [
+      'linked: whatever the store shows is taken away',
+      { fotosErp: 3 },
+      'As fotos do ERP (3) substituem TODAS as fotos da loja, inclusive as que foram postas pelo painel.',
+      true,
+    ],
+    ['linked, none in the ERP', { fotosErp: 0 }, 'Sem fotos no ERP: as da loja ficam.', false],
+    [
+      'the first send has not shown it yet: the store’s own photos stay',
+      { fotosErp: 3, ...PRIMEIRO },
+      'Vão 3 fotos do ERP.',
+      false,
+    ],
+    ['the chart cannot be read, linked', { fotosErp: 3, ...TABELA_PERDIDA }, PARADAS, false],
+    [
+      'a word for the chart this build does not know, linked',
+      { fotosErp: 0, tabela: { tipo: 'palavra-nova', texto: 'Busto 90' } },
+      PARADAS,
+      false,
+    ],
+    ['new', { ...NOVO, fotosErp: 2 }, 'Vão 2 fotos do ERP.', false],
+    ['new, one photo', { ...NOVO, fotosErp: 1 }, 'Vai 1 foto do ERP.', false],
+    [
+      'new, none in the ERP',
+      { ...NOVO, fotosErp: 0 },
+      'Sem fotos no ERP: o produto vai sem foto.',
+      false,
+    ],
+    [
+      'new, and the chart cannot be read: nothing of the store’s to keep',
+      { ...NOVO, fotosErp: 1, ...TABELA_PERDIDA },
+      'Vai 1 foto do ERP.',
+      false,
+    ],
+  ])('%s', (_caso, over, texto, troca) => {
+    expect(resumoDasFotosLi(cartao(over))).toEqual({ texto, troca });
   });
 });

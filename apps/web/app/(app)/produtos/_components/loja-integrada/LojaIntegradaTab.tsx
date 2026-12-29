@@ -24,6 +24,7 @@ export interface LojaIntegradaTabProps {
     | undefined;
   /** Its live variations. */
   readonly filhos: CartaoAnuncioLiProps['filhos'];
+  readonly produtoSujoForaDoFormulario: CartaoAnuncioLiProps['produtoSujoForaDoFormulario'];
 }
 
 /**
@@ -76,12 +77,7 @@ function AnunciosDoProdutoLi({ produto, ...resto }: LojaIntegradaTabProps) {
   return <ContasLi produto={produto} {...resto} />;
 }
 
-function ContasLi({
-  db,
-  produtoId,
-  produto,
-  filhos,
-}: Pick<CartaoAnuncioLiProps, 'produtoId' | 'produto' | 'filhos'> & { db: Firestore }) {
+function ContasLi({ db, ...doCartao }: Omit<CartaoAnuncioLiProps, 'contaId'> & { db: Firestore }) {
   const { rows, query } = useIntegracoes(db);
 
   // ⚠️ By the data, not by the status alone: a later read that fails must not take the cards away.
@@ -112,14 +108,7 @@ function ContasLi({
     <ContaTabs
       items={contas.map(({ id, data }) => ({ id, label: data.nome }))}
       testIdPrefix="li"
-      renderPanel={(contaId) => (
-        <CartaoAnuncioLi
-          contaId={contaId}
-          produtoId={produtoId}
-          produto={produto}
-          filhos={filhos}
-        />
-      )}
+      renderPanel={(contaId) => <CartaoAnuncioLi contaId={contaId} {...doCartao} />}
     />
   );
 }

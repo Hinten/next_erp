@@ -1,6 +1,7 @@
 'use client';
 
 import { useId, useRef, useState } from 'react';
+import { ZodError } from 'zod';
 import {
   Alert,
   Badge,
@@ -17,15 +18,19 @@ import {
 import { PERM } from '@delfrance/auth';
 import {
   ACAO_ANUNCIO_LI,
+  type AcaoAnuncioLi,
   CODIGO_ANUNCIO_LI,
+  CODIGO_ERRO_LI,
   type CorpoAnuncioStatusLi,
   type CorpoDesvincularLi,
+  type CorpoPublicarLi,
   mensagemAnuncioLi,
   MODO_LI,
   MOTIVO_SEM_CONFIRMACAO_LI,
   type RespostaAnuncioLi,
   type RespostaAnuncioStatusLi,
   type RespostaDesvincularLi,
+  type RespostaPublicarLi,
   RESULTADO_ENVIO_PRECO_LI,
 } from '@delfrance/schemas';
 
@@ -35,30 +40,51 @@ import {
   type AcaoDoCartaoLi,
   acaoVisivelLi,
   aposAcaoIncertaLi,
+  cartaoComEnvioIniciadoLi,
   cartaoComStatusIniciadoLi,
   CODIGOS_CERTOS_ANUNCIO_LI,
+  ehVinculadoLi,
+  envioBloqueadoLi,
   MENSAGEM_ANUNCIOS_DESLIGADOS_LI,
   MENSAGEM_BACKEND_SEM_ANUNCIOS_LI,
   modoAbertoLi,
   motivoDesligadoLi,
+  motivoDoEnviarDesligadoLi,
   semVinculoNoAlvoLi,
   type SituacaoDoCartaoLi,
   situacaoDoCartaoLi,
 } from '@/lib/loja-integrada/anuncio';
-import { type LojaIntegradaClient, useLojaIntegradaClient } from '@/lib/loja-integrada/client';
+import {
+  type LojaIntegradaClient,
+  LojaIntegradaClientHttpError,
+  useLojaIntegradaClient,
+} from '@/lib/loja-integrada/client';
 import { classificarFalhaLi } from '@/lib/loja-integrada/erros';
+import {
+  aposEnviarIncertoLi,
+  conflitoDaFichaLi,
+  corpoDoEnviarLi,
+  type RascunhoCartaoLi,
+  rascunhoVivoLi,
+  SEM_RASCUNHO_LI,
+} from '@/lib/loja-integrada/fichaAnuncio';
 import { type LeituraDoAnuncioLi, useAnuncioLi } from '@/lib/loja-integrada/useAnuncioLi';
 import { formatarInstanteJob } from '@/lib/marketplace/contaJobs/cadencia';
+import { OuterFormDirty } from '../marketplace/OuterFormDirty';
 import { DesvincularLiModal } from './DesvincularLiModal';
+import { type CaixasDoEnvioLi, EnvioDoCartaoLi } from './EnvioDoCartaoLi';
+import { FichaAnuncioLi } from './FichaAnuncioLi';
 import { VinculosDoCartaoLi } from './VinculosDoCartaoLi';
 
 type AcaoDeStatusLi = CorpoAnuncioStatusLi['acao'];
+type CliqueDoCartaoLi = AcaoDoCartaoLi | typeof ACAO_ANUNCIO_LI.enviar;
 
 const BOTOES_DE_STATUS: readonly { readonly acao: AcaoDeStatusLi; readonly rotulo: string }[] = [
   { acao: ACAO_ANUNCIO_LI.pausar, rotulo: 'Pausar' },
   { acao: ACAO_ANUNCIO_LI.reativar, rotulo: 'Reativar' },
 ];
 const BOTAO_DESVINCULAR = { acao: 'desvincular', rotulo: 'Desvincular produto' } as const;
+const BOTAO_ENVIAR = { acao: ACAO_ANUNCIO_LI.enviar, rotulo: 'Enviar' };
 
 export interface CartaoAnuncioLiProps {
   readonly contaId: string;
@@ -71,17 +97,38 @@ export interface CartaoAnuncioLiProps {
     readonly nome: string | null;
     readonly sku: string | null;
   }[];
+  /** The page holds unsaved product changes that the form around this card does not know of. */
+  readonly produtoSujoForaDoFormulario: boolean;
 }
 
 /**
- * One product's listing in one Loja Integrada store: how it stands, what is wrong, its links, and
- * the buttons (master plan step 11). How it stands and why a button is off come from
- * `lib/loja-integrada/anuncio.ts`.
+ * One product's listing in one Loja Integrada store: how it stands, what is wrong, its links, what it
+ * has of its own there, and the buttons (master plan step 11). How it stands and why a button is off
+ * come from `lib/loja-integrada/anuncio.ts`.
  */
 export function CartaoAnuncioLi(props: CartaoAnuncioLiProps) {
   const leitura = useAnuncioLi(props.contaId, props.produtoId);
   const { card, erro, reler } = leitura;
-  if (card !== undefined) return <CartaoLidoLi {...props} card={card} leitura={leitura} />;
+  // Held where the card is read, so what a click stores and what it clears are painted together.
+  const [guardado, setRascunho] = useState<RascunhoCartaoLi>(SEM_RASCUNHO_LI);
+  if (card !== undefined) {
+    const rascunho = rascunhoVivoLi(card, guardado);
+    if (rascunho !== guardado) setRascunho(rascunho);
+    return (
+      <OuterFormDirty>
+        {(formularioSujo) => (
+          <CartaoLidoLi
+            {...props}
+            card={card}
+            leitura={leitura}
+            rascunho={rascunho}
+            onRascunho={setRascunho}
+            produtoSujo={formularioSujo || props.produtoSujoForaDoFormulario}
+          />
+        )}
+      </OuterFormDirty>
+    );
+  }
   if (erro !== null) return <SemCartaoLi erro={erro} onReler={() => void reler()} />;
   return (
     <Group justify="center" py="md" role="status" aria-label="Carregando o anúncio">
@@ -111,8 +158,26 @@ function SemCartaoLi({ erro, onReler }: { erro: unknown; onReler: () => void }) 
 interface ResultadoDoCliqueLi {
   readonly cor: 'gray' | 'green' | 'orange' | 'red';
   readonly texto: string;
+  /** Everything to fix, where `texto` alone does not say it. */
+  readonly itens?: readonly { readonly mensagem: string }[];
   /** A lost answer: the click, and the card it was made on. Gone once a read shows its job. */
-  readonly duvida?: { readonly antes: RespostaAnuncioLi; readonly acao: AcaoDeStatusLi };
+  readonly duvida?: { readonly antes: RespostaAnuncioLi; readonly acao: AcaoAnuncioLi };
+}
+
+/** An Enviar refused for a card somebody else changed: its line follows what is on screen now. */
+const FICHA_MUDOU = 'ficha-mudou';
+
+function fichaMudouLi(leituraFalhou: boolean, emConflito: boolean): ResultadoDoCliqueLi {
+  let texto =
+    'Nada foi enviado: o cartão mudou enquanto você enviava. Confira e clique em Enviar de novo.';
+  if (leituraFalhou) {
+    texto =
+      'Nada foi enviado: a ficha guardada mudou, e não foi possível ler a nova. O que você digitou ' +
+      'continua aqui. Clique em Atualizar.';
+  } else if (emConflito) {
+    texto = 'Nada foi enviado: escolha acima qual ficha vale.';
+  }
+  return { cor: 'orange', texto };
 }
 
 /** The unlink's dialog. `feito` is closed too: the focus goes to the situation. */
@@ -129,7 +194,16 @@ function CartaoLidoLi({
   filhos,
   card,
   leitura,
-}: CartaoAnuncioLiProps & { card: RespostaAnuncioLi; leitura: LeituraDoAnuncioLi }) {
+  rascunho,
+  onRascunho,
+  produtoSujo,
+}: CartaoAnuncioLiProps & {
+  card: RespostaAnuncioLi;
+  leitura: LeituraDoAnuncioLi;
+  rascunho: RascunhoCartaoLi;
+  onRascunho: (atualizar: (antes: RascunhoCartaoLi) => RascunhoCartaoLi) => void;
+  produtoSujo: boolean;
+}) {
   const { erro, reler, guardar } = leitura;
   const client = useLojaIntegradaClient();
   const escrita = usePermission(PERM.integracao.write);
@@ -139,19 +213,34 @@ function CartaoLidoLi({
   const situacaoRef = useRef<HTMLDivElement>(null);
   // The lock: a second click can land before `emVoo` renders.
   const travaRef = useRef(false);
-  const [emVoo, setEmVoo] = useState<AcaoDoCartaoLi | null>(null);
+  const [emVoo, setEmVoo] = useState<CliqueDoCartaoLi | null>(null);
   // Only a read this person asked for: a poll that turned its button off would take the focus away.
   const [relendo, setRelendo] = useState(false);
-  const [resultado, setResultado] = useState<ResultadoDoCliqueLi | null>(null);
+  const [resultado, setResultado] = useState<ResultadoDoCliqueLi | typeof FICHA_MUDOU | null>(null);
+  const [baixarPreco, setBaixarPreco] = useState(false);
   // `confirmada` is closed too: its button is off by then, so the focus goes to the situation.
   const [pausa, setPausa] = useState<'aberta' | 'confirmada' | null>(null);
   const [desvinculo, setDesvinculo] = useState<DesvinculoLi | null>(null);
 
   // Dropped, not hidden: a later action of someone else must not bring it back.
-  const duvida = resultado?.duvida;
+  const duvida = resultado === FICHA_MUDOU ? undefined : resultado?.duvida;
   if (duvida !== undefined && aposAcaoIncertaLi(duvida.antes, card, duvida.acao) === null) {
     setResultado(null);
   }
+  const mudar = (parte: Partial<RascunhoCartaoLi>) =>
+    onRascunho((antes) => ({ ...antes, ...parte }));
+
+  const conflito = conflitoDaFichaLi(card, rascunho.edicao);
+  const linha =
+    resultado === FICHA_MUDOU ? fichaMudouLi(erro !== null, conflito.length > 0) : resultado;
+  const bloqueado = envioBloqueadoLi(card);
+  // A product the ERP paused is never shown by a box nobody marked.
+  const mostrarSemResposta = !card.pausado;
+  const caixas: CaixasDoEnvioLi = {
+    mostrar: card.primeiraTerminada ? null : (rascunho.mostrar ?? mostrarSemResposta),
+    baixarPreco: card.vinculos.some((v) => ehVinculadoLi(v.tipo)) ? baixarPreco : null,
+    procurou: card.skuIncerto === null ? null : rascunho.skuProcurado !== null,
+  };
 
   const itens = new Map([
     [produtoId, produto],
@@ -167,13 +256,19 @@ function CartaoLidoLi({
     ...b,
     motivo: motivoDesligadoLi(b.acao, card),
   });
+  const deEnviar = {
+    ...BOTAO_ENVIAR,
+    motivo: motivoDoEnviarDesligadoLi(card, {
+      emConflito: conflito.length > 0,
+      usado: (rascunho.edicao?.valores ?? card.ficha).usado,
+      produtoSujo,
+    }),
+  };
   const deStatus = BOTOES_DE_STATUS.filter(({ acao }) => acaoVisivelLi(acao, card)).map(comMotivo);
   const deDesvincular =
     podeDesvincular && acaoVisivelLi('desvincular', card) ? comMotivo(BOTAO_DESVINCULAR) : null;
-  const botoes = [
-    ...(escrita.allowed ? deStatus : []),
-    ...(deDesvincular === null ? [] : [deDesvincular]),
-  ];
+  const deEscrita = escrita.allowed ? [deEnviar, ...deStatus] : [];
+  const botoes = [...deEscrita, ...(deDesvincular === null ? [] : [deDesvincular])];
   // The banner above says why a closed valve turns a button off.
   const motivos = [...new Set(botoes.map(({ motivo }) => motivo))].filter(
     (m) => m !== null && m !== MENSAGEM_ANUNCIOS_DESLIGADOS_LI,
@@ -197,7 +292,7 @@ function CartaoLidoLi({
 
   /** One click: the request, then exactly one read, and only then the next click. */
   async function clicar<T>(
-    acao: AcaoDoCartaoLi,
+    acao: CliqueDoCartaoLi,
     pedir: (client: LojaIntegradaClient) => Promise<T>,
     terminar: (resposta: T, lido: RespostaAnuncioLi | null) => void,
   ) {
@@ -211,8 +306,61 @@ function CartaoLidoLi({
     } finally {
       travaRef.current = false;
       setEmVoo(null);
+      // Said for one click, whatever became of it.
+      setBaixarPreco(false);
     }
   }
+
+  /** What a click that did not do its work leaves. `perdida`: the line of a lost answer, if any. */
+  const contarFalha = (falha: CliqueSemSucessoLi, acao: AcaoAnuncioLi, perdida: string | null) => {
+    if (falha.tipo === 'recusado') setResultado(falha);
+    else if (perdida !== null) {
+      setResultado({ cor: 'orange', texto: perdida, duvida: { antes: card, acao } });
+    }
+  };
+
+  const enviar = () => {
+    const corpo = corpoDoEnviarLi({
+      contaId,
+      produtoId,
+      card,
+      edicao: rascunho.edicao,
+      opcoes: {
+        mostrar: caixas.mostrar ?? mostrarSemResposta,
+        baixarPreco: caixas.baixarPreco === true,
+      },
+      skuProcurado: rascunho.skuProcurado,
+    });
+    return clicar(
+      ACAO_ANUNCIO_LI.enviar,
+      async (c) => {
+        const resposta = await pedirEnvioLi(c, corpo);
+        if (resposta.tipo === 'iniciado') {
+          const { fichaEm } = resposta;
+          await guardar((antes) =>
+            cartaoComEnvioIniciadoLi(antes, { ficha: corpo.ficha, fichaEm }),
+          );
+          onRascunho(() => SEM_RASCUNHO_LI);
+        } else if (resposta.tipo === 'recusado' && resposta.fichaEm !== null) {
+          // Refused, and saved all the same: nothing of it is typed text any more.
+          const { fichaEm } = resposta;
+          await guardar((antes) => ({ ...antes, ficha: corpo.ficha, fichaEm }));
+          mudar({ edicao: null });
+        } else if (resposta.tipo === 'incerto') {
+          // It may have run already: a word given for that send must not reach the next one.
+          mudar({ skuProcurado: null });
+        }
+        return resposta;
+      },
+      (resposta, depois) => {
+        if (resposta.tipo === FICHA_MUDOU) setResultado(FICHA_MUDOU);
+        else if (resposta.tipo !== 'iniciado') {
+          const perdida = aposEnviarIncertoLi(card, depois, corpo.ficha);
+          contarFalha(resposta, ACAO_ANUNCIO_LI.enviar, perdida);
+        }
+      },
+    );
+  };
 
   const mudarStatus = (acao: AcaoDeStatusLi) =>
     clicar(
@@ -226,13 +374,8 @@ function CartaoLidoLi({
         return resposta;
       },
       (resposta, depois) => {
-        if (resposta.tipo === 'recusado') {
-          setResultado({ cor: resposta.cor, texto: resposta.texto });
-        } else if (resposta.tipo === 'incerto') {
-          const texto = aposAcaoIncertaLi(card, depois, acao);
-          if (texto !== null) {
-            setResultado({ cor: 'orange', texto, duvida: { antes: card, acao } });
-          }
+        if (resposta.tipo !== 'iniciado') {
+          contarFalha(resposta, acao, aposAcaoIncertaLi(card, depois, acao));
         }
       },
     );
@@ -255,6 +398,12 @@ function CartaoLidoLi({
 
   const pedirDesvinculo = (alvo: CorpoDesvincularLi['alvo']) =>
     setDesvinculo({ alvo, fase: 'aberto', falha: null });
+
+  /**
+   * Where the focus of a button that goes off is put. ⚠️ Without scrolling: the line that says how
+   * the click ended comes under the buttons, a whole card below.
+   */
+  const focarSituacao = () => situacaoRef.current?.focus({ preventScroll: true });
 
   return (
     <Paper withBorder p="md">
@@ -304,7 +453,7 @@ function CartaoLidoLi({
           </Group>
         </Group>
         <ContagemDoEnvioLi card={card} />
-        <ProblemasDoCartaoLi card={card} situacao={situacao} />
+        <ProblemasDoCartaoLi card={card} situacao={situacao} jaDita={linha?.texto} />
         <VinculosDoCartaoLi
           card={card}
           nomeDe={nomeDe}
@@ -319,32 +468,53 @@ function CartaoLidoLi({
           }
         />
 
+        <Divider />
+        <FichaAnuncioLi
+          card={card}
+          edicao={rascunho.edicao}
+          conflito={conflito}
+          travada={emVoo !== null || !escrita.allowed || bloqueado}
+          emVoo={emVoo !== null}
+          onEdicao={(atualizar) =>
+            onRascunho((antes) => ({ ...antes, edicao: atualizar(antes.edicao) }))
+          }
+        />
+
         {botoes.length > 0 && <Divider />}
+        {/* Not while a job runs: its options are not known here, and a box would invent them. */}
+        {escrita.allowed && !bloqueado && (
+          <EnvioDoCartaoLi
+            card={card}
+            caixas={caixas}
+            travadas={emVoo !== null}
+            onMostrar={(mostrar) => mudar({ mostrar })}
+            onBaixarPreco={setBaixarPreco}
+            onProcurou={(marcada) => mudar({ skuProcurado: marcada ? card.skuIncerto : null })}
+          />
+        )}
         {botoes.length > 0 && (
           <Group justify="space-between" gap="sm">
             <Group gap="sm">
-              {escrita.allowed &&
-                deStatus.map(({ acao, rotulo, motivo }) => (
-                  <Button
-                    key={acao}
-                    type="button"
-                    variant="default"
-                    loading={emVoo === acao}
-                    disabled={emVoo !== null || motivo !== null}
-                    aria-describedby={idDoMotivo(motivo)}
-                    onClick={() => {
-                      if (acao === ACAO_ANUNCIO_LI.pausar) {
-                        setPausa('aberta');
-                        return;
-                      }
-                      // Its button goes off now, and would drop the focus.
-                      situacaoRef.current?.focus();
-                      void mudarStatus(acao);
-                    }}
-                  >
-                    {rotulo}
-                  </Button>
-                ))}
+              {deEscrita.map(({ acao, rotulo, motivo }) => (
+                <Button
+                  key={acao}
+                  type="button"
+                  variant={acao === ACAO_ANUNCIO_LI.enviar ? 'filled' : 'default'}
+                  loading={emVoo === acao}
+                  disabled={emVoo !== null || motivo !== null}
+                  aria-describedby={idDoMotivo(motivo)}
+                  onClick={() => {
+                    if (acao === ACAO_ANUNCIO_LI.pausar) {
+                      setPausa('aberta');
+                      return;
+                    }
+                    focarSituacao();
+                    void (acao === ACAO_ANUNCIO_LI.enviar ? enviar() : mudarStatus(acao));
+                  }}
+                >
+                  {rotulo}
+                </Button>
+              ))}
             </Group>
             {deDesvincular !== null && (
               <Button
@@ -369,17 +539,18 @@ function CartaoLidoLi({
             : {motivo}
           </Text>
         ))}
-        {deStatus.length > 0 && !escrita.allowed && !escrita.loading && (
+        {!escrita.allowed && !escrita.loading && (
           <Text size="sm" c="dimmed">
-            Pausar e Reativar precisam da permissão de escrita de Integrações.
+            Enviar, Pausar e Reativar precisam da permissão de escrita de Integrações.
           </Text>
         )}
       </Stack>
       {/* Outside the stack: empty, it would still take a gap. */}
       <div role="status" aria-label="Resultado do último clique">
-        {resultado !== null && (
-          <Alert color={resultado.cor} variant="light" mt="md">
-            {resultado.texto}
+        {linha !== null && (
+          <Alert color={linha.cor} variant="light" mt="md">
+            {linha.texto}
+            <ListaDeMensagens itens={linha.itens ?? []} />
           </Alert>
         )}
       </div>
@@ -390,7 +561,7 @@ function CartaoLidoLi({
         title="Pausar na Loja Integrada?"
         centered
         onExitTransitionEnd={() => {
-          if (pausa === 'confirmada') situacaoRef.current?.focus();
+          if (pausa === 'confirmada') focarSituacao();
         }}
       >
         <Stack gap="md">
@@ -439,7 +610,7 @@ function CartaoLidoLi({
           // Its answer has nowhere else to be read.
           if (!travaRef.current) setDesvinculo((d) => d && { ...d, fase: 'cancelado' });
         }}
-        onSaida={desvinculo?.fase === 'feito' ? () => situacaoRef.current?.focus() : undefined}
+        onSaida={desvinculo?.fase === 'feito' ? focarSituacao : undefined}
       />
     </Paper>
   );
@@ -447,7 +618,12 @@ function CartaoLidoLi({
 
 /** A click that did not do what it asked for, or (`incerto`) nobody knows whether it did. */
 type CliqueSemSucessoLi =
-  | { readonly tipo: 'recusado'; readonly cor: 'orange' | 'red'; readonly texto: string }
+  | {
+      readonly tipo: 'recusado';
+      readonly cor: 'orange' | 'red';
+      readonly texto: string;
+      readonly itens?: ResultadoDoCliqueLi['itens'];
+    }
   | { readonly tipo: 'incerto' };
 
 /** How a request failed; `null` for what is no failure of the call. */
@@ -460,6 +636,39 @@ function falhaDoCliqueLi(err: unknown): CliqueSemSucessoLi | null {
   return falha.tipo === 'certo'
     ? { tipo: 'recusado', cor: 'red', texto: falha.mensagem }
     : { tipo: 'incerto' };
+}
+
+/**
+ * `fichaEm` of a refusal: the stamp the typed card was saved with, or `null` when it was not.
+ *
+ * ⚠️ The refusal of a card somebody else changed is told by its code, and its own sentence is not
+ * used: it carries that person's stamp, not one of ours, and asks for a reload that drops the text.
+ */
+async function pedirEnvioLi(
+  client: LojaIntegradaClient,
+  corpo: CorpoPublicarLi,
+): Promise<
+  | ({ readonly tipo: 'iniciado' } & RespostaPublicarLi)
+  | { readonly tipo: typeof FICHA_MUDOU }
+  | Extract<CliqueSemSucessoLi, { tipo: 'incerto' }>
+  | (Extract<CliqueSemSucessoLi, { tipo: 'recusado' }> & { readonly fichaEm: number | null })
+> {
+  try {
+    return { tipo: 'iniciado', ...(await client.publicarAnuncio(corpo)) };
+  } catch (err) {
+    if (err instanceof ZodError) {
+      const texto = 'Um dos campos não é aceito. Nada foi enviado.';
+      return { tipo: 'recusado', cor: 'red', texto, fichaEm: null };
+    }
+    const falha = falhaDoCliqueLi(err);
+    if (falha === null) throw err;
+    if (falha.tipo === 'incerto') return falha;
+    if (!(err instanceof LojaIntegradaClientHttpError)) return { ...falha, fichaEm: null };
+    if (err.code === CODIGO_ERRO_LI.fichaDesatualizada) return { tipo: FICHA_MUDOU };
+    // Alone, a reason is the answer's own sentence.
+    const itens = err.recusas.length > 1 ? err.recusas : [];
+    return { ...falha, itens, fichaEm: err.fichaEm ?? null };
+  }
 }
 
 /** ⚠️ A 200 says nothing by itself: the row does. */
@@ -521,7 +730,7 @@ function FaixaDoModoLi({ card, id }: { card: RespostaAnuncioLi; id: string }) {
   if (!modoAbertoLi(card.modo)) {
     return (
       <Alert id={id} color="gray" variant="light">
-        {MENSAGEM_ANUNCIOS_DESLIGADOS_LI} Aqui aparecem só os vínculos e a situação.
+        {MENSAGEM_ANUNCIOS_DESLIGADOS_LI} Aqui aparecem os vínculos e o que está guardado.
       </Alert>
     );
   }
@@ -561,11 +770,15 @@ function ContagemDoEnvioLi({ card }: { card: RespostaAnuncioLi }) {
 function ProblemasDoCartaoLi({
   card,
   situacao,
+  jaDita,
 }: {
   card: RespostaAnuncioLi;
   situacao: SituacaoDoCartaoLi;
+  /** The line of the last click: an end that says the same is not printed twice. */
+  jaDita: string | undefined;
 }) {
   const { codigo, codigoDe, mensagem, skuIncerto } = card;
+  const fim = mensagem === jaDita ? null : mensagem;
   const mostra = situacao.mostraProblemas;
   const problemas = card.problemas.filter((p) => p.mensagem !== mensagem);
   const incerta =
@@ -574,13 +787,13 @@ function ProblemasDoCartaoLi({
   const deOutroEnvio = codigoDe === ACAO_ANUNCIO_LI.enviar && card.acao !== codigoDe;
   return (
     <>
-      {mostra && (mensagem !== null || problemas.length > 0) && (
+      {mostra && (fim !== null || problemas.length > 0) && (
         <Alert
           color={codigo === CODIGO_ANUNCIO_LI.comProblemas ? 'orange' : 'red'}
           variant="light"
           title={deOutroEnvio ? 'O último envio ainda tem um problema' : undefined}
         >
-          {mensagem !== null && <Text size="sm">{mensagem}</Text>}
+          {fim !== null && <Text size="sm">{fim}</Text>}
           <ListaDeMensagens itens={problemas} />
         </Alert>
       )}

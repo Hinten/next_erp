@@ -80,7 +80,7 @@ export function principalLi(card: RespostaAnuncioLi): VinculoDoCartaoLi {
 }
 
 /** Whether any item still has a link, a broken one included. */
-function temVinculoLi(card: RespostaAnuncioLi): boolean {
+export function temVinculoLi(card: RespostaAnuncioLi): boolean {
   return card.vinculos.some((v) => !ehNovoLi(v.tipo));
 }
 
@@ -257,7 +257,8 @@ function situacaoParadaLi(
       ? situacao('Concluído', 'gray', 'Em modo de teste, preço e estoque não são enviados.')
       : situacao(palavras.concluido, 'green');
   }
-  return situacao('Vinculado', 'gray', 'Este produto já existe na loja.');
+  const conferir = modoAbertoLi(card.modo) ? 'Confira a ficha antes do primeiro envio.' : null;
+  return situacao('Vinculado', 'gray', frases('Este produto já existe na loja.', conferir));
 }
 
 /**
@@ -314,6 +315,11 @@ export function acaoVisivelLi(acao: AcaoDoCartaoLi, card: RespostaAnuncioLi): bo
 function motivoDeTodosLi(card: RespostaAnuncioLi, pelaValvula: boolean): string | null {
   if (pelaValvula && !modoAbertoLi(card.modo)) return MENSAGEM_ANUNCIOS_DESLIGADOS_LI;
   return card.codigo === CODIGO_ANUNCIO_ILEGIVEL_LI ? REGISTRO_ILEGIVEL : null;
+}
+
+/** Whether no Enviar could leave now, whatever the page holds. */
+export function envioBloqueadoLi(card: RespostaAnuncioLi): boolean {
+  return motivoDeTodosLi(card, true) !== null || card.emAndamento;
 }
 
 /**

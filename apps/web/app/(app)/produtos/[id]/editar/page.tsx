@@ -745,7 +745,13 @@ export default function EditarProdutoPage() {
         // Self-contained tab (step 11): each click goes through apps/loja-integrada
         // under its own permission, not under this form's `disabled`.
         renderInput: () => (
-          <LojaIntegradaTab produtoId={params.id} db={db} produto={produtoLi} filhos={filhosLi} />
+          <LojaIntegradaTab
+            produtoId={params.id}
+            db={db}
+            produto={produtoLi}
+            filhos={filhosLi}
+            produtoSujoForaDoFormulario={produtoSujoForaDoFormulario}
+          />
         ),
       },
       shopee: {

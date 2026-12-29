@@ -1,4 +1,5 @@
-import type { ComponentProps } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
+import { FormProvider, useForm } from 'react-hook-form';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { FirebaseError } from 'firebase/app';
@@ -9,7 +10,9 @@ import {
   CODIGO_ANUNCIO_ILEGIVEL_LI,
   CODIGO_ANUNCIO_LI,
   CODIGO_ERRO_LI,
+  corpoPublicarLiSchema,
   ESTADO_ANUNCIO_LI,
+  type FichaAnuncioLi,
   type LinhaAnuncioStatusLi,
   mensagemAnuncioLi,
   MENSAGEM_INICIO_ANUNCIO_LI,
@@ -17,6 +20,7 @@ import {
   type RespostaAnuncioLi,
   type RespostaAnuncioStatusLi,
   type RespostaDesvincularLi,
+  type RespostaPublicarLi,
   RESULTADO_ENVIO_PRECO_LI,
 } from '@delfrance/schemas';
 
@@ -86,16 +90,23 @@ const FILHO_2 = 'prod-filho-2';
 const rodando = (acao: string) => ({ emAndamento: true, estado: executando, acao });
 
 const anuncio = vi.fn<LojaIntegradaClient['anuncio']>();
+const publicarAnuncio = vi.fn<LojaIntegradaClient['publicarAnuncio']>();
 const mudarStatusAnuncio = vi.fn<LojaIntegradaClient['mudarStatusAnuncio']>();
 const desvincularAnuncio = vi.fn<LojaIntegradaClient['desvincularAnuncio']>();
 const salvarProduto = vi.fn((e: { preventDefault: () => void }) => e.preventDefault());
 let qc: QueryClient;
 
 beforeEach(() => {
-  h.client = lojaIntegradaClientFalso({ anuncio, mudarStatusAnuncio, desvincularAnuncio });
+  h.client = lojaIntegradaClientFalso({
+    anuncio,
+    publicarAnuncio,
+    mudarStatusAnuncio,
+    desvincularAnuncio,
+  });
   h.bits = new Set([PERM.integracao.write]);
   h.lendoBits = false;
   anuncio.mockReset();
+  publicarAnuncio.mockReset();
   mudarStatusAnuncio.mockReset();
   desvincularAnuncio.mockReset();
   salvarProduto.mockClear();
@@ -108,18 +119,33 @@ afterEach(() => {
   expect(salvarProduto).not.toHaveBeenCalled();
 });
 
-function montar(produto = { nome: 'Camisa Exemplo', sku: 'SKU-A' }) {
+function FormularioDoProduto({ children }: { children: ReactNode }) {
+  const form = useForm({ defaultValues: { nome: 'Camisa Exemplo' } });
+  return (
+    <FormProvider {...form}>
+      <form onSubmit={salvarProduto}>
+        <input aria-label="Nome do produto" {...form.register('nome')} />
+        {children}
+        <button type="submit">Salvar</button>
+      </form>
+    </FormProvider>
+  );
+}
+
+function montar(over: Partial<ComponentProps<typeof CartaoAnuncioLi>> = {}) {
   render(
     <MantineTestProvider>
       <QueryClientProvider client={qc}>
-        <form onSubmit={salvarProduto}>
+        <FormularioDoProduto>
           <CartaoAnuncioLi
             contaId="conta-1"
             produtoId={PAI_LI}
-            produto={produto}
+            produto={{ nome: 'Camisa Exemplo', sku: 'SKU-A' }}
             filhos={[{ id: FILHO_LI, nome: 'Camisa Exemplo M', sku: 'SKU-A-M' }]}
+            produtoSujoForaDoFormulario={false}
+            {...over}
           />
-        </form>
+        </FormularioDoProduto>
       </QueryClientProvider>
     </MantineTestProvider>,
   );
@@ -137,6 +163,10 @@ const resultado = () => screen.getByRole('status', { name: 'Resultado do último
 const botao = (name: string) => screen.getByRole('button', { name });
 const temBotao = (name: string) => screen.queryByRole('button', { name }) !== null;
 const desligado = (name: string) => botao(name).hasAttribute('disabled');
+const TRES = ['Enviar', 'Pausar', 'Reativar'];
+/** The line under the buttons, or the banner, that says why one is off. */
+const razaoDe = (nome: string) =>
+  document.getElementById(botao(nome).getAttribute('aria-describedby') ?? '')?.textContent;
 const quadroDe = (texto: string | RegExp) => screen.getByText(texto).closest('[role="alert"]');
 
 /** The one row an answer to one product carries. */
@@ -369,13 +399,14 @@ describe('the valve', () => {
     'Modo de teste: os botões funcionam, mas nada é gravado na loja. Desvincular vale de verdade, ' +
     'também em modo de teste.';
   const DESLIGADO =
-    'O envio de anúncios da Loja Integrada está desligado. Aqui aparecem só os vínculos e a situação.';
+    'O envio de anúncios da Loja Integrada está desligado. Aqui aparecem os vínculos e o que está ' +
+    'guardado.';
 
-  it('open: no banner, both buttons on', async () => {
+  it('open: no banner, the three buttons on', async () => {
     await abrir();
     expect(screen.queryByText(TESTE)).toBeNull();
     expect(screen.queryByText(DESLIGADO)).toBeNull();
-    expect([desligado('Pausar'), desligado('Reativar')]).toEqual([false, false]);
+    expect(TRES.map(desligado)).toEqual([false, false, false]);
   });
 
   it.each([null, 'chave-exemplo'])('in test: said so, with the entry %s', async (chaveCanario) => {
@@ -385,7 +416,7 @@ describe('the valve', () => {
         ? TESTE
         : `${TESTE}Chave deste produto para a lista de liberação: ${chaveCanario}`,
     );
-    expect([desligado('Pausar'), desligado('Reativar')]).toEqual([false, false]);
+    expect(TRES.map(desligado)).toEqual([false, false, false]);
   });
 
   it('in test: the pause dialog promises no change in the store', async () => {
@@ -397,16 +428,16 @@ describe('the valve', () => {
   });
 
   it.each([MODO_LI.off, 'palavra-nova'])(
-    '%s: closed, and the banner is the reason of both buttons',
+    '%s: closed, and the banner is the reason of the three buttons',
     async (modo) => {
       await abrir({ modo });
       const faixa = quadroDe(DESLIGADO);
       expect(faixa?.id).toBeTruthy();
-      for (const nome of ['Pausar', 'Reativar']) {
+      for (const nome of TRES) {
         expect(desligado(nome)).toBe(true);
         expect(botao(nome).getAttribute('aria-describedby')).toBe(faixa?.id);
       }
-      expect(screen.queryByText(/^Pausar, Reativar:/)).toBeNull();
+      expect(screen.queryByText(/^Enviar, Pausar, Reativar:/)).toBeNull();
     },
   );
 });
@@ -449,7 +480,7 @@ describe('the links', () => {
     [{ nome: '  ', sku: ' ' }, ['Produto principal', '—']],
   ])('an item with no name: %j', async (produto, [nome, sku]) => {
     anuncio.mockResolvedValue(cartao());
-    montar(produto);
+    montar({ produto });
     fireEvent.click(await screen.findByRole('button', { name: 'Ver itens' }));
     expect(linhas()[0]).toEqual([nome, sku, 'Produto 500']);
   });
@@ -539,6 +570,9 @@ describe('the links', () => {
 });
 
 describe('the buttons', () => {
+  const SEM_PERMISSAO =
+    'Enviar, Pausar e Reativar precisam da permissão de escrita de Integrações.';
+
   it('one reason is printed once, headed by its buttons, and each of them names it', async () => {
     await abrir({ vinculos: [vinculoComProblemaLi(PAI_LI), vinculadoLi(FILHO_LI, 501)] });
     const motivo = screen.getByText('Pausar, Reativar: Desvincule o produto inteiro antes.');
@@ -550,46 +584,50 @@ describe('the buttons', () => {
 
   it('two reasons at once: each button names its own', async () => {
     await abrir(rodando(pausar));
-    const razaoDe = (nome: string) =>
-      document.getElementById(botao(nome).getAttribute('aria-describedby') ?? '')?.textContent;
-    expect(['Pausar', 'Reativar'].map(razaoDe)).toEqual([
+    expect(TRES.map(razaoDe)).toEqual([
+      'Enviar, Reativar: Espere a ação em andamento terminar.',
       'Pausar: A pausa já está em andamento.',
-      'Reativar: Espere a ação em andamento terminar.',
+      'Enviar, Reativar: Espere a ação em andamento terminar.',
     ]);
   });
 
-  it('while an Enviar runs a Pausar takes it over, and a Reativar says why it waits', async () => {
+  it('while an Enviar runs a Pausar takes it over, and the others say why they wait', async () => {
     await abrir({ ...rodando(enviar), vinculos: [vinculadoLi(PAI_LI, 500)] });
-    expect([desligado('Pausar'), desligado('Reativar')]).toEqual([false, true]);
-    expect(botao('Pausar').hasAttribute('aria-describedby')).toBe(false);
-    expect(botao('Reativar').getAttribute('aria-describedby')).toBe(
-      screen.getByText('Reativar: Espere a ação em andamento terminar.').id,
-    );
+    expect(TRES.map(desligado)).toEqual([true, false, true]);
+    expect(TRES.map(razaoDe)).toEqual([
+      'Enviar, Reativar: Espere a ação em andamento terminar.',
+      undefined,
+      'Enviar, Reativar: Espere a ação em andamento terminar.',
+    ]);
   });
 
   it('without the write permission: no button, no reason, and what is missing', async () => {
     h.bits = new Set([PERM.produto.delete]);
     await abrir({ vinculos: [vinculoComProblemaLi(PAI_LI)] });
-    expect([temBotao('Pausar'), temBotao('Reativar')]).toEqual([false, false]);
+    expect(TRES.map(temBotao)).toEqual([false, false, false]);
     expect(screen.queryByText(/Desvincule o produto inteiro antes/)).toBeNull();
-    expect(
-      screen.getByText('Pausar e Reativar precisam da permissão de escrita de Integrações.'),
-    ).toBeDefined();
+    expect(screen.getByText(SEM_PERMISSAO)).toBeDefined();
   });
 
   it('while the permissions are read, nothing is said to be missing', async () => {
     h.bits = new Set();
     h.lendoBits = true;
     await abrir();
-    expect([temBotao('Pausar'), temBotao('Reativar')]).toEqual([false, false]);
-    expect(screen.queryByText(/precisam da permissão/)).toBeNull();
+    expect(TRES.map(temBotao)).toEqual([false, false, false]);
+    expect(screen.queryByText(SEM_PERMISSAO)).toBeNull();
   });
 
-  it('nothing to pause nor to bring back: no button, and no permission is asked for', async () => {
+  it('nothing in the store yet: only the Enviar, and its permission is asked for', async () => {
+    await abrir({ vinculos: [semVinculoLi(PAI_LI)] });
+    expect(TRES.map(temBotao)).toEqual([true, false, false]);
+    expect(screen.queryByText(SEM_PERMISSAO)).toBeNull();
+  });
+
+  it('nothing in the store yet, and no write permission: what is missing', async () => {
     h.bits = new Set();
     await abrir({ vinculos: [semVinculoLi(PAI_LI)] });
-    expect([temBotao('Pausar'), temBotao('Reativar')]).toEqual([false, false]);
-    expect(screen.queryByText(/precisam da permissão/)).toBeNull();
+    expect(TRES.map(temBotao)).toEqual([false, false, false]);
+    expect(screen.getByText(SEM_PERMISSAO)).toBeDefined();
   });
 });
 
@@ -1034,7 +1072,7 @@ describe('Desvincular', () => {
     await abrir(rodando(enviar));
     fireEvent.click(botao('Ver itens'));
     const motivo = screen.getByText(
-      'Reativar, Desvincular produto: Espere a ação em andamento terminar.',
+      'Enviar, Reativar, Desvincular produto: Espere a ação em andamento terminar.',
     );
     for (const nome of ['Desvincular produto', DA_VARIACAO]) {
       expect(desligado(nome)).toBe(true);
@@ -1316,5 +1354,842 @@ describe('Desvincular', () => {
     fireEvent.click((await pedir()).confirmar);
     await waitFor(() => expect(resultado().textContent).toBe('Não havia vínculo para remover.'));
     expect(within(resultado()).getByRole('alert').getAttribute('style')).toContain('gray');
+  });
+});
+
+/** A stored card that was sent: one stamp for the card and its job. */
+const FICHA: FichaAnuncioLi = {
+  categorias: [1, 2],
+  marca: 5,
+  destaque: false,
+  usado: false,
+  descricao: 'Texto guardado.',
+};
+const SALVA = { ficha: FICHA, fichaEm: 1_000, atualizadoEm: 1_000 };
+/** A product the store does not have yet. */
+const NOVO: Partial<RespostaAnuncioLi> = {
+  vinculos: [semVinculoLi(PAI_LI), semVinculoLi(FILHO_LI)],
+  primeiraTerminada: false,
+};
+const DESTAQUE = 'Produto em destaque';
+const USADO = 'Produto usado';
+const MOSTRAR = 'Mostrar na loja quando terminar';
+const BAIXAR = 'Permitir baixar preços';
+const PROCUREI = 'Já procurei no painel e o SKU SKU-A não existe na loja.';
+const DESFAZER = 'Desfazer alterações';
+const NAO_ENVIADAS = 'Alterações ainda não enviadas.';
+
+const ficha = () => screen.getByRole('group', { name: 'Ficha nesta loja' });
+const descricao = () =>
+  screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Descrição só para esta loja' });
+const caixa = (name: string) => screen.getByRole<HTMLInputElement>('checkbox', { name });
+const temCaixa = (name: string) => screen.queryByRole('checkbox', { name }) !== null;
+const digitar = (texto: string) => fireEvent.change(descricao(), { target: { value: texto } });
+
+const iniciado = (fichaEm = 2_000): RespostaPublicarLi => ({
+  execucao: 'execucao-1',
+  modo: MODO_LI.on,
+  fichaEm,
+});
+const recusa = (
+  detalhes: ConstructorParameters<typeof LojaIntegradaClientHttpError>[3] = {},
+  code: string = CODIGO_ERRO_LI.anuncioRecusado,
+  status = 422,
+) => new LojaIntegradaClientHttpError('Frase da recusa.', status, code, detalhes);
+const recusas = (...mensagens: string[]) =>
+  mensagens.map((mensagem) => ({ codigo: 'c', produtoId: null, mensagem }));
+const fichaVelha = (fichaEm: number | null = 1_500) =>
+  new LojaIntegradaClientHttpError(
+    'O cadastro deste cartão mudou. Recarregue a página.',
+    409,
+    CODIGO_ERRO_LI.fichaDesatualizada,
+    { fichaEm },
+  );
+
+/** What the client throws for a body the shared contract does not take, before any request. */
+const corpoRuim = corpoPublicarLiSchema.safeParse({}).error!;
+
+/** One Enviar, from the click to the read after its answer. */
+async function clicarEnviar(resposta: RespostaPublicarLi | Error) {
+  if (resposta instanceof Error) publicarAnuncio.mockRejectedValueOnce(resposta);
+  else publicarAnuncio.mockResolvedValueOnce(resposta);
+  fireEvent.click(botao('Enviar'));
+  await waitFor(() => expect(desligado('Atualizar')).toBe(false));
+}
+const corpoEnviado = () => publicarAnuncio.mock.lastCall?.[0];
+const corDoResultado = () =>
+  within(resultado()).getByRole('alert').getAttribute('style') ?? 'sem cor';
+
+describe('the ficha', () => {
+  it('shows the stored values, and nothing to say of them once they were sent', async () => {
+    await abrir(SALVA);
+    expect(within(ficha()).getByText('Categoria guardada: 1 > 2')).toBeDefined();
+    expect(within(ficha()).getByText('Marca guardada: 5')).toBeDefined();
+    for (const nome of [DESTAQUE, USADO]) {
+      expect([caixa(nome).checked, caixa(nome).indeterminate]).toEqual([false, false]);
+    }
+    expect(descricao().value).toBe('Texto guardado.');
+    expect(within(ficha()).queryByText(/Vazio: fica|Sem resposta|O produto é usado/)).toBeNull();
+    expect(within(ficha()).queryByText(/enviada|cadastro do ERP/)).toBeNull();
+    expect(temBotao(DESFAZER)).toBe(false);
+  });
+
+  it('nothing stored, linked: every field says that the store keeps its own', async () => {
+    await abrir();
+    expect(within(ficha()).getByText('Categoria: nenhuma')).toBeDefined();
+    expect(within(ficha()).getByText('Marca: nenhuma')).toBeDefined();
+    expect(within(ficha()).getAllByText('Vazio: fica como está na loja.')).toHaveLength(2);
+    expect(within(ficha()).getAllByText('Sem resposta: fica como está na loja.')).toHaveLength(2);
+    expect([DESTAQUE, USADO].map((nome) => caixa(nome).indeterminate)).toEqual([true, true]);
+    expect(within(ficha()).queryByText('O produto é usado?')).toBeNull();
+    expect(descricao().value).toBe('');
+  });
+
+  it('nothing stored, new: what the store asks for, and the question about its use', async () => {
+    await abrir(NOVO);
+    expect(within(ficha()).getAllByText('A loja exige uma no primeiro envio.')).toHaveLength(2);
+    expect(within(ficha()).getByText('Sem resposta: vai sem destaque.')).toBeDefined();
+    expect(within(ficha()).getByText('O produto é usado?')).toBeDefined();
+    expect(within(ficha()).queryByText(/fica como está na loja/)).toBeNull();
+  });
+
+  it.each([DESTAQUE, USADO])('«%s» with no answer: the first click marks it', async (nome) => {
+    await abrir();
+    fireEvent.click(caixa(nome));
+    expect([caixa(nome).checked, caixa(nome).indeterminate]).toEqual([true, false]);
+    fireEvent.click(caixa(nome));
+    expect([caixa(nome).checked, caixa(nome).indeterminate]).toEqual([false, false]);
+    expect(within(ficha()).getAllByText('Sem resposta: fica como está na loja.')).toHaveLength(1);
+  });
+
+  it.each([
+    ['Não, é novo', false],
+    ['Sim, é usado', true],
+  ])('a new product, «%s»: answered, and the focus is on the answer', async (nome, usado) => {
+    await abrir(NOVO);
+    expect(razaoDe('Enviar')).toBe('Enviar: Responda se o produto é usado.');
+    fireEvent.click(botao(nome));
+    expect([caixa(USADO).checked, caixa(USADO).indeterminate]).toEqual([usado, false]);
+    expect(screen.queryByText('O produto é usado?')).toBeNull();
+    expect(document.activeElement).toBe(caixa(USADO));
+    expect(desligado('Enviar')).toBe(false);
+    await clicarEnviar(iniciado());
+    expect(corpoEnviado()?.ficha.usado).toBe(usado);
+  });
+
+  it.each<[string, Partial<RespostaAnuncioLi>, string]>([
+    [
+      'saved by a refused send',
+      { ...SALVA, fichaEm: 1_001 },
+      'Ficha nesta lojaGuardada, ainda não enviada.',
+    ],
+    [
+      'never saved here, with values',
+      { ficha: { ...FICHA, categorias: null }, fichaEm: null },
+      'Ficha nesta lojaEstes valores vieram da loja ou do cadastro do ERP. Confira antes de enviar.',
+    ],
+    ['never saved, and empty', {}, 'Ficha nesta loja'],
+    ['sent', SALVA, 'Ficha nesta loja'],
+  ])('how far its values are from the store, %s', async (_caso, over, titulo) => {
+    await abrir(over);
+    expect(ficha().firstElementChild?.textContent).toBe(titulo);
+  });
+
+  it('typed text says so, whatever the stored card is, and «Desfazer» gives it back', async () => {
+    await abrir({ ...SALVA, fichaEm: 1_001 });
+    digitar('Outro texto.');
+    expect(ficha().firstElementChild?.textContent).toBe(
+      `Ficha nesta loja${NAO_ENVIADAS}${DESFAZER}`,
+    );
+    fireEvent.click(botao(DESFAZER));
+    expect(descricao().value).toBe('Texto guardado.');
+    expect(document.activeElement).toBe(descricao());
+    expect(screen.queryByText(NAO_ENVIADAS)).toBeNull();
+    expect(temBotao(DESFAZER)).toBe(false);
+  });
+
+  it('typed back to what is stored, there is nothing to undo', async () => {
+    await abrir(SALVA);
+    digitar('Outro texto.');
+    digitar('Texto guardado.');
+    expect(screen.queryByText(NAO_ENVIADAS)).toBeNull();
+    expect(temBotao(DESFAZER)).toBe(false);
+  });
+
+  it('one change after another keeps them all', async () => {
+    await abrir(SALVA);
+    digitar('Outro texto.');
+    fireEvent.click(caixa(DESTAQUE));
+    fireEvent.click(caixa(USADO));
+    await clicarEnviar(iniciado());
+    expect(corpoEnviado()?.ficha).toEqual({
+      ...FICHA,
+      descricao: 'Outro texto.',
+      destaque: true,
+      usado: true,
+    });
+  });
+
+  it('which description goes follows what is typed', async () => {
+    await abrir({ descricaoErp: 'Do ERP' });
+    expect(within(ficha()).getByText('Vai a descrição do ERP.')).toBeDefined();
+    digitar('Só desta loja.');
+    expect(within(ficha()).getByText('Vai o texto desta ficha.')).toBeDefined();
+  });
+
+  it('a click under way does not take the typed text, and it says when it will go', async () => {
+    await abrir(SALVA);
+    digitar('Outro texto.');
+    await atualizar(cartao({ ...SALVA, ...rodando(pausar) }));
+    expect(descricao().value).toBe('Outro texto.');
+    expect(ficha().textContent).toContain(
+      'A ação em andamento não leva o que você digitou. Quando ela terminar, clique em Enviar.',
+    );
+    expect(screen.queryByText(NAO_ENVIADAS)).toBeNull();
+    // Its own, not the job's: it can still be taken back.
+    fireEvent.click(botao(DESFAZER));
+    expect(descricao().value).toBe('Texto guardado.');
+  });
+
+  it.each<[string, Partial<RespostaAnuncioLi>, bigint[]]>([
+    ['a job runs', rodando(pausar), [PERM.integracao.write]],
+    ['the valve is closed', { modo: MODO_LI.off }, [PERM.integracao.write]],
+    [
+      'the document cannot be read',
+      { codigo: CODIGO_ANUNCIO_ILEGIVEL_LI },
+      [PERM.integracao.write],
+    ],
+    ['no write permission', {}, []],
+  ])('locked, %s: the description can still be read and copied', async (_caso, over, bits) => {
+    h.bits = new Set(bits);
+    await abrir({ ...SALVA, ...over });
+    expect([descricao().readOnly, descricao().disabled]).toEqual([true, false]);
+    expect([DESTAQUE, USADO].map((nome) => caixa(nome).disabled)).toEqual([true, true]);
+  });
+
+  it('a new product whose fields are locked: the two answers are too', async () => {
+    await abrir({ ...NOVO, ...rodando(enviar) });
+    expect(['Não, é novo', 'Sim, é usado'].map(desligado)).toEqual([true, true]);
+  });
+
+  it('nothing runs and the person may write: every field is open', async () => {
+    await abrir(SALVA);
+    expect([descricao().readOnly, descricao().disabled]).toEqual([false, false]);
+    expect([DESTAQUE, USADO].map((nome) => caixa(nome).disabled)).toEqual([false, false]);
+  });
+
+  it('an Enter on a box never saves the produto; a Space is still the box’s', async () => {
+    await abrir({ skuIncerto: 'SKU-A', primeiraTerminada: false });
+    // `fireEvent` answers whether the browser may go on with what the key does by itself.
+    const segue = (key: string) =>
+      [DESTAQUE, USADO, MOSTRAR, BAIXAR, PROCUREI].map((nome) =>
+        fireEvent.keyDown(caixa(nome), { key }),
+      );
+    expect(segue('Enter')).toEqual([false, false, false, false, false]);
+    expect(segue(' ')).toEqual([true, true, true, true, true]);
+  });
+});
+
+describe('beside the Enviar', () => {
+  const LINHA_TESTE = 'Modo de teste: nada disto é gravado na loja.';
+  const IGUAL =
+    'O Enviar deixa o produto da loja igual ao ERP e a esta ficha: nome, descrição, peso, medidas, ' +
+    'categoria, marca, fotos, preço e estoque. O que foi mudado só no painel da loja é ' +
+    'substituído. Campo vazio mantém o da loja.';
+  const CRIA = 'O Enviar cria o produto na loja com o que está salvo no ERP e nesta ficha.';
+  /** What is said there, line by line. */
+  const dito = () => {
+    const primeira = screen.queryByText(/^O Enviar /);
+    return [...(primeira?.parentElement?.children ?? [])].map((linhaDela) => linhaDela.textContent);
+  };
+
+  it.each<[string, Partial<RespostaAnuncioLi>, string[]]>([
+    ['linked', {}, [IGUAL, 'Sem fotos no ERP: as da loja ficam.']],
+    [
+      'linked, in test',
+      { modo: MODO_LI.dryRun },
+      [LINHA_TESTE, IGUAL, 'Sem fotos no ERP: as da loja ficam.'],
+    ],
+    ['new', { ...NOVO, fotosErp: 1 }, [CRIA, 'Vai 1 foto do ERP.']],
+    [
+      'linked, one variation is new',
+      { vinculos: [vinculadoLi(PAI_LI, 500), semVinculoLi(FILHO_LI)] },
+      [
+        IGUAL,
+        'Sem fotos no ERP: as da loja ficam.',
+        '1 variação sem vínculo vai ser criada na loja. Se ela já está na loja, importe com ' +
+          '«Só vincular» antes.',
+      ],
+    ],
+    [
+      'linked, two variations are new',
+      { vinculos: [vinculadoLi(PAI_LI, 500), semVinculoLi(FILHO_LI), semVinculoLi(FILHO_2)] },
+      [
+        IGUAL,
+        'Sem fotos no ERP: as da loja ficam.',
+        '2 variações sem vínculo vão ser criadas na loja. Se alguma já está na loja, importe com ' +
+          '«Só vincular» antes.',
+      ],
+    ],
+  ])('what it does, %s', async (_caso, over, linhas) => {
+    await abrir(over);
+    expect(dito()).toEqual(linhas);
+  });
+
+  it.each<[string, Partial<RespostaAnuncioLi>]>([
+    [
+      'a variation’s link has a problem',
+      { vinculos: [vinculadoLi(PAI_LI, 500), vinculoComProblemaLi(FILHO_LI)] },
+    ],
+    [
+      'a variation is linked and the main product is not',
+      { vinculos: [semVinculoLi(PAI_LI), vinculadoLi(FILHO_LI, 501)] },
+    ],
+    ['the valve is closed', { modo: MODO_LI.off }],
+    ['a job runs', rodando(pausar)],
+  ])('nothing is promised of a send that cannot go: %s', async (_caso, over) => {
+    await abrir(over);
+    expect(dito()).toEqual([]);
+  });
+
+  it('the photos are in bold only when the store’s own go away', async () => {
+    await abrir({ fotosErp: 2 });
+    const troca = screen.getByText(/substituem TODAS as fotos da loja/);
+    expect(troca.getAttribute('style')).toContain('700');
+  });
+
+  it('NEAR-MISS: not in bold while the first send has not shown the product', async () => {
+    await abrir({ fotosErp: 2, primeiraTerminada: false });
+    expect(screen.getByText('Vão 2 fotos do ERP.').getAttribute('style') ?? '').not.toContain(
+      '700',
+    );
+  });
+
+  /** The options there are, and which start marked. */
+  const opcoes = () =>
+    Object.fromEntries(
+      [MOSTRAR, BAIXAR, PROCUREI].filter(temCaixa).map((nome) => [nome, caixa(nome).checked]),
+    );
+
+  it.each<[string, Partial<RespostaAnuncioLi>, Record<string, boolean>]>([
+    ['linked', {}, { [BAIXAR]: false }],
+    ['new', NOVO, { [MOSTRAR]: true }],
+    [
+      'the first send did not show it',
+      { primeiraTerminada: false },
+      { [MOSTRAR]: true, [BAIXAR]: false },
+    ],
+    [
+      'the same, on a product the ERP paused',
+      { primeiraTerminada: false, pausado: true },
+      { [MOSTRAR]: false, [BAIXAR]: false },
+    ],
+    [
+      'a create nobody could confirm',
+      { ...NOVO, skuIncerto: 'SKU-A' },
+      { [MOSTRAR]: true, [PROCUREI]: false },
+    ],
+    [
+      'only a variation is linked: it has a price to protect',
+      { vinculos: [semVinculoLi(PAI_LI), vinculadoLi(FILHO_LI, 501)] },
+      { [BAIXAR]: false },
+    ],
+    // A 202 sets them back, so a box still on screen would deny what was just asked for.
+    ['a job runs', { ...rodando(enviar), primeiraTerminada: false }, {}],
+    ['the valve is closed', { modo: MODO_LI.off, primeiraTerminada: false }, {}],
+  ])('the options, %s', async (_caso, over, esperadas) => {
+    await abrir(over);
+    expect(opcoes()).toEqual(esperadas);
+  });
+
+  it('without the write permission there is no option and nothing is said of the send', async () => {
+    h.bits = new Set();
+    await abrir({ primeiraTerminada: false, skuIncerto: 'SKU-A' });
+    expect(opcoes()).toEqual({});
+    expect(dito()).toEqual([]);
+  });
+
+  it('what each option means is told beside it', async () => {
+    await abrir({ skuIncerto: 'SKU-A' });
+    expect(
+      screen.getByText(
+        'Sem marcar, o envio não baixa nenhum preço na loja. Marcado, ele pode baixar, mas uma ' +
+          'queda muito grande não é enviada: confira o preço na loja depois. Vale só para um clique.',
+      ),
+    ).toBeDefined();
+    expect(screen.getByText('Só vale se o envio anterior foi há mais de 5 minutos.')).toBeDefined();
+  });
+});
+
+describe('Enviar', () => {
+  it('sends what is on screen, reads once, and the situation tells the rest', async () => {
+    await abrir({ ...SALVA, primeiraTerminada: false });
+    digitar('Outro texto.');
+    fireEvent.click(caixa(MOSTRAR));
+    fireEvent.click(caixa(BAIXAR));
+    const naSituacao = vi.spyOn(situacao(), 'focus');
+    const resposta = adiada<RespostaPublicarLi>();
+    publicarAnuncio.mockReturnValue(resposta.promessa);
+    fireEvent.click(botao('Enviar'));
+
+    // Its button is off now, so the focus is on what will tell the end; the page stays where it is.
+    expect(document.activeElement).toBe(situacao());
+    expect(naSituacao.mock.calls).toEqual([[{ preventScroll: true }]]);
+    expect([...TRES, 'Atualizar', DESFAZER].map(desligado)).toEqual([true, true, true, true, true]);
+    expect(botao('Enviar').hasAttribute('data-loading')).toBe(true);
+    expect([descricao().readOnly, descricao().value]).toEqual([true, 'Outro texto.']);
+    expect([DESTAQUE, USADO, MOSTRAR, BAIXAR].map((nome) => caixa(nome).disabled)).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
+
+    const enviada = { ...FICHA, descricao: 'Outro texto.' };
+    anuncio.mockResolvedValue(
+      cartao({ ...rodando(enviar), ficha: enviada, fichaEm: 2_000, atualizadoEm: 2_000 }),
+    );
+    resposta.resolver(iniciado());
+    expect(await screen.findByText('Enviando')).toBeDefined();
+    await waitFor(() => expect(desligado('Atualizar')).toBe(false));
+    expect(anuncio).toHaveBeenCalledTimes(2);
+    expect(publicarAnuncio.mock.calls).toEqual([
+      [
+        {
+          contaId: 'conta-1',
+          produtoId: PAI_LI,
+          ficha: enviada,
+          fichaVistaEm: 1_000,
+          opcoes: { mostrar: false, baixarPreco: true },
+          confirmouAusencia: null,
+        },
+      ],
+    ]);
+    expect(resultado().textContent).toBe('');
+    expect(descricao().value).toBe('Outro texto.');
+    expect(ficha().firstElementChild?.textContent).toBe('Ficha nesta loja');
+  });
+
+  it('two clicks in one frame send ONE request', async () => {
+    await abrir();
+    const resposta = adiada<RespostaPublicarLi>();
+    publicarAnuncio.mockReturnValue(resposta.promessa);
+    // No paint between them, so only the lock can stop the second.
+    act(() => {
+      botao('Enviar').click();
+      botao('Enviar').click();
+    });
+    expect(publicarAnuncio).toHaveBeenCalledTimes(1);
+    await act(async () => resposta.recusar(recusa()));
+    await waitFor(() => expect(desligado('Enviar')).toBe(false));
+    await clicarEnviar(iniciado());
+    expect(publicarAnuncio).toHaveBeenCalledTimes(2);
+  });
+
+  it('a started send whose read fails still shows "Enviando", and is read again', async () => {
+    vi.useFakeTimers();
+    const passar = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    anuncio.mockResolvedValue(cartao(SALVA));
+    montar();
+    await passar(5);
+    digitar('Outro texto.');
+    cairLeitura();
+    publicarAnuncio.mockResolvedValue(iniciado());
+    fireEvent.click(botao('Enviar'));
+    await passar(5);
+    expect(situacao().textContent).toBe('EnviandoPode sair desta página: o envio continua.');
+    expect(screen.getByText(VELHOS)).toBeDefined();
+    expect(descricao().value).toBe('Outro texto.');
+    expect(temBotao(DESFAZER)).toBe(false);
+    expect(anuncio).toHaveBeenCalledTimes(2);
+
+    anuncio.mockResolvedValue(cartao({ estado: concluido, acao: enviar }));
+    // The poll, then the time React takes to paint its answer.
+    await passar(INTERVALO_CARTAO_LI_MS);
+    await passar(5);
+    expect(situacao().textContent).toContain('Enviado');
+  });
+
+  it('started: the next send begins with the options as they were at first', async () => {
+    const incerto = { ...SALVA, primeiraTerminada: false, skuIncerto: 'SKU-A' };
+    await abrir(incerto);
+    fireEvent.click(caixa(MOSTRAR));
+    fireEvent.click(caixa(PROCUREI));
+    // It ended at once, in the same doubt as before.
+    anuncio.mockResolvedValue(cartao({ ...incerto, atualizadoEm: 2_000, fichaEm: 2_000 }));
+    await clicarEnviar(iniciado());
+    expect(corpoEnviado()?.opcoes.mostrar).toBe(false);
+    expect(corpoEnviado()?.confirmouAusencia).toBe('SKU-A');
+    expect([MOSTRAR, PROCUREI].map((nome) => caixa(nome).checked)).toEqual([true, false]);
+  });
+
+  it('the word about a SKU goes when the card asks for another one', async () => {
+    await abrir({ ...NOVO, ...SALVA, skuIncerto: 'SKU-A' });
+    fireEvent.click(caixa(PROCUREI));
+    await atualizar(cartao({ ...NOVO, ...SALVA, skuIncerto: 'SKU-B' }));
+    await atualizar(cartao({ ...NOVO, ...SALVA, skuIncerto: 'SKU-A' }));
+    expect(caixa(PROCUREI).checked).toBe(false);
+    fireEvent.click(caixa(PROCUREI));
+    fireEvent.click(caixa(PROCUREI));
+    expect(caixa(PROCUREI).checked).toBe(false);
+  });
+
+  it('a product the ERP paused is not asked to be shown, with the box and without it', async () => {
+    await abrir({ ...SALVA, pausado: true });
+    await clicarEnviar(recusa());
+    expect(corpoEnviado()?.opcoes).toEqual({ mostrar: false, baixarPreco: false });
+    await atualizar(cartao({ ...SALVA, pausado: true, primeiraTerminada: false }));
+    await clicarEnviar(recusa());
+    expect(corpoEnviado()?.opcoes).toEqual({ mostrar: false, baixarPreco: false });
+  });
+
+  it('waits for the produto’s own form, and only for it: the pause does not', async () => {
+    await abrir();
+    const nome = screen.getByRole('textbox', { name: 'Nome do produto' });
+    fireEvent.change(nome, { target: { value: 'Camisa Nova' } });
+    await waitFor(() => expect(TRES.map(desligado)).toEqual([true, false, false]));
+    expect(razaoDe('Enviar')).toBe('Enviar: Salve o produto antes: o envio usa o que está salvo.');
+    fireEvent.change(nome, { target: { value: 'Camisa Exemplo' } });
+    await waitFor(() => expect(desligado('Enviar')).toBe(false));
+  });
+
+  it('waits for the changes the form does not know of too', async () => {
+    anuncio.mockResolvedValue(cartao());
+    montar({ produtoSujoForaDoFormulario: true });
+    await screen.findByText('Vinculado');
+    expect(TRES.map(desligado)).toEqual([true, false, false]);
+    expect(razaoDe('Enviar')).toBe('Enviar: Salve o produto antes: o envio usa o que está salvo.');
+  });
+
+  it('what is typed here never makes the produto’s form wait', async () => {
+    await abrir();
+    digitar('Outro texto.');
+    expect(desligado('Enviar')).toBe(false);
+  });
+});
+
+describe('the end of an Enviar', () => {
+  const DUVIDA = `${MENSAGEM_INICIO_ANUNCIO_LI.semConfirmacao} Clique em Atualizar para ver a situação.`;
+
+  it('refused and saved: one reason once, and the typed text is a stored one', async () => {
+    await abrir({ ...SALVA, primeiraTerminada: false });
+    digitar('Outro texto.');
+    fireEvent.click(caixa(MOSTRAR));
+    // The read after it fails: the click itself knows what it saved.
+    cairLeitura();
+    await clicarEnviar(recusa({ fichaEm: 1_500, recusas: recusas('Frase da recusa.') }));
+    expect(resultado().textContent).toBe('Frase da recusa.');
+    expect(corDoResultado()).toContain('red');
+    expect(descricao().value).toBe('Outro texto.');
+    expect(ficha().firstElementChild?.textContent).toBe(
+      'Ficha nesta lojaGuardada, ainda não enviada.',
+    );
+    // Somebody who hides the product must not have it shown behind them.
+    expect(caixa(MOSTRAR).checked).toBe(false);
+    await clicarEnviar(recusa());
+    expect(corpoEnviado()?.fichaVistaEm).toBe(1_500);
+    expect(corpoEnviado()?.opcoes.mostrar).toBe(false);
+  });
+
+  it('refused for two reasons: both are listed', async () => {
+    await abrir(SALVA);
+    await clicarEnviar(
+      recusa({ fichaEm: 1_500, recusas: recusas('Falta o peso.', 'Falta a marca.') }),
+    );
+    expect(resultado().textContent).toBe('Frase da recusa.Falta o peso.Falta a marca.');
+  });
+
+  it('a description of only spaces is saved as none: what is left is no conflict', async () => {
+    await abrir(SALVA);
+    digitar('   ');
+    const semTexto = { ...FICHA, descricao: null };
+    anuncio.mockResolvedValue(cartao({ ...SALVA, ficha: semTexto, fichaEm: 1_500 }));
+    await clicarEnviar(recusa({ fichaEm: 1_500 }));
+    expect(descricao().value).toBe('');
+    expect(screen.queryByText('A ficha guardada mudou')).toBeNull();
+  });
+
+  it.each<[string, Error, string]>([
+    ['refused before the save', recusa(), 'Frase da recusa.'],
+    ['another job runs', recusa({}, CODIGO_ERRO_LI.anuncioEmAndamento, 409), 'Frase da recusa.'],
+    [
+      'no session',
+      new FirebaseError('auth/network-request-failed', 'x'),
+      'Não foi possível confirmar sua sessão para falar com o backend da Loja Integrada. ' +
+        'Recarregue a página e entre de novo.',
+    ],
+    [
+      'a value the shared contract refuses',
+      corpoRuim,
+      'Um dos campos não é aceito. Nada foi enviado.',
+    ],
+  ])('%s: its sentence, and the typed text stays typed', async (_caso, falha, texto) => {
+    await abrir(SALVA);
+    digitar('Outro texto.');
+    await clicarEnviar(falha);
+    expect(resultado().textContent).toBe(texto);
+    expect(corDoResultado()).toContain('red');
+    expect(descricao().value).toBe('Outro texto.');
+    expect(screen.getByText(NAO_ENVIADAS)).toBeDefined();
+    expect(anuncio).toHaveBeenCalledTimes(2);
+  });
+
+  it('saved and not started: the card’s own end is that sentence, and it is told once', async () => {
+    await abrir(SALVA);
+    digitar('Outro texto.');
+    anuncio.mockResolvedValue(
+      cartao({
+        ...SALVA,
+        ficha: { ...FICHA, descricao: 'Outro texto.' },
+        fichaEm: 1_500,
+        estado: erro,
+        acao: enviar,
+        codigo: 'c',
+        codigoDe: enviar,
+        mensagem: 'Frase da recusa.',
+        problemas: [
+          { produtoId: null, codigo: 'c', mensagem: 'Frase da recusa.' },
+          { produtoId: null, codigo: 'c', mensagem: 'Outro problema.' },
+        ],
+      }),
+    );
+    await clicarEnviar(recusa({ fichaEm: 1_500 }, CODIGO_ERRO_LI.anuncioNaoIniciado, 503));
+    expect(screen.getAllByText('Frase da recusa.')).toHaveLength(1);
+    expect(resultado().textContent).toBe('Frase da recusa.');
+    expect(quadroDe('Outro problema.')?.textContent).toBe('Outro problema.');
+    expect(temBotao(DESFAZER)).toBe(false);
+    // Without the line of the click the card says it again.
+    await atualizar(
+      cartao({
+        ...SALVA,
+        estado: erro,
+        acao: enviar,
+        codigoDe: enviar,
+        mensagem: 'Frase da recusa.',
+      }),
+    );
+    expect(resultado().textContent).toBe('');
+    expect(screen.getAllByText('Frase da recusa.')).toHaveLength(1);
+  });
+
+  it.each<[string, RespostaPublicarLi | Error]>([
+    ['it started', iniciado()],
+    ['refused and saved', recusa({ fichaEm: 1_500 })],
+    ['refused before the save', recusa()],
+    ['the stored card had changed', fichaVelha()],
+    ['no answer', new LojaIntegradaClientNetworkError()],
+    ['not a body the contract takes', corpoRuim],
+  ])('«Permitir baixar preços» was said for one click, %s', async (_caso, resposta) => {
+    await abrir(SALVA);
+    fireEvent.click(caixa(BAIXAR));
+    await clicarEnviar(resposta);
+    expect(corpoEnviado()?.opcoes.baixarPreco).toBe(true);
+    expect(caixa(BAIXAR).checked).toBe(false);
+    await clicarEnviar(recusa());
+    expect(corpoEnviado()?.opcoes.baixarPreco).toBe(false);
+  });
+
+  it('a refused Pausar takes it away too', async () => {
+    await abrir(SALVA);
+    fireEvent.click(caixa(BAIXAR));
+    mudarStatusAnuncio.mockResolvedValue(linha({ resultado: RESULTADO_ENVIO_PRECO_LI.falha }));
+    fireEvent.click((await pedirPausa()).confirmar);
+    await waitFor(() => expect(resultado().textContent).toBe('Frase da linha.'));
+    await waitFor(() => expect(caixa(BAIXAR).checked).toBe(false));
+  });
+
+  it('no answer: a doubt, the typed text stays, and the word about a SKU does not', async () => {
+    const incerto = { ...NOVO, ...SALVA, skuIncerto: 'SKU-A' };
+    await abrir(incerto);
+    digitar('Outro texto.');
+    fireEvent.click(caixa(PROCUREI));
+    fireEvent.click(caixa(MOSTRAR));
+    await clicarEnviar(new LojaIntegradaClientNetworkError());
+    expect(resultado().textContent).toBe(DUVIDA);
+    expect(corDoResultado()).toContain('orange');
+    expect(anuncio).toHaveBeenCalledTimes(2);
+    expect(descricao().value).toBe('Outro texto.');
+    // It may have created the product: that word was about the send before it.
+    expect([MOSTRAR, PROCUREI].map((nome) => caixa(nome).checked)).toEqual([false, false]);
+    await atualizar(cartao(incerto));
+    expect(resultado().textContent).toBe('');
+  });
+
+  it('no answer, and the read shows the job: no doubt, and nothing left to send', async () => {
+    await abrir(SALVA);
+    digitar('Outro texto.');
+    anuncio.mockResolvedValue(
+      cartao({
+        ...rodando(enviar),
+        ficha: { ...FICHA, descricao: 'Outro texto.' },
+        fichaEm: 2_000,
+        atualizadoEm: 2_000,
+      }),
+    );
+    await clicarEnviar(new LojaIntegradaClientNetworkError());
+    expect(resultado().textContent).toBe('');
+    expect(situacao().textContent).toContain('Enviando');
+    expect(ficha().firstElementChild?.textContent).toBe('Ficha nesta loja');
+  });
+
+  it('no answer, and the read shows a save with no job: that is what is said', async () => {
+    await abrir(SALVA);
+    digitar('Outro texto.');
+    const salva = { ...FICHA, descricao: 'Outro texto.' };
+    anuncio.mockResolvedValue(cartao({ ...SALVA, ficha: salva, fichaEm: 1_500 }));
+    await clicarEnviar(new LojaIntegradaClientNetworkError());
+    expect(resultado().textContent).toBe(
+      'A resposta se perdeu. A ficha foi guardada, mas o envio não começou: clique em Enviar de ' +
+        'novo para ver o motivo.',
+    );
+  });
+
+  it('a doubt is gone once a poll shows the send', async () => {
+    vi.useFakeTimers();
+    const passar = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    anuncio.mockResolvedValue(cartao({ ...SALVA }));
+    montar();
+    await passar(5);
+    publicarAnuncio.mockRejectedValue(new LojaIntegradaClientNetworkError());
+    fireEvent.click(botao('Enviar'));
+    await passar(5);
+    expect(resultado().textContent).toBe(DUVIDA);
+    anuncio.mockResolvedValue(cartao({ ...SALVA, ...rodando(enviar), atualizadoEm: 2_000 }));
+    fireEvent.click(botao('Atualizar'));
+    await passar(5);
+    expect(situacao().textContent).toContain('Enviando');
+    expect(resultado().textContent).toBe('');
+  });
+
+  it('a bug of ours is no doubt about the store: it escapes, and the buttons come back', async () => {
+    const escapou = vi.fn();
+    process.on('unhandledRejection', escapou);
+    try {
+      await abrir(SALVA);
+      digitar('Outro texto.');
+      fireEvent.click(caixa(BAIXAR));
+      await clicarEnviar(new RangeError('bug'));
+      await waitFor(() =>
+        expect(escapou).toHaveBeenCalledWith(expect.any(RangeError), expect.anything()),
+      );
+      expect(resultado().textContent).toBe('');
+      expect(descricao().value).toBe('Outro texto.');
+      expect(caixa(BAIXAR).checked).toBe(false);
+    } finally {
+      process.off('unhandledRejection', escapou);
+    }
+  });
+});
+
+describe('the stored card changed under what was typed', () => {
+  const CONFLITO = 'A ficha guardada mudou';
+  const FICAR = 'Ficar com o que eu digitei';
+  const USAR = 'Usar a ficha guardada';
+  /** Another person's save: the brand, the description and the highlight. */
+  const DELES: FichaAnuncioLi = {
+    ...FICHA,
+    marca: 7,
+    destaque: true,
+    descricao: 'Texto de outra pessoa.',
+  };
+  const MUDOU = { ...SALVA, ficha: DELES, fichaEm: 1_500 };
+  const quadro = () => screen.queryByText(CONFLITO)?.closest('[role="alert"]') ?? null;
+  const VELHA = /Recarregue a página/;
+
+  it('an Enviar over it: nothing goes, nothing is lost, and the box names what changed', async () => {
+    await abrir(SALVA);
+    digitar('Outro texto.');
+    anuncio.mockResolvedValue(cartao(MUDOU));
+    await clicarEnviar(fichaVelha());
+    expect(resultado().textContent).toBe('Nada foi enviado: escolha acima qual ficha vale.');
+    expect(corDoResultado()).toContain('orange');
+    expect(screen.queryByText(VELHA)).toBeNull();
+    expect(descricao().value).toBe('Outro texto.');
+    expect(quadro()?.textContent).toBe(
+      `${CONFLITO}Mudou na ficha guardada: Marca, Destaque, Descrição. O que você digitou continua ` +
+        `abaixo.${FICAR}${USAR}«Ficar com o que eu digitei» mantém os campos que você mudou e ` +
+        'pega os outros da ficha guardada.',
+    );
+    expect(razaoDe('Enviar')).toBe('Enviar: Escolha acima qual ficha vale.');
+    expect(TRES.map(desligado)).toEqual([true, false, false]);
+  });
+
+  it('«Ficar com o que eu digitei»: my field, their other ones, over their stamp', async () => {
+    await abrir(SALVA);
+    digitar('Outro texto.');
+    anuncio.mockResolvedValue(cartao(MUDOU));
+    await clicarEnviar(fichaVelha());
+    fireEvent.click(botao(FICAR));
+    expect(quadro()).toBeNull();
+    expect(document.activeElement).toBe(descricao());
+    expect(descricao().value).toBe('Outro texto.');
+    expect(caixa(DESTAQUE).checked).toBe(true);
+    // The line follows: there is nothing above to choose any more.
+    expect(resultado().textContent).toBe(
+      'Nada foi enviado: o cartão mudou enquanto você enviava. Confira e clique em Enviar de novo.',
+    );
+    await clicarEnviar(iniciado());
+    expect(corpoEnviado()?.ficha).toEqual({ ...DELES, descricao: 'Outro texto.' });
+    expect(corpoEnviado()?.fichaVistaEm).toBe(1_500);
+  });
+
+  it('«Usar a ficha guardada»: theirs, and nothing typed is left', async () => {
+    await abrir(SALVA);
+    digitar('Outro texto.');
+    // No click is needed: a read brings it.
+    await atualizar(cartao(MUDOU));
+    fireEvent.click(botao(USAR));
+    expect(quadro()).toBeNull();
+    expect(document.activeElement).toBe(descricao());
+    expect(descricao().value).toBe('Texto de outra pessoa.');
+    expect(temBotao(DESFAZER)).toBe(false);
+    expect(desligado('Enviar')).toBe(false);
+  });
+
+  it('nothing typed: the card on screen is theirs, and the person looks at it first', async () => {
+    await abrir(SALVA);
+    anuncio.mockResolvedValue(cartao(MUDOU));
+    await clicarEnviar(fichaVelha());
+    expect(quadro()).toBeNull();
+    expect(resultado().textContent).toBe(
+      'Nada foi enviado: o cartão mudou enquanto você enviava. Confira e clique em Enviar de novo.',
+    );
+    expect(descricao().value).toBe('Texto de outra pessoa.');
+  });
+
+  it('the read after it fails: said, the text stays, and a good read brings the choice', async () => {
+    await abrir(SALVA);
+    digitar('Outro texto.');
+    cairLeitura();
+    await clicarEnviar(fichaVelha(null));
+    expect(resultado().textContent).toBe(
+      'Nada foi enviado: a ficha guardada mudou, e não foi possível ler a nova. O que você digitou ' +
+        'continua aqui. Clique em Atualizar.',
+    );
+    expect(screen.queryByText(VELHA)).toBeNull();
+    expect(descricao().value).toBe('Outro texto.');
+    expect(ficha().firstElementChild?.textContent).toContain(NAO_ENVIADAS);
+    await atualizar(cartao(MUDOU));
+    expect(resultado().textContent).toBe('');
+    expect(quadro()).not.toBeNull();
+  });
+
+  it('NEAR-MISS: only the stamp moved: no choice to make, and the send goes with the new one', async () => {
+    await abrir(SALVA);
+    digitar('Outro texto.');
+    await atualizar(cartao({ ...SALVA, fichaEm: 1_500 }));
+    expect(quadro()).toBeNull();
+    await clicarEnviar(iniciado());
+    expect(corpoEnviado()?.fichaVistaEm).toBe(1_500);
+  });
+
+  it('while another click of this card is under way, the choice waits for it', async () => {
+    await abrir(SALVA);
+    digitar('Outro texto.');
+    await atualizar(cartao(MUDOU));
+    expect([FICAR, USAR, DESFAZER].map(desligado)).toEqual([false, false, false]);
+    mudarStatusAnuncio.mockReturnValue(adiada<RespostaAnuncioStatusLi>().promessa);
+    fireEvent.click(botao('Reativar'));
+    expect([FICAR, USAR, DESFAZER].map(desligado)).toEqual([true, true, true]);
   });
 });

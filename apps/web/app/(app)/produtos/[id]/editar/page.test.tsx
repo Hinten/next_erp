@@ -478,7 +478,17 @@ describe('produtos/[id]/editar — the Loja Integrada tab (step 11)', () => {
         { id: 'prod-filho-1', nome: 'Camisa M', sku: 'SKU-A-M' },
         { id: 'prod-filho-2', nome: 'Camisa G', sku: null },
       ],
+      produtoSujoForaDoFormulario: false,
     });
+  });
+
+  it('an unsaved variation price reaches the tab, and its save does too', () => {
+    h.docs.set('produtos/p1', { nome: 'Camisa', sku: 'SKU-A', paiId: null, ehKit: false });
+    montar();
+    act(() => variationManager().onPriceDirtyChange(true));
+    expect(abaLi()?.produtoSujoForaDoFormulario).toBe(true);
+    act(() => variationManager().onPriceDirtyChange(false));
+    expect(abaLi()?.produtoSujoForaDoFormulario).toBe(false);
   });
 
   it('a variation’s page says whose variation it is', () => {

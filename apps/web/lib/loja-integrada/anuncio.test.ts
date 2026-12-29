@@ -27,6 +27,7 @@ import {
   CODIGOS_CERTOS_ANUNCIO_LI,
   ehNovoLi,
   ehVinculadoLi,
+  envioBloqueadoLi,
   intervaloDoCartaoLi,
   MENSAGEM_ANUNCIOS_DESLIGADOS_LI,
   MENSAGEM_BACKEND_SEM_ANUNCIOS_LI,
@@ -130,7 +131,7 @@ describe('situacaoDoCartaoLi', () => {
   const TIRADO =
     'O ERP tirou o produto da loja. Para voltar, clique em Reativar. Se alguém o mostrou pelo ' +
     'painel, ele pode estar à venda.';
-  const EXISTE = 'Este produto já existe na loja.';
+  const EXISTE = 'Este produto já existe na loja. Confira a ficha antes do primeiro envio.';
 
   it.each<[string, Partial<RespostaAnuncioLi>, string, string, string | null, boolean?]>([
     // [case, the card, badge, colour, text, opens the list]
@@ -481,6 +482,13 @@ describe('situacaoDoCartaoLi', () => {
     ['another action ended', { estado: concluido, acao: 'trocar' }, 'Concluído', 'green', null],
     ['linked by the import, never sent', {}, 'Vinculado', 'gray', EXISTE],
     ['only the card was saved', { estado: rascunho, acao: enviar }, 'Vinculado', 'gray', EXISTE],
+    [
+      'linked by the import with the valve closed: no send to prepare',
+      { modo: MODO_LI.off },
+      'Vinculado',
+      'gray',
+      'Este produto já existe na loja.',
+    ],
   ])('%s', (_caso, over, selo, cor, texto, abreItens = false) => {
     // Two badges hide what is stored: one says it itself, the other's link is gone.
     const mostraProblemas = !['Registro ilegível', 'Sem vínculo'].includes(selo);
@@ -672,6 +680,19 @@ describe('the buttons', () => {
     ],
   ])('off, the Enviar, %s', (_caso, over, pagina, esperado) => {
     expect(motivoDoEnviarDesligadoLi(cartao(over), { ...PRONTA, ...pagina })).toBe(esperado);
+  });
+
+  it.each<[string, Partial<RespostaAnuncioLi>, boolean]>([
+    ['the valve closed', { modo: MODO_LI.off }, true],
+    ['an unreadable document', { codigo: CODIGO_ANUNCIO_ILEGIVEL_LI }, true],
+    ['an Enviar runs', rodando(enviar), true],
+    ['a Pausar runs', rodando(pausar), true],
+    ['linked and idle', {}, false],
+    ['in test, a job stopped halfway', { modo: MODO_LI.dryRun, ...parou(enviar) }, false],
+    ['new, with a question the page still asks', { vinculos: NENHUM }, false],
+    ['a link with a problem', { vinculos: [quebrado(PAI)] }, false],
+  ])('no Enviar could leave now, %s: %s', (_caso, over, esperado) => {
+    expect(envioBloqueadoLi(cartao(over))).toBe(esperado);
   });
 });
 
