@@ -33,8 +33,8 @@ import { MENSAGEM_RASCUNHO_SHOPEE_PENDENTE } from '@/lib/produtos/rascunhoShopee
  * `onDirtyChange` arms `extraDirty`, and `onAfterSave` stops the navigation
  * AFTER the Mercado Livre flush — never flushing a draft.
  *
- * Plus the edit-only Amazon tab (step 9): its anchor never reaches the produto
- * write, and what the page hands it.
+ * Plus the edit-only Amazon (step 9) and Loja Integrada (step 11) tabs: their
+ * anchors never reach the produto write, and what the page hands them.
  *
  * `ObjectView` is stubbed to capture its props; only the I/O edges are doubled
  * (the snapshot hooks, the kit-status use-case, the Shopee link hook, the
@@ -88,6 +88,10 @@ const h = vi.hoisted(() => ({
   mlTab: null as Record<string, unknown> | null,
   /** The props the page handed the (stubbed) Amazon tab, last render. */
   amazonTab: null as Record<string, unknown> | null,
+  /** The props the page handed the (stubbed) Loja Integrada tab, last render. */
+  liTab: null as Record<string, unknown> | null,
+  /** A new produto's doc is still loading: the hook keeps the last one's meanwhile. */
+  carregandoDoc: false,
   /**
    * The STORED variation children the page's `paiId == p1` query answers
    * (KNOWN #9 round 2); every other live query answers `[]`. Replace the
@@ -150,7 +154,7 @@ vi.mock('@delfrance/data/hooks', async (importOriginal) => ({
     const data = ref ? h.docs.get(ref.path) : undefined;
     return {
       data: ref && data ? { id: ref.path.split('/').at(-1)!, data } : null,
-      loading: false,
+      loading: h.carregandoDoc,
       error: undefined,
       fromCache: false,
     };
@@ -193,6 +197,12 @@ vi.mock('../../_components/amazon/AmazonVinculosTab', () => ({
     return <div data-testid="amazon-tab-stub" />;
   },
 }));
+vi.mock('../../_components/loja-integrada/LojaIntegradaTab', () => ({
+  LojaIntegradaTab: (props: Record<string, unknown>) => {
+    h.liTab = props;
+    return <div data-testid="li-tab-stub" />;
+  },
+}));
 vi.mock('@/lib/shopee/kitNativo', () => ({
   useKitNativoShopee: (_db: unknown, raiz: string | null) => {
     h.raizes.push(raiz);
@@ -212,6 +222,7 @@ import EditarProdutoPage from './page';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import {
   SECTION_AMAZON,
+  SECTION_LOJA_INTEGRADA,
   SECTION_SHOPEE,
   produtoObjectViewSchema,
 } from '../../_components/produtoFields';
@@ -265,6 +276,8 @@ beforeEach(() => {
   h.shopeeTab = null;
   h.mlTab = null;
   h.amazonTab = null;
+  h.liTab = null;
+  h.carregandoDoc = false;
   h.filhos = [];
   h.filhosDoCache = false;
   h.parentChildren = [];
@@ -332,6 +345,7 @@ describe('produtos/[id]/editar — the Amazon tab (step 9)', () => {
     expect(daTela).toEqual([
       'modificacoes',
       'amazon',
+      'lojaIntegrada',
       CAMPO_REFERENCIAS,
       ...(ERP_MCP_ENABLED ? ['contextoMcp'] : []),
     ]);
@@ -398,6 +412,79 @@ describe('produtos/[id]/editar — the Amazon tab (step 9)', () => {
   it('NEAR-MISS: the produto doc not loaded ⇒ `null`, so the tab reads nothing', () => {
     montar();
     expect(abaAmazon()?.produto).toBeNull();
+  });
+});
+
+describe('produtos/[id]/editar — the Loja Integrada tab (step 11)', () => {
+  function abaLi() {
+    const campo = capturado().fields?.lojaIntegrada;
+    if (!campo?.renderInput) throw new Error('the page overrides no «lojaIntegrada» input');
+    expect(campo.section).toBe(SECTION_LOJA_INTEGRADA);
+    render(
+      <MantineTestProvider>
+        {campo.renderInput({} as FieldRenderProps) as ReactNode}
+      </MantineTestProvider>,
+    );
+    return h.liTab;
+  }
+
+  it('hands the tab the main product, the names and SKUs', () => {
+    h.docs.set('produtos/p1', { nome: 'Camisa', sku: 'SKU-A', paiId: null, ehKit: false });
+    h.filhos = [
+      { id: 'f1', data: { nome: 'Camisa M', sku: 'SKU-A-M', paiId: 'p1' } },
+      { id: 'f2', data: { nome: 'Camisa G', paiId: 'p1' } },
+    ];
+    montar();
+    expect(abaLi()).toEqual({
+      produtoId: 'p1',
+      db,
+      produto: { paiId: null, nome: 'Camisa', sku: 'SKU-A' },
+      filhos: [
+        { id: 'f1', nome: 'Camisa M', sku: 'SKU-A-M' },
+        { id: 'f2', nome: 'Camisa G', sku: null },
+      ],
+    });
+  });
+
+  it('a variation’s page says whose variation it is', () => {
+    h.docs.set('produtos/p1', { nome: 'Camisa M', sku: 'SKU-A-M', paiId: 'root' });
+    montar();
+    expect(abaLi()?.produto).toEqual({ paiId: 'root', nome: 'Camisa M', sku: 'SKU-A-M' });
+  });
+
+  it('a stored rename reaches the tab, the main product’s and a variation’s', () => {
+    h.docs.set('produtos/p1', { nome: 'Camisa', sku: 'SKU-A', paiId: null });
+    h.filhos = [{ id: 'f1', data: { nome: 'Camisa M', sku: 'SKU-A-M', paiId: 'p1' } }];
+    const atualizar = montar();
+    abaLi();
+    h.docs.set('produtos/p1', { nome: 'Camisa Nova', sku: 'SKU-B', paiId: null });
+    atualizar();
+    expect(abaLi()?.produto).toEqual({ paiId: null, nome: 'Camisa Nova', sku: 'SKU-B' });
+    h.filhos = [{ id: 'f1', data: { nome: 'Camisa Média', sku: 'SKU-B-M', paiId: 'p1' } }];
+    atualizar();
+    expect(abaLi()?.filhos).toEqual([{ id: 'f1', nome: 'Camisa Média', sku: 'SKU-B-M' }]);
+  });
+
+  it('a raw document (it failed its schema) hands over no name the tab would trip on', () => {
+    h.docs.set('produtos/p1', { nome: 7, sku: 7001 });
+    h.filhos = [{ id: 'f1', data: { nome: null, sku: 7002, paiId: 'p1' } }];
+    montar();
+    expect(abaLi()).toMatchObject({
+      produto: { paiId: null, nome: null, sku: null },
+      filhos: [{ id: 'f1', nome: null, sku: null }],
+    });
+  });
+
+  it('nothing to hand over yet: no document, or the last produto’s while this one loads', () => {
+    const atualizar = montar();
+    expect(abaLi()?.produto).toBeUndefined();
+    h.docs.set('produtos/p1', { nome: 'Camisa', sku: 'SKU-A', paiId: null });
+    h.carregandoDoc = true;
+    atualizar();
+    expect(abaLi()?.produto).toBeUndefined();
+    h.carregandoDoc = false;
+    atualizar();
+    expect(abaLi()?.produto).toEqual({ paiId: null, nome: 'Camisa', sku: 'SKU-A' });
   });
 });
 

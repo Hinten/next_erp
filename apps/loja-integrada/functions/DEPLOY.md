@@ -1370,7 +1370,9 @@ answers whatever the valves and the switch say. So does the unlink (`POST
 the switch off it deletes the ERP's link documents of the family it is given, for a caller
 holding the permission to delete a product. The store is told nothing. What links its
 products again is the product import, which the read switch keeps closed until the window:
-an unlink made on real data before then stays.
+an unlink made on real data before then stays. Once the `apps/web` build with the
+produto's Loja Integrada tab is live, a person reaches it by its Desvincular buttons,
+whatever the valves say.
 
 - **The reconcile route** (the reads queue): POST it for one conta and expect a
   202 with `chamadas: false`; within minutes `reconcileEstoqueLojaIntegrada/atual`

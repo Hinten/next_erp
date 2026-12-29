@@ -1,9 +1,9 @@
 # Marketplace listing status (pause / reactivate)
 
-The produtos table's **"Pausar anúncios"** action, and the produto Mercado Livre
-tab's per-listing **"Pausar anúncio" / "Reativar anúncio"** buttons, are a
-registry of channel providers keyed by `IntegracaoTipo` — the third operation on
-the shared `../push/` rail, beside stock (#819) and price (#804).
+The produtos table's **"Pausar anúncios"** action is a registry of channel
+providers keyed by `IntegracaoTipo` — the third operation on the shared
+`../push/` rail, beside stock (#819) and price (#804). The buttons that pause or
+reactivate ONE listing are in the produto's channel tabs, outside this registry.
 
 - `types.ts` — the `AnuncioStatusProvider` contract and the `AnuncioStatusRow`
   display shape (`statusFinal` + `membros` on top of `../push/types`'
@@ -43,9 +43,10 @@ property — see `apps/mercado-livre/lib/marketplace/anuncios/anuncioStatus.ts`.
 A channel that only queues the change confirms nothing, and says so with
 `statusFinal: null` (Loja Integrada).
 
-**The bulk action is pause-only.** Reactivating lives in the produto's Mercado
-Livre tab, where the operator sees the listing they are putting back on air. The
-route takes both directions, so a bulk reactivate is one `acao` away if wanted.
+**The bulk action is pause-only.** Reactivating lives in the produto's channel
+tabs (Mercado Livre, Shopee, Loja Integrada), where the operator sees the listing
+they are putting back on air. The route takes both directions, so a bulk
+reactivate is one `acao` away if wanted.
 
 ## ⚠️ An ordinary save undoes a pause
 
@@ -121,9 +122,9 @@ no pause endpoint at all.
 ⚠️ `caps/registriesAlinhadas.test.ts` asserts the table and this registry agree
 for **every** tipo. If a channel legitimately lands in the middle — backend
 shipped, this screen not wired yet — say so there with a named exception; do not
-delete the assertion. The produto's channel tabs (Mercado Livre, Shopee) name ONE
-listing by `linkDocId` and call their client directly; this registry is the
-selection-wide bulk path.
+delete the assertion. The produto's channel tabs name ONE listing (Mercado Livre
+and Shopee by `linkDocId`, Loja Integrada by its main product) and call their
+client directly; this registry is the selection-wide bulk path.
 
 ## Loja Integrada (master plan step 11)
 

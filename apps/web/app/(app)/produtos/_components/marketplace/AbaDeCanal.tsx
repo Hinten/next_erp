@@ -7,7 +7,7 @@ import { useSectionActive } from '@delfrance/ui';
 export interface AbaDeCanalProps {
   /** `null` in create mode — publishing needs a produto that exists. */
   produtoId: string | null;
-  /** The unopened panel's testid — `ml-tab-placeholder`, `shopee-tab-placeholder`. */
+  /** The unopened panel's testid: `ml-tab-placeholder`, `shopee-tab-placeholder`, … */
   placeholderTestId: string;
   /** The channel's editor, built only once the tab has been opened on a saved produto. */
   children: (produtoId: string) => ReactNode;
@@ -17,8 +17,9 @@ export interface AbaDeCanalProps {
  * Activation gate for a produto editor's marketplace tab — the body that
  * `MercadoLivreTab` and `ShopeeTab` share. They differ only in the editor they
  * defer and in the placeholder's testid; each keeps its own `next/dynamic`
- * import, because `dynamic()` needs a literal path. `AmazonVinculosTab` uses it
- * for its reads alone: its body is small and needs no chunk of its own.
+ * import, because `dynamic()` needs a literal path. `AmazonVinculosTab` and
+ * `LojaIntegradaTab` use it for their reads alone: their bodies are small and need
+ * no chunk of their own.
  *
  * A channel's editor fetches that channel's metadata to render any of it. None
  * of that should cost anything for the operator who only came to edit a price,
