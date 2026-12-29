@@ -16,6 +16,7 @@ import { DISPERSAO_ESTOQUE_LI_MS, agendamentoEstoqueLi, janelaEstoqueLi } from '
 import {
   HORIZONTE_MAX_SLOT_ESTOQUE_LI_MS,
   INTERVALO_SLOT_ESTOQUE_LOTE_LI_MS,
+  INTERVALO_SLOT_ESTOQUE_MANUAL_LI_MS,
   LIMITE_AGENDAMENTO_SLOT_ESTOQUE_LI_MS,
   LiSlotEstoqueEmConflitoError,
   MAX_TENTATIVAS_SLOT_ESTOQUE_LI,
@@ -55,6 +56,14 @@ describe('the interval: a bulk run plus an event run, from the pacer and a per-c
     expect(I).toBeGreaterThan(6 * RITMO_ESCRITA_LI_MS);
     // What it means for the largest fan-out the plan sizes (about 2 000 kits): ≈ 9.4 h.
     expect((2_000 * I) / 3_600_000).toBeCloseTo(9.44, 1);
+  });
+
+  it('a MANUAL send is read back, so its interval is TWO event runs (its own and the event run between two of them) — a pacer change moves it', () => {
+    const eventoMs = 4 * RITMO_ESCRITA_LI_MS + 3 * ORCAMENTO_POR_CHAMADA_SLOT_ESTOQUE_LI_MS;
+    expect(INTERVALO_SLOT_ESTOQUE_MANUAL_LI_MS).toBe(2 * eventoMs);
+    expect(INTERVALO_SLOT_ESTOQUE_MANUAL_LI_MS).toBe(22_000);
+    // ⚠️ NEAR-MISS: the bulk interval would leave an event run 5 s short after each manual run.
+    expect(INTERVALO_SLOT_ESTOQUE_MANUAL_LI_MS).toBeGreaterThan(I);
   });
 
   it('the horizon is 12 h: more than one planned 2 000-kit fan-out, so that fan-out alone never raises the ERROR', () => {

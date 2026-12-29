@@ -421,8 +421,7 @@ export async function buildFotoResolver(
     }
     await Promise.all(
       [...querer].map(async (aid) => {
-        const snap = await getDoc(arquivoCollection.docRef(db, {}, aid));
-        urlById.set(aid, snap.exists() ? (snap.data().url ?? null) : null);
+        urlById.set(aid, await readFotoUrl(db, aid));
       }),
     );
     // Settle every produto whose rung resolved; the rest fall to the next wave.
@@ -439,6 +438,26 @@ export async function buildFotoResolver(
   }
 
   return (produtoId) => (produtoId ? (urlByProduto.get(produtoId) ?? null) : null);
+}
+
+/**
+ * One rung of the cover ladder: the record's `url`, or `null` for an empty rung.
+ *
+ * A record this user may not read is an empty rung too, the same narrowing as
+ * {@link readVendedor}: these reads sit inside a `Promise.all`, so an unguarded
+ * refusal of ONE photo rejects the whole print model when it should cost that
+ * photo alone (the produto falls to its next rung, or prints without a photo).
+ * Only `permission-denied` degrades; every other error still throws (root
+ * `CLAUDE.md` rule 6).
+ */
+async function readFotoUrl(db: Firestore, arquivoId: string): Promise<string | null> {
+  try {
+    const snap = await getDoc(arquivoCollection.docRef(db, {}, arquivoId));
+    return snap.exists() ? (snap.data().url ?? null) : null;
+  } catch (err) {
+    if (err instanceof FirebaseError && err.code === 'permission-denied') return null;
+    throw err;
+  }
 }
 
 /** produtoId → `Grupo:Valor/...` variation label (or null). */

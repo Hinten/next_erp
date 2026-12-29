@@ -26,7 +26,7 @@ it('validates the selected type, restores the applied value and clears it', () =
 
   fireEvent.change(input, { target: { value: ' 123 ' } });
   expect(screen.queryByText(/ou a chave de 44 dígitos/)).toBeNull();
-  fireEvent.submit(screen.getByRole('search', { name: 'Referência da devolução' }));
+  fireEvent.submit(screen.getByRole('search', { name: 'Buscar entradas' }));
   expect(onChange).toHaveBeenCalledWith('nfe:123');
   rerender(control('nfe:123'));
   // Same element, so a second search needs no click back into the field.
@@ -40,22 +40,21 @@ it('validates the selected type, restores the applied value and clears it', () =
   expect(screen.queryByRole('button', { name: 'Limpar busca' })).toBeNull();
 });
 
-it('keeps the stored value of the tracking type, which saved links carry', () => {
+it('accepts a scan or prefix in the default field', () => {
   onChange.mockReset();
   render(control(''));
-  fireEvent.change(tipo(), { target: { value: 'transporte' } });
-  expect(tipo().selectedOptions[0]?.textContent).toBe('Rastreio');
-  fireEvent.change(screen.getByLabelText('Rastreio da venda ou da devolução'), {
-    target: { value: 'AB123456789BR' },
+  expect(tipo().value).toBe('busca');
+  fireEvent.change(screen.getByRole('textbox', { name: 'Buscar entradas' }), {
+    target: { value: 'VEN-0004' },
   });
   fireEvent.submit(screen.getByRole('search'));
-  expect(onChange).toHaveBeenCalledWith('transporte:AB123456789BR');
+  expect(onChange).toHaveBeenCalledExactlyOnceWith('busca:VEN-0004');
 });
 
 it('adopts a search applied or removed outside the field', () => {
   const { rerender } = render(control('pedido:VEN-42'));
   rerender(control('transporte:XYZ'));
-  expect(tipo().value).toBe('transporte');
+  expect(tipo().value).toBe('busca');
   expect(screen.getByDisplayValue('XYZ')).toBeTruthy();
   rerender(control(''));
   expect(screen.queryByDisplayValue('XYZ')).toBeNull();
@@ -64,4 +63,5 @@ it('adopts a search applied or removed outside the field', () => {
 it('names the applied search in its chip', () => {
   expect(buscaReferenciaDevolucao.formatChip('nfe:123')).toBe('NF-e de origem · 123');
   expect(buscaReferenciaDevolucao.formatChip('transporte:XYZ')).toBe('Rastreio · XYZ');
+  expect(buscaReferenciaDevolucao.formatChip('busca:VEN-42')).toBe('Busca · VEN-42');
 });

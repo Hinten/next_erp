@@ -15,5 +15,13 @@ upload leg.
   for `lead_time.buffering.date` + 5 min (`horarioDoReagendamento`) instead of
   burning its retries. The label route answers `ML_ETIQUETA_AGENDADA` with the
   same release time, read through the one shared reader `liberacaoDoEnvio`.
+- `notaNoEnvio.ts` — which note ML already holds for a shipment
+  (`GET /shipments/{id}/invoice_data`), compared by chave.
+  ⚠️ `invoice_pending` does not mean "ML has no note": ML can accept one and keep
+  the shipment there for hours. The upload task asks before every POST and ends as
+  `ja-enviado` / `nfe-ja-no-ml`; the label route answers
+  `ML_ETIQUETA_EM_PROCESSAMENTO`, on which the browser does not re-send.
+  A failed question falls back to sending. To look at one order (read-only):
+  `pnpm --filter @delfrance/mercado-livre-app inspect:nota-envio --project <id> --pedidoId <id>`.
 - `mlNfeUploadTasks.ts` — the task-queue scheduler (`scheduleTime` optional). No direct test sibling;
   covered by `enviar-nfe/route.test.ts`.

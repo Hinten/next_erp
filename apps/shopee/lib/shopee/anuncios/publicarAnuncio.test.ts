@@ -7,8 +7,12 @@ import {
   SHOPEE_LOGISTICS_FEE_TYPE,
   SHOPEE_SURFACE,
   ShopeeApiError,
+  ShopeeApiPartialError,
+  ShopeeConfigError,
+  ShopeeHttpError,
   ShopeeNetworkError,
   ShopeeRateLimitError,
+  ShopeeSchemaError,
   shopeeErrorFromEnvelope,
   shopeeItemListPayloadSchema,
   shopeeLogisticsChannelSchema,
@@ -72,6 +76,7 @@ import {
   reservarRascunhoShopee,
   type ControlesDaPublicacaoAoVivo,
 } from './reservaRascunho';
+import { RecriacaoNaoConfirmadaError, type AutorizacaoDeRecriacao } from './recriarVariacoes';
 import {
   aplicarPublicacao,
   criarResolvedorDePublicacao,
@@ -361,6 +366,8 @@ interface OpcoesCliente {
   readonly getModelList?: (p: { itemId: number }) => ShopeeModelList;
   readonly unlistItem?: (body: Record<string, unknown>) => ShopeeUnlistItemResponse;
   readonly getItemBaseInfo?: (p: { itemIds: readonly number[] }) => ShopeeItemBaseInfo;
+  /** The `response` of `update_stock`. */
+  readonly updateStock?: (body: Record<string, unknown>) => unknown;
   readonly getBrandList?: (p: { offset: number }) => unknown;
   /**
    * `get_item_list` — #1911 P5's ENSURE and, since P5b, every `livre` draft's
@@ -472,6 +479,11 @@ function clienteFake(op: OpcoesCliente = {}): ClienteFake {
       ops.push('unlist_item');
       corpos.push(body);
       return Promise.resolve((op.unlistItem ?? (() => ackDeUnlist(true)))(body));
+    },
+    updateStock: async (body: Record<string, unknown>) => {
+      ops.push('update_stock');
+      if (op.updateStock === undefined) return naoArranjado('updateStock');
+      return { request_id: 'r', error: '', response: op.updateStock(body) };
     },
     getItemBaseInfo: (p: { itemIds: readonly number[] }) => {
       ops.push('get_item_base_info');
@@ -1013,8 +1025,10 @@ describe('aplicarPublicacao — a ORDEM dos onze passos', () => {
       'get_item_limit',
       'get_attribute_tree',
       'get_channel_list',
+      // Antes da primeira escrita: recriar as variações pede confirmação.
+      'get_model_list',
       'update_item',
-      // ⚠️ A árvore viva, lida AQUI e não no preparar: `update_tier_variation`
+      // ⚠️ A árvore viva, lida DE NOVO aqui e não no preparar: `update_tier_variation`
       // é um replace de lista INTEIRA, e uma lista velha apaga mapeamento.
       'get_model_list',
       'update_tier_variation',
@@ -1031,15 +1045,15 @@ describe('aplicarPublicacao — a ORDEM dos onze passos', () => {
     // de um anúncio COM modelos são DUAS (`get_item_base_info` + `get_model_list`).
     // Um `1` fixo ali fazia o número desta publicação não poder ser comparado com o
     // do `reverificarAnuncio.ts`, que conta honesto.
-    const chamadasDoAplicar = fake.ops.slice(fake.ops.indexOf('update_item'));
+    const chamadasDoAplicar = fake.ops.slice(fake.ops.indexOf('get_model_list'));
     expect(r.chamadasShopee).toBe(chamadasDoAplicar.length);
-    expect(r.chamadasShopee).toBe(7);
+    expect(r.chamadasShopee).toBe(8);
   });
 
   it('⚠️ um bloqueio vindo da ÁRVORE FRESCA carimba a falha COM os problemas', async () => {
     // A árvore viva volta com a opção do índice 0 ilegível (nome vazio, id 0), que
-    // é uma posição que não pode ser reescrita — `montarTiers` recusa DEPOIS que o
-    // `update_item` já entrou. `ShopeePublishBlockedError` não é um
+    // é uma posição que não pode ser reescrita — `montarTiers` recusa antes do
+    // `update_item`. `ShopeePublishBlockedError` não é um
     // `ShopeeApiError`, e o classificador respondia `[]` para ele: o carimbo
     // dizia "1 problema" e guardava lista vazia, perdendo o ÚNICO texto que
     // nomeia QUAL posição de QUAL tier falhou.
@@ -1075,13 +1089,12 @@ describe('aplicarPublicacao — a ORDEM dos onze passos', () => {
     expect((carimbo.problemas as { campo: string }[])[0]?.campo).not.toBe('');
   });
 
-  it('⚠️ #1911 (Q2): um tier CUSTOM que não casa pelo nome com o tier vivo é recusado DEPOIS do update_item — e o leg de modelos não manda NADA', async () => {
+  it('⚠️ #1911 (Q2): um tier CUSTOM que não casa pelo nome com o tier vivo é recusado ANTES do update_item — nada é enviado', async () => {
     // The ERP grupo is 'Cor' (semearGrupo, a STORED `variation_id: 0` entry —
     // the import's shape); the live listing calls its tier 'Cores' (a renamed
     // grupo, or a tier the legacy app named by `tipo`). Rewriting that tier in
     // place would re-code the live model's option. The publish refuses where
-    // the hole refusal does: after `update_item`, stamped, and with no tier or
-    // model write sent. The paired twin ('Cor' live) is the update test
+    // the hole refusal does: before `update_item`, stamped, with nothing sent. The paired twin ('Cor' live) is the update test
     // above, which goes on to `update_tier_variation`.
     const db = new FakeDb();
     semearCatalogo(db);
@@ -1121,8 +1134,8 @@ describe('aplicarPublicacao — a ORDEM dos onze passos', () => {
     };
     expect((err as ShopeePublishBlockedError).problemas).toEqual([esperado]);
 
-    expect(fake.ops).toContain('update_item');
     for (const escrita of [
+      'update_item',
       'update_tier_variation',
       'init_tier_variation',
       'update_model',
@@ -1156,8 +1169,9 @@ describe('aplicarPublicacao — a ORDEM dos onze passos', () => {
     expect(fake.ops).not.toContain('update_tier_variation');
     expect(fake.ops).not.toContain('add_model');
     // O leg fechou sem uma segunda leitura: nada foi enviado, então a leitura
-    // que ele já tem é a corrente.
-    expect(fake.ops.filter((o) => o === 'get_model_list')).toHaveLength(2);
+    // que ele já tem é a corrente. As três: antes do update_item, a do leg e a
+    // de volta.
+    expect(fake.ops.filter((o) => o === 'get_model_list')).toHaveLength(3);
   });
 });
 
@@ -1311,8 +1325,12 @@ describe('publicar — os nomes de tier e de opção (#1911 batch-A)', () => {
           'A opção "Verde" do grupo "Cor" tem 5 caracteres, fora da faixa da categoria (1..2) — nunca truncado; encurte o nome em Variações.',
       },
     ]);
-    expect(nova.fake.ops).toContain('update_item');
-    for (const escrita of ['update_tier_variation', 'init_tier_variation', 'add_model']) {
+    for (const escrita of [
+      'update_item',
+      'update_tier_variation',
+      'init_tier_variation',
+      'add_model',
+    ]) {
       expect(nova.fake.ops, escrita).not.toContain(escrita);
     }
 
@@ -2046,6 +2064,72 @@ describe('aplicarPublicacao — o carimbo de falha', () => {
     ).toHaveLength(1);
   });
 
+  it('51 variações: a recusa do add_model carimba a etapa DELE, com o item e as 50 primeiras já vinculadas', async () => {
+    const db = new FakeDb();
+    semearCatalogo(db);
+    const n = 51;
+    const filhoDe = (i: number) => `prod-filho-${String(i)}`;
+    for (let i = 0; i < n; i += 1) {
+      db.seed(`produtos/${filhoDe(i)}`, {
+        nome: `Camiseta ${String(i)}`,
+        sku: `CAM-${String(i)}`,
+        paiId: PAI,
+        ordem: i,
+        variacoesUid: [varianteFakePath(GRUPO, `v-${String(i)}`)],
+        precos: { [TABELA_NORMAL]: { valor: 49.9 } },
+        fotos: [],
+      });
+      db.seed(`produtos/${filhoDe(i)}/estoques/est`, {
+        depositoOuterRef: DEPOSITO,
+        quantidade: 7,
+        quantidadeReservada: 0,
+      });
+    }
+    semearGrupo(db, {
+      variacoes: Array.from({ length: n }, (_, i) => ({
+        id: `v-${String(i)}`,
+        nome: `Cor ${String(i)}`,
+      })),
+      linksVariacoesShopee: null,
+    });
+    const fake = clienteFake({
+      addItem: () => ecoDeItem(),
+      getModelList: () =>
+        modelList(
+          Array.from({ length: 50 }, (_, i) =>
+            modelo({ model_id: 9000 + i, tier_index: [i], model_sku: `CAM-${String(i)}` }),
+          ),
+        ),
+      addModel: () => {
+        throw erroApi(
+          'product.error_model_count_over_limit',
+          'The count of model is too large. Should be under 20 (50 for TW)',
+          '/api/v2/product/add_model',
+        );
+      },
+    });
+
+    const { plano } = await planejar(db, fake);
+    expect(plano.problemas).toEqual([]);
+    await expect(aplicarPublicacao(deps(db, fake), plano)).rejects.toMatchObject({
+      name: 'ShopeePublishRejectedError',
+      etapa: 'add_model',
+      itemId: ITEM_ID,
+      problemas: [expect.objectContaining({ campo: 'model_list', motivo: 'opcoes-demais' })],
+    });
+
+    expect(fake.ops.slice(-3)).toEqual(['init_tier_variation', 'get_model_list', 'add_model']);
+    // ⚠️ Nada foi relistado: o anúncio fica UNLIST, e a próxima publicação completa.
+    expect(fake.ops).not.toContain('unlist_item');
+    const patches = patchesDoLink(db);
+    expect(patches[0]).toMatchObject({ item_id: ITEM_ID });
+    expect(patches.at(-1)).toMatchObject({
+      falhaPublicacao: expect.objectContaining({ etapa: 'add_model' }),
+    });
+    expect(db.idsEm(`produtos/${filhoDe(49)}/variashopee`)).toHaveLength(1);
+    expect(db.idsEm(`produtos/${filhoDe(50)}/variashopee`)).toEqual([]);
+  });
+
   it('uma falha em add_item sem vínculo pré-existente não carimba nada e relança', async () => {
     const db = new FakeDb();
     semearCatalogo(db);
@@ -2432,6 +2516,521 @@ describe('resolverFotosDaPublicacao — as imagens de opção do tier 1', () => 
 });
 
 /* ========================================================================== */
+/*  (2c) recriar as variações do anúncio                                      */
+/* ========================================================================== */
+
+describe('publicar — a atualização que RECRIA as variações', () => {
+  const GRUPO_TAMANHO = 'grupo-tamanho';
+  const MODEL_NOVO = 2000458999;
+  const ESCRITAS = [
+    'update_item',
+    'unlist_item',
+    'init_tier_variation',
+    'update_tier_variation',
+    'add_model',
+    'update_model',
+    'update_stock',
+  ];
+
+  /** Na Shopee só existe «Cor»; no ERP a variação é «Azul / P»: um tier a mais. */
+  function cenario(
+    op: { readonly estoque?: number; readonly status?: string; readonly precoShopee?: number } = {},
+  ) {
+    const db = new FakeDb();
+    semearCatalogo(db);
+    semearFilho(db, {
+      variacoesUid: [CAMINHO_VARIANTE, varianteFakePath(GRUPO_TAMANHO, 'var-p')],
+    });
+    db.seed(`produtos/${FILHO}/estoques/est-filho`, {
+      depositoOuterRef: DEPOSITO,
+      quantidade: op.estoque ?? 7,
+      quantidadeReservada: 0,
+    });
+    db.seed(`grupoDeVariacoes/${GRUPO_TAMANHO}`, {
+      nome: 'Tamanho',
+      ordem: 2,
+      permiteFotos: false,
+      variacoes: [{ id: 'var-p', nome: 'P' }],
+      linksVariacoesShopee: [],
+    });
+    semearLink(db);
+    db.seed(`produtos/${FILHO}/variashopee/v-1`, {
+      contaVariacaoShopeeOuterRef: REF_CONTA,
+      produtoShopeeOuterRef: `documents/${CAMINHO_LINK}`,
+      model_id: MODEL_A,
+      tier_index: [0],
+      model_status: SHOPEE_MODEL_STATUS.normal,
+    });
+
+    // Uma Shopee de mentira com estado: o que cada escrita muda, a leitura mostra.
+    const loja = {
+      status: op.status ?? SHOPEE_ITEM_STATUS.normal,
+      preco: op.precoShopee ?? 49.9,
+      recriada: false,
+      estoques: [] as unknown[],
+      erroDeEstoque: null as Error | null,
+      recusaDeEstoque: false,
+    };
+    const fake = clienteFake({
+      updateItem: () => ecoDeItem(),
+      getModelList: () =>
+        loja.recriada
+          ? ({
+              tier_variation: [
+                { name: 'Cor', option_list: [{ option: 'Azul' }] },
+                { name: 'Tamanho', option_list: [{ option: 'P' }] },
+              ],
+              standardise_tier_variation: null,
+              model: [modelo({ model_id: MODEL_NOVO, tier_index: [0, 0] })],
+            } as unknown as ShopeeModelList)
+          : modelList([
+              modelo({
+                price_info: [{ original_price: loja.preco, current_price: loja.preco }],
+                stock_info_v2: { summary_info: { total_available_stock: 10 } },
+              }),
+            ]),
+      initTierVariation: () => {
+        loja.recriada = true;
+        return {
+          ...ecoDeTier(),
+          response: { model: [{ model_id: MODEL_NOVO, tier_index: [0, 0] }] },
+        } as unknown as ShopeeTierWriteResponse;
+      },
+      unlistItem: (body) => {
+        const [linha] = body.item_list as { unlist: boolean }[];
+        loja.status = linha?.unlist ? SHOPEE_ITEM_STATUS.unlist : SHOPEE_ITEM_STATUS.normal;
+        return ackDeUnlist(true);
+      },
+      getItemBaseInfo: () => baseInfo([linhaDeLeitura({ item_status: loja.status })]),
+      updateStock: (body) => {
+        if (loja.erroDeEstoque !== null) throw loja.erroDeEstoque;
+        loja.estoques.push(body);
+        return loja.recusaDeEstoque
+          ? { failure_list: [{ model_id: MODEL_NOVO, failed_reason: 'locked' }], success_list: [] }
+          : { failure_list: [], success_list: [{ model_id: MODEL_NOVO }] };
+      },
+    });
+    return { db, loja, fake };
+  }
+
+  type Cenario = ReturnType<typeof cenario>;
+
+  /** Um clique em «Republicar»; `ops` guarda só o que ELE chamou depois do plano. */
+  async function republicar(c: Cenario, recriacao?: Partial<AutorizacaoDeRecriacao>) {
+    const { plano } = await planejar(c.db, c.fake);
+    expect(plano.problemas).toEqual([]);
+    c.fake.ops.length = 0;
+    const autorizacao = {
+      assinatura: null,
+      baixarPreco: false,
+      limites: { maxAltaPct: null, maxQuedaPct: 50 },
+      ...recriacao,
+    };
+    return aplicarPublicacao(deps(c.db, c.fake, { recriacao: autorizacao }), plano).then(
+      (r) => ({ r, err: null }),
+      (err: unknown) => ({ r: null, err }),
+    );
+  }
+
+  async function pedido(c: Cenario, recriacao?: Partial<AutorizacaoDeRecriacao>) {
+    const { err } = await republicar(c, recriacao);
+    expect(err).toBeInstanceOf(RecriacaoNaoConfirmadaError);
+    return err as RecriacaoNaoConfirmadaError;
+  }
+
+  function nadaFoiEnviado(c: Cenario): void {
+    expect(c.fake.ops.filter((o) => ESCRITAS.includes(o))).toEqual([]);
+    expect(c.db.writes).toEqual([]);
+  }
+
+  it('sem confirmação nada é enviado nem gravado, e a resposta traz o resumo', async () => {
+    const c = cenario();
+    const err = await pedido(c);
+
+    expect(err.motivo).toBe('confirmar');
+    expect(err.resumo).toEqual({
+      assinatura: expect.stringMatching(/^[0-9a-f]{64}$/),
+      tiersAntes: ['Cor'],
+      tiersDepois: ['Cor', 'Tamanho'],
+      pausaDuranteATroca: false,
+      maxQuedaPct: 50,
+      variacoes: [
+        {
+          produtoId: FILHO,
+          antes: { nome: 'Azul', preco: 49.9, estoque: 10 },
+          depois: { nome: 'Azul / P', preco: 49.9, estoque: 7 },
+          preco: 'livre',
+        },
+      ],
+    });
+    expect(c.fake.ops).toEqual(['get_model_list']);
+    nadaFoiEnviado(c);
+  });
+
+  it('quem não entrega a dependência (a CLI) também só recebe o resumo', async () => {
+    const c = cenario();
+    const { plano } = await planejar(c.db, c.fake);
+    await expect(aplicarPublicacao(deps(c.db, c.fake), plano)).rejects.toBeInstanceOf(
+      RecriacaoNaoConfirmadaError,
+    );
+    nadaFoiEnviado(c);
+  });
+
+  it('confirmada, recria sem pausar e o vínculo passa para o modelo novo', async () => {
+    const c = cenario();
+    const { assinatura } = (await pedido(c)).resumo;
+    const { r, err } = await republicar(c, { assinatura });
+
+    expect(err).toBeNull();
+    expect(c.fake.ops).toEqual([
+      'get_model_list',
+      'update_item',
+      'get_model_list',
+      'init_tier_variation',
+      'get_model_list',
+      'get_item_base_info',
+      'get_model_list',
+    ]);
+    expect(r?.chamadasShopee).toBe(c.fake.ops.length);
+    expect(r?.modelos).toMatchObject({ acao: 'init', repontados: 1, criados: 0 });
+    expect(c.db.store[`produtos/${FILHO}/variashopee/v-1`]?.data).toMatchObject({
+      model_id: MODEL_NOVO,
+      tier_index: [0, 0],
+    });
+  });
+
+  it('a Shopee mudou depois do resumo ⇒ pergunta de novo e não envia nada', async () => {
+    const c = cenario();
+    const { assinatura } = (await pedido(c)).resumo;
+    c.loja.preco = 52;
+
+    const err = await pedido(c, { assinatura });
+    expect(err.motivo).toBe('mudou');
+    expect(err.resumo.assinatura).not.toBe(assinatura);
+    nadaFoiEnviado(c);
+  });
+
+  it('a Shopee muda ENTRE a conferência e o leg ⇒ o leg pergunta de novo, sem tocar nas variações', async () => {
+    const c = cenario();
+    const { assinatura } = (await pedido(c)).resumo;
+    const { plano } = await planejar(c.db, c.fake);
+    c.fake.ops.length = 0;
+    const original = c.fake.client.updateItem;
+    c.fake.client.updateItem = (body) => {
+      c.loja.preco = 60;
+      return original(body);
+    };
+    await expect(
+      aplicarPublicacao(
+        deps(c.db, c.fake, {
+          recriacao: {
+            assinatura,
+            baixarPreco: false,
+            limites: { maxAltaPct: null, maxQuedaPct: 50 },
+          },
+        }),
+        plano,
+      ),
+    ).rejects.toMatchObject({ motivo: 'mudou' });
+    expect(c.fake.ops).toEqual(['get_model_list', 'update_item', 'get_model_list']);
+  });
+
+  it('um preço que cai precisa do «Permitir baixar preços»; acima do limite nem com ele', async () => {
+    // 49.9 no ERP contra 80 na Shopee: queda de 37,6 %.
+    const queda = cenario({ precoShopee: 80 });
+    const { resumo } = await pedido(queda);
+    expect(resumo.variacoes[0]?.preco).toBe('autorizar');
+    const semPermissao = await pedido(queda, { assinatura: resumo.assinatura });
+    expect(semPermissao.motivo).toBe('preco-menor');
+    nadaFoiEnviado(queda);
+    const permitida = await republicar(queda, {
+      assinatura: resumo.assinatura,
+      baixarPreco: true,
+    });
+    expect(permitida.err).toBeNull();
+
+    // Contra 100: queda de 50,1 %.
+    const demais = cenario({ precoShopee: 100 });
+    const { assinatura } = (await pedido(demais)).resumo;
+    const err = await pedido(demais, { assinatura, baixarPreco: true });
+    expect(err.motivo).toBe('preco-bloqueado');
+    nadaFoiEnviado(demais);
+  });
+
+  it('variação sem estoque: pausa, recria no mínimo, manda o estoque real e só então reativa', async () => {
+    const c = cenario({ estoque: 0 });
+    const { resumo } = await pedido(c);
+    expect(resumo.pausaDuranteATroca).toBe(true);
+    expect(resumo.variacoes[0]?.depois?.estoque).toBe(0);
+    c.fake.corpos.length = 0;
+
+    const { r, err } = await republicar(c, { assinatura: resumo.assinatura });
+    expect(err).toBeNull();
+    expect(c.fake.ops).toEqual([
+      'get_model_list',
+      'get_item_base_info',
+      'update_item',
+      'get_model_list',
+      'unlist_item',
+      'init_tier_variation',
+      'get_model_list',
+      'update_stock',
+      'unlist_item',
+      'get_item_base_info',
+      'get_model_list',
+    ]);
+    expect(r?.chamadasShopee).toBe(c.fake.ops.length);
+    // Na criação vai o mínimo da loja (2); o número real vai depois.
+    const init = c.fake.corpos.find((b) => 'model' in b);
+    expect(init?.model).toEqual([expect.objectContaining({ seller_stock: [{ stock: 2 }] })]);
+    expect(c.loja.estoques).toEqual([
+      { item_id: ITEM_ID, stock_list: [{ model_id: MODEL_NOVO, seller_stock: [{ stock: 0 }] }] },
+    ]);
+    expect(
+      c.fake.corpos
+        .filter((b) => 'item_list' in b)
+        .map((b) => (b.item_list as { unlist: boolean }[])[0]?.unlist),
+    ).toEqual([true, false]);
+    expect(c.loja.status).toBe(SHOPEE_ITEM_STATUS.normal);
+  });
+
+  it('um anúncio que já estava pausado continua pausado', async () => {
+    const c = cenario({ estoque: 0, status: SHOPEE_ITEM_STATUS.unlist });
+    const { resumo } = await pedido(c);
+    expect(resumo.pausaDuranteATroca).toBe(false);
+
+    const { r, err } = await republicar(c, { assinatura: resumo.assinatura });
+    expect(err).toBeNull();
+    expect(c.fake.ops).not.toContain('unlist_item');
+    expect(c.loja.estoques).toHaveLength(1);
+    expect(r?.itemStatus).toBe(SHOPEE_ITEM_STATUS.unlist);
+  });
+
+  it.each([
+    {
+      caso: 'a Shopee recusa o estoque',
+      etapa: 'update_stock',
+      quebrar: (loja: Cenario['loja']) => {
+        loja.recusaDeEstoque = true;
+      },
+    },
+    {
+      // Um erro de rede não diz qual chamada caiu: a etapa é a do leg.
+      caso: 'a rede cai no estoque',
+      etapa: 'get_model_list',
+      quebrar: (loja: Cenario['loja']) => {
+        loja.erroDeEstoque = new ShopeeNetworkError('caiu no estoque');
+      },
+    },
+  ])('$caso ⇒ o anúncio FICA pausado, e a recusa e o carimbo dizem isso', async (falha) => {
+    const c = cenario({ estoque: 0 });
+    const { assinatura } = (await pedido(c)).resumo;
+    falha.quebrar(c.loja);
+
+    const { err } = await republicar(c, { assinatura });
+    expect(err).toBeInstanceOf(ShopeePublishRejectedError);
+    const recusa = err as ShopeePublishRejectedError;
+    expect(recusa.etapa).toBe(falha.etapa);
+    expect(recusa.problemas.at(-1)).toMatchObject({
+      motivo: 'anuncio-pausado',
+      mensagem: expect.stringContaining('O anúncio ficou PAUSADO'),
+    });
+    // Pausou uma vez e nunca reativou.
+    expect(c.fake.ops.filter((o) => o === 'unlist_item')).toHaveLength(1);
+    expect(c.loja.status).toBe(SHOPEE_ITEM_STATUS.unlist);
+    const carimbo = patchesDoLink(c.db).at(-1)?.falhaPublicacao as Record<string, unknown>;
+    expect(carimbo.etapa).toBe(falha.etapa);
+    expect(carimbo.problemas).toEqual(
+      expect.arrayContaining([expect.objectContaining({ motivo: 'anuncio-pausado' })]),
+    );
+  });
+
+  const CAMINHO_UNLIST = '/api/v2/product/unlist_item';
+  /** A Shopee recebe a pausa, `aplica` ou não, e a resposta é `erro`. */
+  async function pausarCom(erro: Error, aplica: boolean) {
+    const c = cenario({ estoque: 0 });
+    const { assinatura } = (await pedido(c)).resumo;
+    const { unlistItem } = c.fake.client;
+    c.fake.client.unlistItem = async (corpo) => {
+      if (aplica) await unlistItem(corpo);
+      throw erro;
+    };
+    const { err } = await republicar(c, { assinatura });
+    expect(c.fake.ops).not.toContain('init_tier_variation');
+    expect(c.loja.recriada).toBe(false);
+    const carimbo = patchesDoLink(c.db).at(-1)?.falhaPublicacao as
+      | { problemas?: { motivo: string; mensagem: string }[] }
+      | undefined;
+    return { c, err, carimbo: carimbo?.problemas ?? [] };
+  }
+
+  it.each([
+    ['a rede cai', new ShopeeNetworkError('caiu na pausa')],
+    [
+      'a borda responde',
+      new ShopeeHttpError('bad gateway', { httpStatus: 502, path: CAMINHO_UNLIST }),
+    ],
+    [
+      'o corpo não se lê',
+      new ShopeeSchemaError('ilegível', { httpStatus: 200, path: CAMINHO_UNLIST }),
+    ],
+    [
+      'o servidor da Shopee falha',
+      new ShopeeApiError('Something wrong. Please try later.', {
+        code: 'product.error_server',
+        kind: SHOPEE_ERROR_KIND.transient,
+        httpStatus: 200,
+        path: CAMINHO_UNLIST,
+      }),
+    ],
+  ])(
+    'a pausa sem resposta (%s) ⇒ a recusa e o carimbo dizem que PODE ter pausado',
+    async (_, e) => {
+      const { c, err, carimbo } = await pausarCom(e, true);
+      expect(c.loja.status).toBe(SHOPEE_ITEM_STATUS.unlist);
+      expect(err).toBeInstanceOf(ShopeePublishRejectedError);
+      const aviso = {
+        motivo: 'anuncio-pausado',
+        mensagem: expect.stringContaining('PODE ter ficado pausado'),
+      };
+      expect((err as ShopeePublishRejectedError).problemas.at(-1)).toMatchObject(aviso);
+      expect(carimbo.at(-1)).toMatchObject(aviso);
+    },
+  );
+
+  it.each([
+    ['uma recusa da Shopee', erroApi('product.error_cannt_unlisted_in_promotion')],
+    [
+      'o limite de chamadas',
+      new ShopeeRateLimitError('Shopee respondeu error_limit', {
+        code: 'error_limit',
+        kind: SHOPEE_ERROR_KIND.daily,
+        httpStatus: 200,
+        path: CAMINHO_UNLIST,
+      }),
+    ],
+    ['a nossa configuração', new ShopeeConfigError('host inválido')],
+  ])('⛔ quase-par: %s não pausou nada, e ninguém diz que pausou', async (_, e) => {
+    const { err, carimbo } = await pausarCom(e, false);
+    expect(err).toBeInstanceOf(Error);
+    const problemas = err instanceof ShopeePublishRejectedError ? err.problemas : [];
+    for (const lista of [problemas, carimbo]) {
+      expect(lista.map((p) => p.motivo)).not.toContain('anuncio-pausado');
+    }
+  });
+
+  describe('a Shopee responde o estoque com erro E a lista por variação', () => {
+    const parcial = (code: string, response: unknown) =>
+      new ShopeeApiPartialError(`Shopee respondeu ${code} — please check failure_list`, {
+        code,
+        kind: SHOPEE_ERROR_KIND.other,
+        httpStatus: 200,
+        path: '/api/v2/product/update_stock',
+        parsed: { request_id: 'r', error: code, message: 'please check failure_list', response },
+      });
+    const TRAVADA = {
+      failure_list: [{ model_id: MODEL_NOVO, failed_reason: 'stock locked by promotion' }],
+      success_list: [],
+    };
+    async function falharCom(erro: Error) {
+      const c = cenario({ estoque: 0 });
+      const { assinatura } = (await pedido(c)).resumo;
+      c.loja.erroDeEstoque = erro;
+      const { err } = await republicar(c, { assinatura });
+      expect(err).toBeInstanceOf(ShopeePublishRejectedError);
+      expect(c.loja.status).toBe(SHOPEE_ITEM_STATUS.unlist);
+      const recusa = err as ShopeePublishRejectedError;
+      expect(recusa.problemas.at(-1)).toMatchObject({ motivo: 'anuncio-pausado' });
+      return recusa;
+    }
+
+    it('o operador lê a variação e o motivo', async () => {
+      const code = 'product.error_busi_update_stock_failed';
+      const recusa = await falharCom(parcial(code, TRAVADA));
+      expect(recusa).toMatchObject({ etapa: 'update_stock', shopeeCode: code });
+      expect(recusa.problemas[0]).toMatchObject({ campo: 'seller_stock' });
+      expect(recusa.problemas[0]?.mensagem).toContain(String(MODEL_NOVO));
+      expect(recusa.problemas[0]?.mensagem).toContain('stock locked by promotion');
+    });
+
+    it.each([
+      // O transporte monta a mesma classe para QUALQUER recusa cujo corpo se lê.
+      ['outro código', parcial('product.error_holiday_mode_change_stock', TRAVADA)],
+      ['um corpo ilegível', parcial('error_busi_update_stock_failed', 'nada')],
+      [
+        'nenhuma variação recusada',
+        parcial('error_busi_update_stock_failed', {
+          failure_list: [],
+          success_list: [{ model_id: MODEL_NOVO }],
+        }),
+      ],
+    ])('⛔ quase-par: %s ⇒ a recusa da Shopee segue como veio', async (_, e) => {
+      const recusa = await falharCom(e);
+      expect(recusa.shopeeCode).toBe(e.code);
+      expect(recusa.problemas.map((p) => p.campo)).not.toContain('seller_stock');
+      expect(recusa.problemas[0]?.mensagem).toContain('please check failure_list');
+    });
+  });
+
+  it('a Shopee não pausa ⇒ as variações antigas ficam, e a recusa não diz que pausou', async () => {
+    const c = cenario({ estoque: 0 });
+    const { assinatura } = (await pedido(c)).resumo;
+    c.fake.client.unlistItem = () => {
+      c.fake.ops.push('unlist_item');
+      return Promise.resolve(ackDeUnlist(false, 'in promotion'));
+    };
+
+    const { err } = await republicar(c, { assinatura });
+    expect(err).toMatchObject({ etapa: 'pausa' });
+    expect((err as ShopeePublishRejectedError).problemas).toEqual([
+      expect.objectContaining({ mensagem: expect.stringContaining('in promotion') }),
+    ]);
+    expect(c.fake.ops).not.toContain('init_tier_variation');
+    expect(c.loja.recriada).toBe(false);
+  });
+
+  it('⛔ quase-par: sem recriar nada, uma variação sem estoque não recusa mais — nenhum estoque é enviado', async () => {
+    const db = new FakeDb();
+    semearCatalogo(db);
+    semearFilho(db);
+    semearLink(db);
+    db.seed(`produtos/${FILHO}/estoques/est-filho`, {
+      depositoOuterRef: DEPOSITO,
+      quantidade: 0,
+      quantidadeReservada: 0,
+    });
+    const fake = clienteFake({ updateItem: () => ecoDeItem() });
+
+    const { plano } = await planejar(db, fake);
+    expect(plano.problemas).toEqual([]);
+    const r = await aplicarPublicacao(deps(db, fake), plano);
+    expect(r.modelos.acao).toBe('nenhuma');
+    expect(fake.ops).toContain('update_item');
+    expect(fake.ops).not.toContain('unlist_item');
+  });
+
+  it('⛔ quase-par: ACRESCENTAR uma variação sem estoque a um anúncio à venda continua recusado, antes de tudo', async () => {
+    const db = new FakeDb();
+    semearCatalogo(db);
+    semearFilho(db);
+    semearLink(db);
+    db.seed(`produtos/${FILHO}/estoques/est-filho`, {
+      depositoOuterRef: DEPOSITO,
+      quantidade: 0,
+      quantidadeReservada: 0,
+    });
+    const fake = clienteFake({ updateItem: () => ecoDeItem(), getModelList: () => modelList([]) });
+
+    const { plano } = await planejar(db, fake);
+    await expect(aplicarPublicacao(deps(db, fake), plano)).rejects.toMatchObject({
+      motivo: MOTIVO_PUBLICACAO_BLOQUEADA.estoqueAbaixoDoMinimo,
+    });
+    expect(fake.ops).not.toContain('update_item');
+    expect(fake.ops).not.toContain('init_tier_variation');
+  });
+});
+
+/* ========================================================================== */
 /*  (15) o preço do FILHO passa por precoDaTabela — passo 13 (#1521), M16/M17  */
 /* ========================================================================== */
 
@@ -2463,7 +3062,8 @@ describe('publicar — o preço do filho é lido por precoDaTabela', () => {
     let chamadas = 0;
     return () => {
       chamadas += 1;
-      return chamadas === 1 ? modelList([]) : modelList();
+      // Two readings before the first model write: the publish's and the leg's.
+      return chamadas <= 2 ? modelList([]) : modelList();
     };
   }
 
@@ -4696,7 +5296,7 @@ describe('publicarAnuncioShopee — o RASCUNHO sob a trava (#1911, D4/D15)', () 
         getItemBaseInfo: () => baseInfo([achadoNaJanela(ITEM_ID)]),
         updateItem: () => ecoDeItem(),
         // The lost attempt left the listing model-less: the FRESH read is empty.
-        getModelList: () => (leiturasDeModelo++ === 0 ? modelList([]) : modelList()),
+        getModelList: () => (leiturasDeModelo++ < 2 ? modelList([]) : modelList()),
       });
 
       const r = await publicarAnuncioShopee(
@@ -4862,7 +5462,7 @@ describe('publicarAnuncioShopee — o RASCUNHO sob a trava (#1911, D4/D15)', () 
         semearRascunho(db, { criacaoIncertaDesde: DESDE_VELHO });
         let leiturasDeModelo = 0;
         const fake = lojaDaJanela({
-          getModelList: () => (leiturasDeModelo++ === 0 ? modelList([]) : modelList()),
+          getModelList: () => (leiturasDeModelo++ < 2 ? modelList([]) : modelList()),
         });
 
         const r = await publicarAnuncioShopee(

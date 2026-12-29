@@ -129,6 +129,16 @@
       ]
     },
     {
+      "collectionGroup": "fotosReferencia",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "arquivadaEm",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "tabMedi",
       "queryScope": "COLLECTION",
       "apiScope": "ANY_API",
@@ -2729,6 +2739,48 @@
       "queryScope": "COLLECTION_GROUP",
       "fields": [
         {
+          "fieldPath": "resolucao.frete.codRastreio",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "__name__",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "incidentes",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        {
+          "fieldPath": "resolucao.frete.codigoDevolucao",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "__name__",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "incidentes",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        {
+          "fieldPath": "codigosDevolucao",
+          "arrayConfig": "CONTAINS"
+        },
+        {
+          "fieldPath": "__name__",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "incidentes",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        {
           "fieldPath": "__name__",
           "order": "ASCENDING"
         }
@@ -4266,6 +4318,12 @@
     },
     {
       "collectionGroup": "importacoesManuaisPedidoLojaIntegrada",
+      "fieldPath": "expiraEm",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "resultadosPrecoLojaIntegrada",
       "fieldPath": "expiraEm",
       "ttl": true,
       "indexes": []

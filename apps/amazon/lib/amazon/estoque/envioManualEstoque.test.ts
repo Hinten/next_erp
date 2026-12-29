@@ -3,7 +3,7 @@
  * the REAL stock producer over a recording queue, and a global `fetch` that
  * must never run: the strict body and the produto bound, the read switch and
  * the queue's region before any read, the conta and its depósito, the anchor
- * hop and the family's links, the 30-SKU switch (all or nothing), the per-SKU
+ * hop and the family's links, the 100-SKU bound (all or nothing), the per-SKU
  * skips, the queue valve, the budget, the failures it names — and, on every
  * arm, zero writes and zero Amazon calls.
  */
@@ -17,6 +17,7 @@ import {
   CODIGO_ERRO_ESTOQUE_AMAZON,
   INTEGRACAO_TIPO,
   LIMIAR_FEED_ESTOQUE_AMAZON,
+  MAX_ANUNCIOS_ENVIO_ESTOQUE_MANUAL_AMAZON,
   MAX_PRODUTOS_ENVIO_ESTOQUE_MANUAL_AMAZON,
   envioEstoqueManualAmazonSchema,
   erroEnvioEstoqueManualAmazonSchema,
@@ -823,38 +824,58 @@ describe('200 — ONE named task per SKU, identities only', () => {
 });
 
 /* -------------------------------------------------------------------------- */
-/*                                the switch                                  */
+/*                             the listing bound                              */
 /* -------------------------------------------------------------------------- */
 
-describe('★ the 30-SKU switch: ALL or nothing, counted AFTER the hops (mutation 3)', () => {
-  /** `n` produtos, each with ONE link. */
-  function produtosComUmSku(n: number): string[] {
+describe('★ the 100-SKU bound: ALL or nothing, counted AFTER the hops (mutation 3)', () => {
+  const MAX = MAX_ANUNCIOS_ENVIO_ESTOQUE_MANUAL_AMAZON;
+
+  /** `n` distinct SKUs over at most 50 produtos (the body's own bound). */
+  function produtosComSkus(n: number): string[] {
     const ids: string[] = [];
     for (let i = 0; i < n; i += 1) {
-      const id = `p${String(i).padStart(3, '0')}`;
-      produto(id);
+      const id = `p${String(i % 50).padStart(3, '0')}`;
+      if (i < 50) {
+        produto(id);
+        ids.push(id);
+      }
       vinculo(id, sku(i));
-      ids.push(id);
     }
     return ids;
   }
 
-  it(`★ ${String(LIMIAR_FEED_ESTOQUE_AMAZON)} SKUs ⇒ ${String(LIMIAR_FEED_ESTOQUE_AMAZON)} tasks`, async () => {
+  it.each([LIMIAR_FEED_ESTOQUE_AMAZON, LIMIAR_FEED_ESTOQUE_AMAZON + 1, MAX])(
+    '★ %i SKUs ⇒ that many `manual` patch tasks: the automatic batches’ 30-SKU switch does not apply here',
+    async (n) => {
+      semearConta();
+      const corpo = ok(await enviar(corpoDe(...produtosComSkus(n))));
+      expect(enqueue).toHaveBeenCalledTimes(n);
+      expect(corpo.listings.map((l) => l.resultado)).toEqual(Array(n).fill('enviado'));
+      expect(new Set(enfileiradas().map((t) => t.sku)).size).toBe(n);
+      expect(new Set(enfileiradas().map((t) => t.origem))).toEqual(new Set(['manual']));
+    },
+  );
+
+  it('★ ONE family anchor with 35 linked children ⇒ 35 tasks', async () => {
     semearConta();
-    const ids = produtosComUmSku(LIMIAR_FEED_ESTOQUE_AMAZON);
-    const corpo = ok(await enviar(corpoDe(...ids)));
-    expect(enqueue).toHaveBeenCalledTimes(30);
-    expect(corpo.listings.map((l) => l.resultado)).toEqual(Array(30).fill('enviado'));
+    produto('ancora');
+    for (let i = 0; i < 35; i += 1) {
+      produto(`filho-${String(i)}`, { paiId: 'ancora' });
+      vinculo(`filho-${String(i)}`, sku(i));
+    }
+    const corpo = ok(await enviar(corpoDe('ancora')));
+    expect(enqueue).toHaveBeenCalledTimes(35);
+    expect(new Set(corpo.listings.map((l) => l.produtoId))).toEqual(new Set(['ancora']));
   });
 
-  it('★ NEAR-MISS: 31 SKUs ⇒ 400 AMAZON_ESTOQUE_SELECAO_EXCEDE_LIMITE, `unidade: anuncios`, ZERO enqueues, the producer never built', async () => {
+  it('★ NEAR-MISS: 101 SKUs ⇒ 400 AMAZON_ESTOQUE_SELECAO_EXCEDE_LIMITE, `unidade: anuncios`, ZERO enqueues, the producer never built', async () => {
     semearConta();
-    const ids = produtosComUmSku(31);
+    const ids = produtosComSkus(101);
     const r = await enviar(corpoDe(...ids));
     expect(r.status).toBe(400);
     expect(recusa(r)).toMatchObject({
       code: CODIGO_ERRO_ESTOQUE_AMAZON.SELECAO_EXCEDE_LIMITE,
-      detalhes: { limite: 30, unidade: 'anuncios', encontrados: 31 },
+      detalhes: { limite: 100, unidade: 'anuncios', encontrados: 101 },
     });
     // ★ The RAW envelope's keys.
     expect(Object.keys(r.corpo).sort()).toEqual(['code', 'detalhes', 'error']);
@@ -864,59 +885,59 @@ describe('★ the 30-SKU switch: ALL or nothing, counted AFTER the hops (mutatio
       expect.objectContaining({
         resultado: CODIGO_ERRO_ESTOQUE_AMAZON.SELECAO_EXCEDE_LIMITE,
         motivo: 'anuncios',
-        anuncios: 31,
+        anuncios: 101,
       }),
     ]);
   });
 
-  it('★ 12 produtos whose anchors hold 31 SKUs ⇒ refused: the bound counts SKUs, not produtos', async () => {
+  it('★ 12 produtos whose anchors hold 101 SKUs ⇒ refused: the bound counts SKUs, not produtos', async () => {
     semearConta();
     const ids: string[] = [];
     let n = 0;
     for (let i = 0; i < 12; i += 1) {
       const id = `p${String(i)}`;
       produto(id);
-      const quantos = i === 11 ? 9 : 2;
+      const quantos = i === 11 ? 13 : 8;
       for (let k = 0; k < quantos; k += 1) {
         vinculo(id, sku(n));
         n += 1;
       }
       ids.push(id);
     }
-    expect(n).toBe(31);
+    expect(n).toBe(101);
     const r = await enviar(corpoDe(...ids));
     expect(recusa(r)).toMatchObject({
-      detalhes: { limite: 30, unidade: 'anuncios', encontrados: 31 },
+      detalhes: { limite: 100, unidade: 'anuncios', encontrados: 101 },
     });
     expect(enqueue).not.toHaveBeenCalled();
   });
 
-  it('★ ONE family anchor with 31 linked children ⇒ refused (its movement still goes through the tick and the reconcile)', async () => {
+  it('★ ONE family anchor with 101 linked children ⇒ refused (its movement still goes through the tick and the reconcile)', async () => {
     semearConta();
     produto('ancora');
-    for (let i = 0; i < 31; i += 1) {
+    for (let i = 0; i < 101; i += 1) {
       produto(`filho-${String(i)}`, { paiId: 'ancora' });
       vinculo(`filho-${String(i)}`, sku(i));
     }
     const r = await enviar(corpoDe('ancora'));
-    expect(recusa(r)).toMatchObject({ detalhes: { encontrados: 31, unidade: 'anuncios' } });
+    expect(recusa(r)).toMatchObject({ detalhes: { encontrados: 101, unidade: 'anuncios' } });
     expect(enqueue).not.toHaveBeenCalled();
   });
 
-  it('NEAR-MISS: 31 LINKS of 30 distinct SKUs ⇒ accepted (the bound counts distinct SKUs)', async () => {
+  it('NEAR-MISS: 101 LINKS of 100 distinct SKUs ⇒ accepted (the bound counts distinct SKUs)', async () => {
     semearConta();
-    const ids = produtosComUmSku(30);
+    const ids = produtosComSkus(MAX);
     vinculo(ids[0] ?? '', sku(1), { id: 'l-repetido' });
     ok(await enviar(corpoDe(...ids)));
-    expect(enqueue).toHaveBeenCalledTimes(30);
+    expect(enqueue).toHaveBeenCalledTimes(MAX);
   });
 
-  it('the bound counts every distinct SKU found, a skipped one included: 30 sendable + 1 without a path ⇒ refused', async () => {
+  it('the bound counts every distinct SKU found, a skipped one included: 100 sendable + 1 without a path ⇒ refused', async () => {
     semearConta();
-    const ids = produtosComUmSku(30);
+    const ids = produtosComSkus(MAX);
     vinculo(ids[0] ?? '', 'a/b', { id: 'l-barra' });
     const r = await enviar(corpoDe(...ids));
-    expect(recusa(r)).toMatchObject({ detalhes: { encontrados: 31 } });
+    expect(recusa(r)).toMatchObject({ detalhes: { encontrados: 101 } });
     expect(enqueue).not.toHaveBeenCalled();
   });
 });

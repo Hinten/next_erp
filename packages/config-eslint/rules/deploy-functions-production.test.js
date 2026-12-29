@@ -741,6 +741,17 @@ describe('deploy-functions-production.yml', () => {
     expect(jobs.deploy).toMatch(/^ {12}\|\| '' \}\}$/m);
   });
 
+  it('hands the catalog MCP its runtime identity, on the storage leg only', () => {
+    // `apps/functions/build.mjs` inlines it and an empty value builds the MCP
+    // closed, with a green deploy: this line is the only thing that says so.
+    expect(read('apps/functions/build.mjs')).toMatch(
+      /'process\.env\.ERP_MCP_ML_SERVICE_ACCOUNT': JSON\.stringify\(/,
+    );
+    expect(stripComments(jobs.deploy)).toMatch(
+      /^ {10}ERP_MCP_ML_SERVICE_ACCOUNT: \$\{\{ matrix\.codebase == 'storage' && secrets\.ERP_MCP_ML_SERVICE_ACCOUNT \|\| '' \}\}$/m,
+    );
+  });
+
   it('bounds every job, and gives the deploy room for every attempt', () => {
     for (const [id, body] of Object.entries(jobs)) {
       expect(body, `${id} has no timeout-minutes`).toMatch(/^ {4}timeout-minutes: \d+$/m);

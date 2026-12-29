@@ -15,6 +15,8 @@ whichever channel each one named. This directory is that walk, written once.
   once after the loop) and the incremental `onProgress`.
 - `PushProgressDialog.tsx` — the non-dismissible progress dialog, one live row
   per listing, Cancelar → Fechar.
+- `acompanhamento.ts` — following the rows a run only QUEUED until each has its
+  result, for the dialog that passes `acompanhar` ("What a queued row did", below).
 
 The three operations bind to it in `../estoque/`, `../preco/` and
 `../anuncioStatus/`.
@@ -72,7 +74,14 @@ children's contas, step 9b).
 
 ⚠️ **Known limit (#1529, Q6(v)):** a selection made ONLY of variation children of a family published by THIS app reaches no Shopee conta — the link trigger stamps the conta on the anchor alone, and `run.ts` dispatches to the contas the selection's `integracoesComProduto` names. The default `/produtos` list shows parents only. A child that DOES reach the backend is resolved to its anchor there.
 
-The dialog's only per-operation knob is `rotuloSucesso` — the wording of the
+Each row is painted in its integração's registered `cor` — a solid edge, a faint
+background and the name badge (`integracoesPorId`, the page's shared
+`useIntegracoes` map, so no extra read). That colour says **where** the row went;
+the outcome badge says **how it went** and never changes colour with the conta. A
+conta with no `cor`, or an id the map does not hold, gets a neutral row; the name
+still comes from the run.
+
+The dialog's only per-operation WORDING is `rotuloSucesso` — that of the
 `enviado` outcome ("Enviado" / "Pausado"). The outcome VOCABULARY itself stays
 fixed: every channel backend answers in the same five `PushOutcome` values and
 the badge colours mean the same thing whatever the operation.
@@ -87,6 +96,21 @@ written. It gets its own badge
 it is above zero, so a run without queued rows keeps the exact
 `Enviados N · Pulados N · Falhas N` line the e2e specs pin. `rotuloSucesso`
 never renames it.
+
+### What a queued row did
+
+A channel that saves its sends' results can pass `acompanhar` (`acompanhamento.ts`):
+which rows are pending, and how to ask for them. Once the run ended, the dialog asks
+every 5 s for the rows still pending, one question at a time, and each turns into
+Enviado / Pulado / Erro by itself. Loja Integrada's price push is the only one today
+(`lib/loja-integrada/resultadoPreco.ts`).
+
+- **Without it nothing changes**, and neither does a row its `pendente` refuses:
+  "Enfileirado" stays the dialog's last word (Amazon, both stock pushes).
+- **It only watches.** The dialog can be closed as soon as the run ended; closing
+  stops the questions, never the sends.
+- **After 15 minutes it stops** and offers "Continuar acompanhando". It never turns
+  silence into an outcome: a row with no result stays "Enfileirado".
 
 `resolve*PushProvider` falls back on its own — any tipo without an exact provider
 goes to that operation's `unsupportedChannel`, which claims **no** tipos

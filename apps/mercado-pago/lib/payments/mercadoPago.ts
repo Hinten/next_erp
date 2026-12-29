@@ -88,9 +88,14 @@ export interface ResolveAccessTokenOpts {
  * — which MP rejects at the token step with a 400 this app could not report.
  * Same `??`-versus-empty-string hole #887 fixed for `*_TASKS_REGION`.
  *
- * The localhost default stays: local dev has no public origin. It is also why a
- * misconfigured deployed backend fails at MP rather than at boot — hence the value
- * being echoed in the callback's failure log.
+ * ⚠️ The localhost default is a leftover of the retired `:3007` dev server: an
+ * unset origin now sends MP `redirect_uri=http://localhost:3007/…`, which the MP
+ * application rejects, so the failure shows at MP (hence the value being echoed in
+ * the callback's failure log). It is NOT a throw because `loadMercadoPagoContext`
+ * builds this config on EVERY call, task and sweep included, which never use the
+ * redirect URI: throwing here would crash payment processing on a deploy whose env
+ * lacks `MERCADO_PAGO_PUBLIC_URL`. Turning it into a config error needs the URI
+ * resolved lazily, at the consent URL and the code exchange only.
  */
 export function mercadoPagoRedirectUri(): string {
   const raw = process.env.MERCADO_PAGO_PUBLIC_URL?.trim();

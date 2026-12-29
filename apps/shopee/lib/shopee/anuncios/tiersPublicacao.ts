@@ -175,7 +175,7 @@
  * meets on a listing of another. On a republish only one of the three exits gets
  * past the model leg too, and the listing decides which: a listing of THAT
  * variation (a new variante added in the ERP) needs the variante bound, while a
- * swap or a removal passes the plan and is refused after `update_item` (S3 or S2);
+ * swap or a removal passes the plan and is refused on the live tree (S3 or S2);
  * a listing of another variation needs the swap. On a create all three work. A
  * listing whose live tier is CUSTOM and pairs with the grupo BY NAME (next
  * paragraph) is neither: there binding works only for a variante named exactly
@@ -273,8 +273,8 @@
  *
  * A depth change is not guarded — by the re-code guard or by Q1: it is
  * `init_tier_variation`, which re-creates every model, and neither is a listing
- * with no addressable model. Both refusals land after `update_item`, in the model
- * leg, where they are stamped and recoverable.
+ * with no addressable model. Both refusals land on a live reading, before
+ * `update_item` (`recriarVariacoes.ts`), and are stamped.
  *
  * ## ⚠️ The ERP never renames a LIVE option it keeps (#1911 P14a, M1)
  *
@@ -320,13 +320,22 @@
  * ## ⚠️ No local copy of a wire bound
  *
  * `SHOPEE_TIER_MAX_LEVELS` / `SHOPEE_TIER_MAX_OPTIONS` / `SHOPEE_MODEL_MAX_PER_ITEM`
- * are imported from `@delfrance/integrations-shopee`. The options cap in
- * particular was the conservative arm of a contradiction in Shopee's own pages
- * (20 and 50 on the same page) until the sandbox probe of 2026-09-17 accepted 21
- * options in one tier; a local copy here would have kept the refusing 20 alive
- * beside a comment claiming the two agreed.
+ * are imported from `@delfrance/integrations-shopee`, and so is
+ * `SHOPEE_MODEL_MAX_PER_CALL`. The options cap in particular was the conservative
+ * arm of a contradiction in Shopee's own pages (20 and 50 on the same page) until
+ * the sandbox probe of 2026-09-17 accepted 21 options in one tier; a local copy
+ * here would have kept the refusing 20 alive beside a comment claiming the two
+ * agreed.
+ *
+ * ## ⚠️ Two model bounds, never one
+ *
+ * An ITEM holds up to 100 models and a CALL carries up to 50. {@link montarTiers}
+ * and {@link problemaDoTetoDeModelos} check the item's; {@link emPartesDeModelos}
+ * cuts by the call's, and it is the ONE cut: the plan's step list and the leg that
+ * sends both go through it.
  */
 import {
+  SHOPEE_MODEL_MAX_PER_CALL,
   SHOPEE_MODEL_MAX_PER_ITEM,
   SHOPEE_TIER_MAX_LEVELS,
   SHOPEE_TIER_MAX_OPTIONS,
@@ -464,6 +473,13 @@ export interface ArgsMontarTiers {
   readonly filhos: readonly FilhoParaPublicar[];
   readonly bandaDeEstoque: BandaDeEstoque | null;
   /**
+   * What a child under `stock_limit.min` does. Absent/`false` (a create) ⇒
+   * refused here. `true` (an update) ⇒ kept, carrying the minimum plus its
+   * {@link ModeloMontado.estoqueReal}: only the fresh tree says whether its stock
+   * is sent at all, so `decidirModelos` decides.
+   */
+  readonly adiarEstoqueMinimo?: boolean;
+  /**
    * `get_item_limit`'s `tier_variation_name_length_limit`: the band every
    * custom `variation_name` this publish AUTHORS is checked against, as sent
    * (module header, "The name BANDS"). `null` = no length check — a blank name
@@ -527,6 +543,11 @@ export interface ModeloMontado {
   readonly tier_index: readonly number[];
   readonly original_price: number;
   readonly seller_stock: readonly { readonly stock: number }[];
+  /**
+   * Present only when the child has LESS than the shop's minimum: the stock it
+   * really has, while `seller_stock` carries the minimum. Never on the wire.
+   */
+  readonly estoqueReal?: number;
   readonly model_sku?: string;
   readonly gtin_code?: string;
 }
@@ -573,12 +594,17 @@ export interface ArgsReconciliar {
 /**
  * The tier/model leg as DATA — what `modelosPublicacao.ts` (wave 5) executes.
  *
- * ⚠️ On `acao: 'init'`, {@link PlanoDeModelos.novos} is the COMPLETE `model[]`
- * of `init_tier_variation` and {@link PlanoDeModelos.modelList} is empty; on
- * `acao: 'update'`, `novos` is the delta for `add_model` and `modelList` is the
- * FULL `update_tier_variation.model_list`. `add_model` runs AFTER
+ * ⚠️ On `acao: 'init'`, {@link PlanoDeModelos.novos} is the listing's COMPLETE
+ * model set and {@link PlanoDeModelos.modelList} is empty; on `acao: 'update'`,
+ * `novos` is the delta for `add_model` and `modelList` is the FULL
+ * `update_tier_variation.model_list`. `add_model` runs AFTER
  * `update_tier_variation`, because a new combination's position has to exist
  * before a model can be placed on it (`error_param: Model tier_index error`).
+ *
+ * ⚠️ `novos` and `atualizarSku` may be longer than ONE call takes: they are sent
+ * through {@link emPartesDeModelos}. On `init` the first part goes in
+ * `init_tier_variation` and every other one in its own `add_model`. `modelList` is
+ * never cut — it is a full-list replace.
  */
 export interface PlanoDeModelos {
   readonly acao: 'init' | 'update' | 'nenhuma';
@@ -1430,17 +1456,12 @@ export function montarTiers(args: ArgsMontarTiers): ResultadoMontarTiers {
 
     const min = args.bandaDeEstoque?.min ?? null;
     const max = args.bandaDeEstoque?.max ?? null;
-    if (min !== null && filho.estoque < min) {
-      problemas.push(
-        problema(
-          'model',
-          MOTIVO_PUBLICACAO_BLOQUEADA.estoqueAbaixoDoMinimo,
-          `A variação ${filho.produtoId} tem ${String(filho.estoque)} em estoque e a loja exige entre ${String(min)} e ${max === null ? '∞' : String(max)}.`,
-        ),
-      );
+    const faltaEstoque = min !== null && filho.estoque < min;
+    if (faltaEstoque && args.adiarEstoqueMinimo !== true) {
+      problemas.push(problemaDeEstoqueMinimo(filho.produtoId, filho.estoque, args.bandaDeEstoque));
       continue;
     }
-    const estoque = max !== null && filho.estoque > max ? max : filho.estoque;
+    const estoque = faltaEstoque ? min : max !== null && filho.estoque > max ? max : filho.estoque;
 
     const sku = filho.sku !== null && filho.sku.length > 0 ? filho.sku : null;
     const gtin = filho.gtin !== null && filho.gtin.length > 0 ? filho.gtin : null;
@@ -1450,6 +1471,7 @@ export function montarTiers(args: ArgsMontarTiers): ResultadoMontarTiers {
       tier_index: indices,
       original_price: filho.preco,
       seller_stock: [{ stock: estoque }],
+      ...(faltaEstoque ? { estoqueReal: filho.estoque } : {}),
       ...(sku === null ? {} : { model_sku: sku }),
       ...(gtin === null ? {} : { gtin_code: gtin }),
     });
@@ -1460,7 +1482,7 @@ export function montarTiers(args: ArgsMontarTiers): ResultadoMontarTiers {
       problema(
         'model',
         MOTIVO_PUBLICACAO_BLOQUEADA.opcoesDemais,
-        `${String(modelos.length)} modelos; a Shopee aceita no máximo ${String(SHOPEE_MODEL_MAX_PER_ITEM)} por item.`,
+        `${String(modelos.length)} variações; a Shopee aceita no máximo ${String(SHOPEE_MODEL_MAX_PER_ITEM)} por anúncio.`,
       ),
     );
   }
@@ -1498,6 +1520,21 @@ export function montarTiers(args: ArgsMontarTiers): ResultadoMontarTiers {
   return { tiers, modelos, problemas };
 }
 
+/** The refusal of a variation whose stock is under the shop's minimum. */
+export function problemaDeEstoqueMinimo(
+  produtoId: string,
+  estoque: number,
+  banda: BandaDeEstoque | null,
+): ProblemaDeBloqueio {
+  const min = banda?.min ?? null;
+  const max = banda?.max ?? null;
+  return problema(
+    'model',
+    MOTIVO_PUBLICACAO_BLOQUEADA.estoqueAbaixoDoMinimo,
+    `A variação ${produtoId} tem ${String(estoque)} em estoque e a loja exige entre ${String(min ?? 0)} e ${max === null ? '∞' : String(max)}.`,
+  );
+}
+
 /** Project a {@link ModeloMontado} onto the wire shape, omitting what is absent. */
 export function requisicaoDeModelo(modelo: ModeloMontado): ShopeeModelRequest {
   return {
@@ -1507,6 +1544,50 @@ export function requisicaoDeModelo(modelo: ModeloMontado): ShopeeModelRequest {
     ...(modelo.model_sku === undefined ? {} : { model_sku: modelo.model_sku }),
     ...(modelo.gtin_code === undefined ? {} : { gtin_code: modelo.gtin_code }),
   };
+}
+
+/* -------------------------------------------------------------------------- */
+/*  The two model bounds                                                       */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Cut a model list into the parts ONE Shopee call takes
+ * (`SHOPEE_MODEL_MAX_PER_CALL`), order kept. An empty list has no part.
+ *
+ * ⚠️ Two readers, one cut: `passosDoLegDeModelos` counts the calls with it and
+ * `aplicarModelos` sends them with it, so a dry run cannot announce another number
+ * of calls than the publish makes. Never for `update_tier_variation.model_list`: a
+ * part of a full-list replace DROPS the models of the others.
+ */
+export function emPartesDeModelos<T>(modelos: readonly T[]): readonly (readonly T[])[] {
+  const partes: (readonly T[])[] = [];
+  for (let i = 0; i < modelos.length; i += SHOPEE_MODEL_MAX_PER_CALL) {
+    partes.push(modelos.slice(i, i + SHOPEE_MODEL_MAX_PER_CALL));
+  }
+  return partes;
+}
+
+/**
+ * Would this leg leave the listing with more models than an item may have?
+ *
+ * {@link montarTiers} counts OUR children alone. On an update the listing also
+ * keeps every live model no child binds, so 60 children beside 50 of the seller's
+ * own are 110 — a total only the FRESH reading can show. Asked before the first
+ * write: the new models go out in parts, and a listing past the ceiling would
+ * otherwise take the first part and be refused on the second.
+ */
+export function problemaDoTetoDeModelos(plano: PlanoDeModelos): ProblemaDeBloqueio | null {
+  if (plano.acao !== 'update') return null;
+  const vivos = plano.modelList.length;
+  const novos = plano.novos.length;
+  if (vivos + novos <= SHOPEE_MODEL_MAX_PER_ITEM) return null;
+  return problema(
+    'model',
+    MOTIVO_PUBLICACAO_BLOQUEADA.opcoesDemais,
+    `O anúncio ficaria com ${String(vivos + novos)} variações: ${String(vivos)} já na Shopee ` +
+      `(${String(plano.modelosSemFilho.length)} sem produto no ERP) e ${String(novos)} a criar; ` +
+      `a Shopee aceita no máximo ${String(SHOPEE_MODEL_MAX_PER_ITEM)} por anúncio.`,
+  );
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1574,7 +1655,7 @@ function profundidadeViva(viva: ArvoreVivaDoItem | null): number {
 }
 
 /** ⚠️ `model_id <= 0` binds nothing, so it occupies no position either. */
-function modelosVivosDe(viva: ArvoreVivaDoItem | null): readonly ShopeeModel[] {
+export function modelosVivosDe(viva: ArvoreVivaDoItem | null): readonly ShopeeModel[] {
   return (viva?.model ?? []).filter((m) => m.model_id > 0);
 }
 

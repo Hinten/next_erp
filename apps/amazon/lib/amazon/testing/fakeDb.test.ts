@@ -4,7 +4,7 @@
  * near-miss it must NOT allow. Documents are addressed through the real
  * collection handles, as the app does.
  */
-import { FieldPath } from 'firebase-admin/firestore';
+import { FieldPath, type Timestamp } from 'firebase-admin/firestore';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   avisoCollection,
@@ -578,6 +578,23 @@ describe('step 5: the batch — all or nothing, each write under its own precond
     semStamp.update(pedidoRef('p'), { x: 2 });
     expect(await codigoDe(semStamp.commit())).toBe(5);
     expect(db.ler('pedidos/p')).toBeUndefined();
+  });
+
+  it('a stamped delete lands only on the state that was read; a plain one is idempotent', async () => {
+    const sob = (carimbo: unknown) => ({ lastUpdateTime: carimbo as Timestamp });
+    const lido = db.seed('pedidos/p', { x: 1 });
+    db.seed('pedidos/p', { x: 2 });
+    expect(await codigoDe(pedidoRef('p').delete(sob(lido)))).toBe(9);
+    expect(db.ler('pedidos/p')).toEqual({ x: 2 });
+    const atual = db.seed('pedidos/p', { x: 3 });
+    await pedidoRef('p').delete(sob(atual));
+    expect(db.ler('pedidos/p')).toBeUndefined();
+    expect(await codigoDe(pedidoRef('p').delete(sob(atual)))).toBe(9);
+    await pedidoRef('p').delete();
+    expect(db.escritas.map((e) => [e.verbo, e.comPrecondicao])).toEqual([
+      ['delete', true],
+      ['delete', false],
+    ]);
   });
 
   it('refuses what it does not model: an empty commit, two writes on one path, set, delete, a second commit, a foreign ref', async () => {

@@ -119,7 +119,7 @@ function primeiraEntrada(
 }
 
 /** The shelf price of an entry, rounded; `null` unless it is above zero AFTER rounding. */
-function precoAnteriorDe(entrada: ShopeePriceInfo | undefined): number | null {
+export function precoAnteriorDe(entrada: ShopeePriceInfo | undefined): number | null {
   if (entrada === undefined) return null;
   const prateleira = precoDePrateleiraDe(entrada);
   if (prateleira === null) return null;

@@ -366,8 +366,10 @@ export interface AnuncioDoEnsaio {
   /** The item's motivo; `null` on `enviaria`. */
   readonly motivo: MotivoPrecoShopee | null;
   readonly mensagem: string | null;
-  /** How many models the ONE `update_price` would carry (the body is the diff). */
+  /** How many models would be sent (the body is the diff). */
   readonly modelosNoCorpo: number;
+  /** How many `update_price` calls would carry them: one per 50 models, `0` when nothing would be sent. */
+  readonly chamadasDeEnvio: number;
   readonly modelos: readonly ModeloDoEnsaio[];
 }
 
@@ -534,6 +536,7 @@ export function decidirItemDoEnsaio(
       motivo,
       mensagem: mensagemDoMotivoDePreco(motivo),
       modelosNoCorpo: 0,
+      chamadasDeEnvio: 0,
       modelos: todasAsLinhas(item, DECISAO_DO_ENSAIO.pularia, motivo),
     };
   }
@@ -547,6 +550,7 @@ export function decidirItemDoEnsaio(
       motivo,
       mensagem: mensagemDoMotivoDePreco(motivo),
       modelosNoCorpo: 0,
+      chamadasDeEnvio: 0,
       modelos: todasAsLinhas(item, DECISAO_DO_ENSAIO.recusaria, motivo),
     };
   }
@@ -566,6 +570,7 @@ export function decidirItemDoEnsaio(
       motivo: null,
       mensagem: null,
       modelosNoCorpo: decisao.priceList.length,
+      chamadasDeEnvio: decisao.partes.length,
       modelos,
     };
   }
@@ -575,6 +580,7 @@ export function decidirItemDoEnsaio(
     motivo: decisao.motivo,
     mensagem: mensagemDoMotivoDePreco(decisao.motivo),
     modelosNoCorpo: 0,
+    chamadasDeEnvio: 0,
     modelos,
   };
 }
@@ -828,7 +834,10 @@ export function renderizarEnsaio(ensaio: EnsaioDePreco): string[] {
       rotulo(
         'decisão ',
         a.motivo === null
-          ? `${a.decisao} — ${String(a.modelosNoCorpo)} modelo(s) no update_price`
+          ? `${a.decisao} — ${String(a.modelosNoCorpo)} modelo(s) ` +
+              (a.chamadasDeEnvio > 1
+                ? `em ${String(a.chamadasDeEnvio)} chamadas de update_price`
+                : 'no update_price')
           : `${a.decisao} — ${a.motivo}: ${a.mensagem ?? ''}`,
       ),
     );
@@ -900,6 +909,7 @@ export function resumoDoEnsaio(ensaio: EnsaioDePreco): Record<string, unknown> {
       motivo: a.motivo,
       mensagem: a.mensagem,
       modelosNoCorpo: a.modelosNoCorpo,
+      chamadasDeEnvio: a.chamadasDeEnvio,
       modelos: a.modelos.map((m) => ({
         modelId: m.modelId,
         variacaoProdutoId: m.variacaoProdutoId,

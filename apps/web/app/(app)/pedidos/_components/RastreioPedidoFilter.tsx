@@ -1,16 +1,17 @@
 'use client';
 
-import { IconTruck } from '@tabler/icons-react';
+import { IconSearch } from '@tabler/icons-react';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { PedidoBusca, type OpcaoBusca } from './PedidoBusca';
-import { buscarSaidasPorRastreio } from './referenciaDevolucaoBusca';
+import { buscarPedidosPorReferencia, buscarSaidasPorRastreio } from './referenciaDevolucaoBusca';
 
-const opcoes: readonly [OpcaoBusca<'rastreio'>] = [
+const prefixoBusca = 'busca:';
+const opcoes: readonly [OpcaoBusca<'busca'>] = [
   {
-    value: 'rastreio',
-    label: 'Rastreio',
-    campo: 'Rastreio do pedido',
-    placeholder: 'Código de rastreio ou ID do envio',
+    value: 'busca',
+    label: 'Busca geral',
+    campo: 'Buscar pedidos',
+    descricao: 'Número do pedido, código de rastreio, ID do envio ou código da devolução',
   },
 ];
 
@@ -20,21 +21,35 @@ interface Props {
   loading: boolean;
 }
 
-export const buscaRastreioPedido = {
+export const buscaPedidoSaida = {
   renderControl: ({ value, onChange, loading }: Props) => (
     <PedidoBusca
-      nome="Rastreio do pedido"
+      nome="Buscar pedidos"
       opcoes={opcoes}
-      icone={<IconTruck size={18} aria-hidden />}
-      aplicada={value ? { modo: 'rastreio', termo: value } : null}
+      icone={<IconSearch size={18} aria-hidden />}
+      aplicada={
+        value
+          ? {
+              modo: 'busca',
+              termo: value.startsWith(prefixoBusca) ? value.slice(prefixoBusca.length) : value,
+            }
+          : null
+      }
       loading={loading}
-      onBuscar={(_modo, termo) => onChange(termo)}
+      onBuscar={(_modo, termo) => onChange(prefixoBusca + termo)}
       onLimpar={() => onChange('')}
     />
   ),
-  formatChip: (value: string) => 'Rastreio · ' + value,
-  emptyMessage:
-    'Nenhum pedido com este rastreio. Use o código completo e confira os filtros ativos.',
-  resolveIds: (value: string) => buscarSaidasPorRastreio(getFirebaseFirestore(), value),
+  formatChip: (value: string) =>
+    value.startsWith(prefixoBusca)
+      ? 'Busca · ' + value.slice(prefixoBusca.length)
+      : 'Rastreio · ' + value,
+  emptyMessage: 'Nenhuma saída encontrada. Confira a busca e os filtros ativos.',
+  matchLabelColumn: 'numero',
+  truncatedMessage: 'Resultados parciais. Digite mais caracteres do número do pedido.',
+  resolveIds: (value: string) =>
+    value.startsWith(prefixoBusca)
+      ? buscarPedidosPorReferencia(getFirebaseFirestore(), true, value.slice(prefixoBusca.length))
+      : buscarSaidasPorRastreio(getFirebaseFirestore(), value),
   toFilters: () => [],
 };

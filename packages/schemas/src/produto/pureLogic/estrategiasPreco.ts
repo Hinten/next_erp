@@ -1,6 +1,6 @@
 import { roundReais } from '@delfrance/core/money';
 import type { PrecosMap } from './precoCalculo';
-import type { PrecoAlteracao } from './precoEmMassa';
+import { aplicarPiso, type PrecoAlteracao } from './precoEmMassa';
 
 /**
  * Manual bulk price-editor strategy engine (#545) — port of the Flutter
@@ -218,11 +218,17 @@ export interface ProdutoParaPreview {
  * never see them (legacy's `aplicarNaDatabase` dereferences `preco!.valor`
  * assuming a non-null result, L214/218 — a `foraDosLimites` row must be
  * partitioned out BEFORE the gate runs, never fed to it).
+ *
+ * `pisoListaId` (optional) is the floor table, applied AFTER the strategy and
+ * its limits: a row the strategy skipped stays skipped. A floor that lifts the
+ * price above `valorMaximo` puts the row outside the limits too — the maximum
+ * is an explicit cap, and only `precoPiso`/`precoCalculado` tell why.
  */
 export function buildPreviewRows(
   produtos: ReadonlyArray<ProdutoParaPreview>,
   targetListaId: string,
   estrategia: EstrategiaPreco,
+  pisoListaId: string | null = null,
 ): PrecoAlteracao[] {
   return produtos.map((produto) => {
     const precoAtual = produto.precos?.[targetListaId]?.valor ?? null;
@@ -237,16 +243,22 @@ export function buildPreviewRows(
       precoOutraTabela,
     });
 
-    return {
-      produtoId: produto.id,
-      sku: produto.sku,
-      nome: produto.nome,
-      custo: produto.custo,
-      precoAtual,
-      precoNovo: resultado.novo,
-      erro: resultado.erro,
-      foraDosLimites: resultado.foraDosLimites,
-      precos: produto.precos,
-    };
+    const row = aplicarPiso(
+      {
+        produtoId: produto.id,
+        sku: produto.sku,
+        nome: produto.nome,
+        custo: produto.custo,
+        precoAtual,
+        precoNovo: resultado.novo,
+        erro: resultado.erro,
+        foraDosLimites: resultado.foraDosLimites,
+        precos: produto.precos,
+      },
+      pisoListaId,
+    );
+    return row.precoNovo !== null && row.precoNovo > estrategia.valorMaximo
+      ? { ...row, precoNovo: null, foraDosLimites: true }
+      : row;
   });
 }

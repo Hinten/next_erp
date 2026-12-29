@@ -46,6 +46,8 @@ import { mlSizeChartSchema } from '@delfrance/schemas';
 
 import { wireInt, wireNumber } from '@delfrance/core/wire';
 
+import { isHttpUrl } from '@/lib/http/httpUrl';
+
 export const contaSchema = z.object({
   connected: z.boolean(),
   me: z
@@ -1034,7 +1036,15 @@ export type MercadoLivreChartDeleteCheckResult = z.infer<typeof chartDeleteCheck
 /* -------------------------------------------------------------------------- */
 
 export const authorizeUrlSchema = z.object({ authorizeUrl: z.string() });
-export const urlSchema = z.object({ url: z.string() });
+/**
+ * A URL the browser is about to NAVIGATE a tab to (`link-anuncio`), so it must
+ * be an absolute http(s) address: any other scheme, or a relative string, is a
+ * contract violation and the parse fails like any other wrong shape. Same rule
+ * as the sibling `rastreio` answer (`mercadoLivreRastreioResultSchema`).
+ */
+export const urlSchema = z.object({
+  url: z.string().refine(isHttpUrl, { message: 'URL deve ser absoluta e usar HTTP ou HTTPS.' }),
+});
 export const jobIdSchema = z.object({ jobId: z.string() });
 export const cancelledSchema = z.object({ status: z.literal('cancelled') });
 export const enqueuedSchema = z.object({ enqueued: z.boolean() });

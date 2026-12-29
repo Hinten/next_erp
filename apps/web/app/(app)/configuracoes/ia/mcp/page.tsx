@@ -18,11 +18,12 @@ import { IconShieldLock } from '@tabler/icons-react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { useAuth } from '@/lib/auth';
 import { ConfirmAction } from '@/components/erp-mcp/ConfirmAction';
+import { RequireErpMcp } from '@/components/erp-mcp/RequireErpMcp';
 import { checkedCallback, consoleApi, errorMessage } from '@/lib/erp-mcp/console';
-import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
 
 const permissions: Record<string, string> = {
-  'catalog.read': 'Consultar produtos, preços, anúncios, guias de tamanhos e notas do catálogo.',
+  'catalog.read':
+    'Consultar produtos, preços, anúncios, guias de tamanhos, notas do catálogo, contas de venda, categorias e unidades vendidas por período.',
   'catalog.propose': 'Preparar alterações para sua aprovação no ERP.',
   'context.write': 'Atualizar as notas do assistente onde as atualizações estiverem ativas.',
   'photos.stage': 'Enviar e consultar fotos privadas para revisão.',
@@ -30,11 +31,12 @@ const permissions: Record<string, string> = {
 };
 
 export default function ConsentPage() {
-  if (!ERP_MCP_ENABLED) return <Alert color="gray">O acesso MCP está desativado.</Alert>;
   return (
-    <Suspense fallback={<Loader />}>
-      <Request />
-    </Suspense>
+    <RequireErpMcp disabled="O acesso MCP está desativado.">
+      <Suspense fallback={<Loader />}>
+        <Request />
+      </Suspense>
+    </RequireErpMcp>
   );
 }
 

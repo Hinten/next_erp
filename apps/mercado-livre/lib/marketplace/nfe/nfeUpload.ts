@@ -19,11 +19,11 @@
  * either). The ONLY Firestore write in the entire flow is the failure stamp
  * `freteInicial.estado = 'error'` on the pedido (`stampFreteErro`), so the
  * despacho screens surface a genuinely failed upload. Failure DETAIL lives in
- * structured Cloud Logging only. Idempotency is the live shipment-status gate:
- * the shipment's substatus leaves `invoice_pending` once ML has an invoice, so
- * a fresh GET before every POST makes duplicate tasks converge to
- * `ja-processado`/`ja-enviado`. Observability = Cloud Logging plus ML's own
- * `getShipmentInvoiceData`.
+ * structured Cloud Logging only. Idempotency is two live questions to ML before
+ * every POST: the shipment's status (`ja-processado` once it is past
+ * `invoice_pending`), then the note ML holds for it (`ja-enviado`). The status
+ * alone is not enough: ML can accept a note and keep the shipment in
+ * `invoice_pending` for hours, see `./notaNoEnvio`.
  *
  * Three cooperating pieces:
  *
@@ -62,23 +62,28 @@ import {
   ESTADO_NFE,
   INTEGRACAO_FRETE,
   decideNfeUploadDispatch,
+  extractChaveNfeProc,
   extractTpAmb,
   finalidadeDaNfeProc,
   idFromRef,
   type NfeUploadDispatch,
 } from '@delfrance/schemas';
 import {
+  MercadoLivreError,
   MercadoLivreHttpError,
   MercadoLivreNetworkError,
   MercadoLivreReauthRequiredError,
+  isAccessTokenRejected,
   createMercadoLivreApi,
   liberacaoDoEnvio,
   type MercadoLivreApi,
   type MlShipment,
+  type MlShipmentInvoice,
 } from '@delfrance/integrations-mercado-livre';
 import { nfev4Collection, pedidoCollection } from '@delfrance/data/admin/collections';
 
 import { MercadoLivreContaNotConfiguredError, loadMercadoLivreContext } from '../core/mercadoLivre';
+import { lerNotaNoEnvio, mlJaTemANota } from './notaNoEnvio';
 
 /** The larger of two µs watermarks (either may be absent). */
 function maiorUsNfe(a: number | null, b: number | null): number | null {
@@ -248,6 +253,20 @@ export class NfeUploadTransientError extends Error {
   }
 }
 
+/**
+ * ML refused only the ACCESS token of this call, and the client has discarded it: the
+ * queue's next attempt runs with a new one. Acking it as a dead credential would lose
+ * the upload, because nothing else re-drives this queue. Never stamps the frete: ML
+ * did not look at the invoice. Callers check for it BEFORE `classifyInvoiceError`,
+ * which maps every 401 to `reauth`.
+ */
+function tokenRecusado(err: MercadoLivreReauthRequiredError): NfeUploadTransientError {
+  return new NfeUploadTransientError(
+    'token-recusado',
+    `O Mercado Livre recusou o token de acesso: ${err.message}`,
+  );
+}
+
 /** How a failed `sendShipmentInvoiceData` call must be handled. */
 export type InvoiceErrorClassification =
   | { kind: 'ja-enviado' } // success-equivalent: ML already has this invoice
@@ -267,11 +286,21 @@ export type InvoiceErrorClassification =
  * until someone re-sent the note by hand. As a transient the queue retries it
  * (~30 min window); if ML keeps refusing, the final attempt still stamps the
  * frete, because the upload itself was attempted.
+ *
+ * `unexpected_error_get_billing_info` is the same failure one step earlier: ML
+ * could not read its own billing data (`400 "Unexpected error to get billing
+ * info for shipmentId: …"`). Seen live on 2026-12-28 10:02Z on 2 of 14 uploads
+ * sent within 30 s. One label stayed blocked until an operator re-sent the same
+ * note by hand three hours later, and ML accepted it unchanged.
+ *
+ * ⚠️ Whole codes, never the `unexpected_error` prefix: a code nobody has seen yet
+ * must stay a visible rejection until its meaning is known.
  */
 const TRANSIENT_INVOICE_CODES: ReadonlySet<string> = new Set([
   'shipment_already_being_processed',
   'internal_error',
   'unexpected_error_post_biller',
+  'unexpected_error_get_billing_info',
 ]);
 
 /**
@@ -279,7 +308,8 @@ const TRANSIENT_INVOICE_CODES: ReadonlySet<string> = new Set([
  *  - `shipment_invoice_already_saved` → ja-enviado (idempotent success);
  *  - 429 (plain rethrow — the queue's min backoff covers it, no pause doc),
  *    any 5xx, `shipment_already_being_processed`/`internal_error`/
- *    `unexpected_error_post_biller`, network → transient;
+ *    `unexpected_error_post_biller`/`unexpected_error_get_billing_info`,
+ *    network → transient;
  *  - 401 / MercadoLivreReauthRequiredError → reauth;
  *  - every other 4xx (duplicated_fiscal_key, invalid_nfe_cstat,
  *    wrong_invoice_date, wrong_receiver_*, nfe_order_value_divergence,
@@ -363,6 +393,21 @@ export interface NfeUploadResult {
     | 'erro-final'
     | 'nfe-nao-encontrada';
   motivo: string | null;
+  /**
+   * ML's own record of the note, for the caller's log line: a shipment ML never
+   * releases is otherwise silent. No chave, no XML, no buyer data.
+   */
+  nota?: NotaParaLog;
+}
+
+interface NotaParaLog {
+  shipmentId: string;
+  id: number | null;
+  status: string | null;
+}
+
+function notaParaLog(shipmentId: string, nota: MlShipmentInvoice): NotaParaLog {
+  return { shipmentId, id: nota.id ?? null, status: nota.status ?? null };
 }
 
 /** Shipment statuses past which an invoice upload is moot. */
@@ -514,6 +559,7 @@ export async function processNfeUploadTask(
       // The client's toHttpError maps EVERY 401 to MercadoLivreReauthRequiredError
       // (it never surfaces as MercadoLivreHttpError(401)) — mirror the
       // resolve-time reauth branch above: log, never retry, NO pedido stamp.
+      if (isAccessTokenRejected(err)) throw tokenRecusado(err);
       if (err instanceof MercadoLivreReauthRequiredError) {
         console.error('[mercado-livre] nfe-upload: credencial morta na consulta do shipment', {
           pedidoId,
@@ -561,11 +607,11 @@ export async function processNfeUploadTask(
       substatus === 'invoice_pending' &&
       (status === 'ready_to_ship' || status === 'invoice_pending')
     ) {
-      // Eligible — fall through to the POST.
+      // Eligible, unless ML already holds the note (11b).
     } else if (status === 'ready_to_ship') {
       // Past invoice_pending (ready_to_print etc.) — the invoice already
-      // reached ML by some path; success-equivalent. This gate is ALSO the
-      // dedup for redundant tasks (zero-write model: no marker exists).
+      // reached ML by some path; success-equivalent. This gate is also the
+      // first dedup for redundant tasks (zero-write model: no marker exists).
       return { outcome: 'ja-processado', motivo: 'ja-processado' };
     } else if (liberacaoDoEnvio(shipment).retido) {
       // ML is HOLDING this shipment for a later day (`pending` + `buffered`):
@@ -590,10 +636,22 @@ export async function processNfeUploadTask(
       );
     }
 
+    // (11b) `invoice_pending` does not prove ML lacks the note.
+    const jaNoMl = await notaJaNoMl(api, { pedidoId, nfeId, shipmentId, xml });
+    if (jaNoMl != null) {
+      return {
+        outcome: 'ja-enviado',
+        motivo: 'nfe-ja-no-ml',
+        nota: notaParaLog(shipmentId, jaNoMl),
+      };
+    }
+
     // (12) The ONE POST this task exists for — the signed nfeProc VERBATIM.
+    let aceita: MlShipmentInvoice;
     try {
-      await api.sendShipmentInvoiceData(shipmentId, xml);
+      aceita = await api.sendShipmentInvoiceData(shipmentId, xml);
     } catch (err) {
+      if (isAccessTokenRejected(err)) throw tokenRecusado(err);
       if (
         err instanceof MercadoLivreHttpError ||
         err instanceof MercadoLivreNetworkError ||
@@ -641,7 +699,7 @@ export async function processNfeUploadTask(
       throw err;
     }
 
-    return { outcome: 'enviado', motivo: null };
+    return { outcome: 'enviado', motivo: null, nota: notaParaLog(shipmentId, aceita) };
   } catch (err) {
     // Transient-throw wrapper. Only the classes this handler DELIBERATELY
     // lets ride the queue backoff are finalized here; anything else (Firestore
@@ -658,7 +716,8 @@ export async function processNfeUploadTask(
     // FINAL attempt: log the failure and return instead of throwing
     // (massImport.ts disposition precedent) — tagged transients keep their
     // tag as motivo (sem-frete / sem-shipment-id / consulta-shipment /
-    // shipment-pendente / shipment-status-desconhecido / tentativas-esgotadas);
+    // shipment-pendente / shipment-status-desconhecido / token-recusado /
+    // tentativas-esgotadas);
     // an untagged ML error can only come from a pre-POST path (e.g. a 5xx
     // during the token refresh) and collapses to 'tentativas-esgotadas'.
     const motivo = err instanceof NfeUploadTransientError ? err.tag : 'tentativas-esgotadas';
@@ -693,6 +752,40 @@ export async function processNfeUploadTask(
       }
     }
     return { outcome: 'erro-final', motivo };
+  }
+}
+
+/* --------------------------- note already at ML ----------------------------- */
+
+/**
+ * The note ML already holds for the shipment, or null when ours still has to be
+ * sent (`mlJaTemANota`).
+ *
+ * ⚠️ A question ML did not answer counts as "send it": re-sending a note ML has is
+ * harmless, never sending one it lacks blocks the label. Only a refused access
+ * token retries, as on the two calls around this one.
+ */
+async function notaJaNoMl(
+  api: MercadoLivreApi,
+  { pedidoId, nfeId, shipmentId, xml }: NfeUploadTaskPayload & { shipmentId: string; xml: string },
+): Promise<MlShipmentInvoice | null> {
+  const chave = extractChaveNfeProc(xml);
+  try {
+    const resposta = await lerNotaNoEnvio(api, shipmentId, chave == null ? [] : [chave]);
+    return mlJaTemANota(resposta) ? resposta.nota : null;
+  } catch (err) {
+    if (isAccessTokenRejected(err)) throw tokenRecusado(err);
+    if (!(err instanceof MercadoLivreError)) throw err;
+    console.warn(
+      '[mercado-livre] nfe-upload: consulta da nota no ML falhou — enviando mesmo assim',
+      {
+        pedidoId,
+        nfeId,
+        shipmentId,
+        error: err.message,
+      },
+    );
+    return null;
   }
 }
 

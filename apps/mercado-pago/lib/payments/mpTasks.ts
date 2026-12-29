@@ -17,8 +17,8 @@
  * identity also needs `roles/run.invoker` ON THE SERVICE. That third role is the
  * one that gets forgotten, and it is the one that fails invisibly — the enqueue
  * already returned success, so nothing here can record the 403.
- * `getFunctions(getAdminApp())` binds the default admin app (App Hosting injects
- * ADC). All three roles land with the nested functions codebase's DEPLOY.md; the
+ * `getFunctions(getAdminApp())` binds the default admin app (the functions
+ * runtime injects ADC). All three roles land with the nested functions codebase's DEPLOY.md; the
  * dispatch one is applied by the deploy itself when `TASKS_INVOKER_SA` is set
  * (#1133).
  *
@@ -29,9 +29,10 @@
  *   - `MERCADO_PAGO_TASKS_REGION` (falls back to `FUNCTIONS_REGION`; no default) → the
  *     region the function + its queue are deployed to. The region-qualified name
  *     is mandatory: without it the Admin SDK targets `us-central1` and the task
- *     silently drops. App Hosting / Cloud Run does NOT expose its own region as
- *     an env var, so it must be configured — and an unset value THROWS on the
- *     first enqueue rather than guessing a region.
+ *     silently drops. Cloud Run does NOT expose its own region as an env var;
+ *     the one enqueuer, `receiveMercadoPagoWebhook`, gets it from
+ *     `functions/src/options.ts` (defaulted to the inlined `FUNCTIONS_REGION`) —
+ *     and an unset value THROWS on the first enqueue rather than guessing a region.
  */
 import { requireRegion } from '@delfrance/core/region';
 import { getFunctions } from 'firebase-admin/functions';

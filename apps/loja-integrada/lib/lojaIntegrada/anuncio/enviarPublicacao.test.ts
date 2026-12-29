@@ -504,26 +504,21 @@ describe('a variation an earlier run left hidden, finished by this Enviar', () =
     conferir(rig);
   });
 
-  it.each([
-    ['a rise', '10.00'],
-    ['a fall', '100.00'],
-  ])(
-    'hidden, its price in the store too far from the ERP’s (%s) ⇒ `preco-nao-chegou`, no price, stock or show PUT; it stays hidden',
-    async (_, preco) => {
-      const rig = await comOcultoAnterior({ filho: { preco_cheio: preco } });
-      await rig.rodarTudo();
-      expect(rig.registroDosPuts.filter((p) => p.membro === FILHO)).toEqual([]);
-      expect(rig.p.chamadas().filter((c) => c.includes('/produto_estoque/'))).toEqual([]);
-      lidoComo(rig, naoChegou('preco', MOTIVO_NAO_CHEGOU_LI.variacaoSuspeita, 'SKU-A-1', ANTES));
-      conferir(rig);
-    },
-  );
+  it('hidden, its price in the store far ABOVE the ERP’s ⇒ `preco-nao-chegou`, no price, stock or show PUT; it stays hidden', async () => {
+    const rig = await comOcultoAnterior({ filho: { preco_cheio: '100.00' } });
+    await rig.rodarTudo();
+    expect(rig.registroDosPuts.filter((p) => p.membro === FILHO)).toEqual([]);
+    expect(rig.p.chamadas().filter((c) => c.includes('/produto_estoque/'))).toEqual([]);
+    lidoComo(rig, naoChegou('preco', MOTIVO_NAO_CHEGOU_LI.variacaoSuspeita, 'SKU-A-1', ANTES));
+    conferir(rig);
+  });
 
   it.each([
     ['none', null],
     ['zero', '0.00'],
+    ['a price far BELOW the ERP’s', '10.00'],
   ])(
-    'NEAR-MISS: hidden, no price in the store yet (%s) ⇒ it takes its first price, however large',
+    'NEAR-MISS: hidden, the store price is no drop (%s) ⇒ it takes the ERP’s, however large the rise',
     async (_, preco) => {
       const rig = await comOcultoAnterior({ filho: { preco_cheio: preco } });
       await rig.rodarTudo();

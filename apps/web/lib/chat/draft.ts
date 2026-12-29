@@ -59,6 +59,33 @@ export function clearDraft(conversaId: string): void {
   setDraft(conversaId, '');
 }
 
+/**
+ * Remove EVERY saved draft, whatever conversa it belongs to. Used at sign-out:
+ * a draft is text an operator typed to a customer, and it must not stay on the
+ * machine for whoever signs in next.
+ *
+ * Only keys under this module's prefix are touched — the colour scheme, table
+ * layouts and print preferences in the same storage are not session data.
+ */
+export function clearAllDrafts(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const storage = window.localStorage;
+    // Collected first: removing while indexing shifts the remaining keys.
+    const keys: string[] = [];
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i);
+      if (key?.startsWith(PREFIX)) keys.push(key);
+    }
+    for (const key of keys) storage.removeItem(key);
+  } catch (err) {
+    // Same rationale as `getDraft`: storage that cannot be reached holds no
+    // draft to remove. Rethrow anything else (repo rule: no generic catch).
+    if (err instanceof DOMException) return;
+    throw err;
+  }
+}
+
 /** Transfer an old conversation draft only when it cannot replace another draft. */
 export function preserveAliasedDraft(
   sourceId: string,

@@ -11,6 +11,7 @@ import { initializeApp } from 'firebase/app';
 import { getFirestore, queryEqual, type Query } from 'firebase/firestore';
 import { buildQuery, limit, whereEqual } from '@delfrance/data';
 import { AfterSaveBlockedError, type FieldConfig, type FieldRenderProps } from '@delfrance/ui';
+import { CAMPO_MUDANCAS_REFERENCIAS, CAMPO_REFERENCIAS } from '@/lib/produtos/fotosReferencia';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
 import { MENSAGEM_RASCUNHO_SHOPEE_PENDENTE } from '@/lib/produtos/rascunhoShopeePendente';
@@ -43,12 +44,14 @@ import { MENSAGEM_RASCUNHO_SHOPEE_PENDENTE } from '@/lib/produtos/rascunhoShopee
 interface Capturado {
   schema?: { shape: Record<string, unknown> };
   sections?: string[];
+  excludedFields?: string[];
   transientFields?: string[];
   canEdit?: boolean;
   canDelete?: boolean;
   extraDirty?: boolean;
   fields?: Record<string, FieldConfig>;
   transactionWrites?: (id: string, values: Record<string, unknown>) => unknown[];
+  validate?: (values: Record<string, unknown>, context: never) => readonly unknown[];
   deriveOnSave?: (values: Record<string, unknown>) => Record<string, unknown>;
   deriveTransactionPatch?: (
     current: Record<string, unknown> | null,
@@ -96,8 +99,11 @@ const h = vi.hoisted(() => ({
   /** One instance each, as in the app: a new one per render would rebuild every memo. */
   vazio: [] as never[],
   storage: {},
+  mcp: false,
   parentChildren: [] as { id: string; data: Record<string, unknown> }[],
   replace: vi.fn(),
+  /** The server re-read of a kit's variations, after every write. */
+  exigirComposicao: vi.fn(async (_db: unknown, _id: string) => {}),
 }));
 
 vi.mock('@delfrance/ui', async (importOriginal) => ({
@@ -106,6 +112,10 @@ vi.mock('@delfrance/ui', async (importOriginal) => ({
     h.captured = props;
     return null;
   },
+}));
+vi.mock('@/lib/erp-mcp/enabled', () => ({ ERP_MCP_ENABLED: true }));
+vi.mock('@/lib/erp-mcp/useErpMcp', () => ({
+  useErpMcp: () => ({ allowed: h.mcp, loading: false }),
 }));
 vi.mock('next/navigation', () => ({
   useParams: () => ({ id: 'p1' }),
@@ -161,6 +171,10 @@ vi.mock('@delfrance/data/produto', async (importOriginal) => ({
     return [];
   },
 }));
+vi.mock('@/lib/produtos/kitChildren', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/produtos/kitChildren')>()),
+  exigirComposicaoDasVariacoes: h.exigirComposicao,
+}));
 vi.mock('../../_components/shopee/ShopeeTab', () => ({
   ShopeeTab: (props: Record<string, unknown>) => {
     h.shopeeTab = props;
@@ -204,6 +218,7 @@ import {
 import type { VariationConversion, VariationRow } from '../../_components/VariationManager';
 import {
   KitVariacoesManager,
+  type ComposicaoDasVariacoes,
   type KitVariacoesManagerProps,
 } from '../../_components/KitVariacoesManager';
 
@@ -314,11 +329,32 @@ describe('produtos/[id]/editar — the Amazon tab (step 9)', () => {
     const daTela = Object.keys(schema?.shape ?? {}).filter(
       (chave) => !(chave in produtoObjectViewSchema.shape),
     );
-    expect(daTela).toEqual(['modificacoes', 'amazon', ...(ERP_MCP_ENABLED ? ['contextoMcp'] : [])]);
+    expect(daTela).toEqual([
+      'modificacoes',
+      'amazon',
+      CAMPO_REFERENCIAS,
+      ...(ERP_MCP_ENABLED ? ['contextoMcp'] : []),
+    ]);
+    // The save-only key is not in the schema, so the list above cannot see it.
+    expect(transientFields).toContain(CAMPO_MUDANCAS_REFERENCIAS);
     if (ERP_MCP_ENABLED) expect(fields?.contextoMcp?.section).toBe('Contexto MCP');
     expect(transientFields).toEqual(expect.arrayContaining(daTela));
     expect(fields?.amazon?.section).toBe(SECTION_AMAZON);
     expect(sections).toContain(SECTION_AMAZON);
+  });
+
+  it('shows the MCP tab only to whoever may use the MCP', () => {
+    montar();
+    expect(capturado().sections).not.toContain('Contexto MCP');
+    expect(capturado().excludedFields).toContain('contextoMcp');
+    h.mcp = true;
+    try {
+      montar();
+      expect(capturado().sections).toContain('Contexto MCP');
+      expect(capturado().excludedFields).not.toContain('contextoMcp');
+    } finally {
+      h.mcp = false;
+    }
   });
 
   it('hands the tab the produto’s family fields and the live children', () => {
@@ -792,6 +828,30 @@ describe('produtos/[id]/editar — the Shopee drafts leave-guard (#1911 P10, DC 
     expect(flushMl).toHaveBeenCalledTimes(1);
   });
 
+  it('re-reads the variations of a kit only after the Mercado Livre write, and blocks', async () => {
+    const ordem: string[] = [];
+    registrarFlushMl(async () => {
+      await Promise.resolve();
+      ordem.push('ml');
+    });
+    h.exigirComposicao.mockImplementationOnce(async () => {
+      ordem.push('kit');
+      throw new AfterSaveBlockedError('Sem componentes: G');
+    });
+    await expect(capturado().onAfterSave!('p1', { ehKit: true })).rejects.toThrow(
+      'Sem componentes: G',
+    );
+    expect(ordem).toEqual(['ml', 'kit']);
+
+    // A complete kit goes on, and a produto that is not a kit is not re-read.
+    h.exigirComposicao.mockClear();
+    await capturado().onAfterSave!('p1', { ehKit: true });
+    expect(h.exigirComposicao).toHaveBeenCalledTimes(1);
+    expect(h.exigirComposicao.mock.calls[0]![1]).toBe('p1');
+    await capturado().onAfterSave!('p1', { ehKit: false });
+    expect(h.exigirComposicao).toHaveBeenCalledTimes(1);
+  });
+
   it('a Mercado Livre block keeps its OWN message — the Shopee check sits after it', async () => {
     registrarFlushMl(async () => {
       throw new AfterSaveBlockedError('Mercado Livre: conflito');
@@ -872,7 +932,8 @@ it('keeps the converted variation’s reused ID through a failed recipe flush an
   const flushRecipes = vi.fn(async () => {});
   flushRecipes.mockRejectedValueOnce(new AfterSaveBlockedError('Receita pendente'));
   kitVariacoesManager().flushRef.current = flushRecipes;
-  const values = { ehKit: true };
+  // `deriveOnSave` always runs before `transactionWrites` in a real save, and adds this key.
+  const values = { ehKit: true, [CAMPO_MUDANCAS_REFERENCIAS]: { arquivar: [], excluir: [] } };
   capturado().transactionWrites!('p1', values);
   await expect(
     capturado().onAfterSave!('p1', values, { before: values, patch: {} }),
@@ -885,6 +946,51 @@ it('keeps the converted variation’s reused ID through a failed recipe flush an
 
   await capturado().onAfterSave!('p1', values);
   expect(flushRecipes).toHaveBeenNthCalledWith(3, 'p1', {}, 'save');
+});
+
+describe('produtos/[id]/editar — every variation of a kit needs components before the save', () => {
+  const receita = { c: { quantidade: 1 } };
+  const validar = (values: Record<string, unknown>) =>
+    capturado().validate!({ componentesKit: receita, ...values }, {} as never);
+  const publicar = (composicao: ComposicaoDasVariacoes | null) => {
+    kitVariacoesManager().composicaoRef!.current = composicao;
+  };
+  beforeEach(() => {
+    h.docs.set('produtos/p1', { nome: 'Kit', paiId: null, ehKit: true });
+    montar();
+  });
+
+  it('blocks on the Kit tab, naming the variation, whatever the save changed', () => {
+    publicar({
+      estado: 'pronto',
+      variacoes: [
+        { rotulo: 'KIT-P', componentesKit: receita },
+        { rotulo: 'KIT-M', componentesKit: null },
+      ],
+    });
+    expect(validar({ ehKit: true })).toEqual([
+      { path: 'componentesKit', message: expect.stringContaining('Sem componentes: KIT-M.') },
+    ]);
+    expect(validar({ ehKit: false })).toEqual([]);
+  });
+
+  it('accepts a complete family', () => {
+    publicar({ estado: 'pronto', variacoes: [{ rotulo: 'KIT-P', componentesKit: receita }] });
+    expect(validar({ ehKit: true })).toEqual([]);
+  });
+
+  it.each([
+    [null, 'Aguarde o carregamento'],
+    [{ estado: 'carregando', variacoes: [] } as const, 'Aguarde o carregamento'],
+    [{ estado: 'falhou', variacoes: [] } as const, 'Recarregue a página'],
+  ])('waits for the recipes of a kit: %o', (composicao, texto) => {
+    publicar(composicao && { ...composicao, variacoes: [] });
+    expect(validar({ ehKit: true })).toEqual([
+      { path: 'componentesKit', message: expect.stringContaining(texto) },
+    ]);
+    // NEAR-MISS: a produto that is not a kit never waits for them.
+    expect(validar({ ehKit: false })).toEqual([]);
+  });
 });
 
 /** What the grid does when a composition is staged / flushed: report, outside any render. */

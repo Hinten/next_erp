@@ -178,8 +178,9 @@ describe('best-selling products page', () => {
         project: 'demo-erp',
       }),
       {
-        startUs: new Date(2026, 0, 1).getTime() * 1000,
-        endExclusiveUs: new Date(2026, 1, 1).getTime() * 1000,
+        // São Paulo days, whatever the time zone of the computer.
+        startUs: Date.parse('2026-01-01T00:00:00-03:00') * 1000,
+        endExclusiveUs: Date.parse('2026-02-01T00:00:00-03:00') * 1000,
         estados: [ESTADO_PEDIDO.pago, ESTADO_PEDIDO.finalizado],
         accountIds: ['account'],
         ehSaida: true,

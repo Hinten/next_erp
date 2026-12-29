@@ -49,9 +49,11 @@ import type { z } from 'zod';
 import {
   ROTAS_AUDITORIA_DEVOLUCAO,
   respostaAuditoriaDevolucaoSchema,
+  respostaConsultaDevolucaoSchema,
   respostaBuscaAnunciosShopeeSchema,
   respostaImportarAnuncioShopeeSchema,
   respostaImportarPedidoShopeeSchema,
+  respostaRecriarVariacoesShopeeSchema,
   type AcaoStatusAnuncio,
   type AlvoEdicaoShopee,
   type AtributoShopeeRequisicao,
@@ -66,15 +68,19 @@ import {
   type MarcaRascunhoShopee,
   type ModoBuscaAnuncioShopee,
   type PedidoAuditoriaDevolucao,
+  type PedidoConsultaDevolucao,
   type RespostaAuditoriaDevolucao,
+  type RespostaConsultaDevolucao,
   type RespostaBuscaAnunciosShopee,
   type RespostaImportarAnuncioShopee,
   type RespostaImportarPedidoShopee,
+  type RespostaRecriarVariacoesShopee,
 } from '@delfrance/schemas';
 
 import { envelopeDeErro, lerRespostaJson, resumirCampos } from '@delfrance/core/wire';
 
 import { useAuth } from '@/lib/auth/useAuth';
+import { baseUrlDoBackend } from '@/lib/http/backendUrl';
 import { filenameFromDisposition } from '@/lib/http/filenameFromDisposition';
 
 import {
@@ -221,6 +227,25 @@ export class ShopeeClientRespostaInvalidaError extends ShopeeClientHttpError {
   ) {
     super(message, status, 'RESPOSTA_INVALIDA');
     this.name = 'ShopeeClientRespostaInvalidaError';
+  }
+}
+
+/**
+ * 409 `SHOPEE_RECRIAR_VARIACOES`: the republish would RE-CREATE the listing's
+ * variations, so the backend changed none of them and sent a summary to confirm.
+ *
+ * ⚠️ A SUBCLASS, for the reason above: a catch site that does not ask still shows
+ * the backend's sentence. A body the shared envelope cannot read stays the plain
+ * class, because there is nothing to confirm.
+ */
+export class ShopeeRecriacaoPendenteError extends ShopeeClientHttpError {
+  constructor(
+    message: string,
+    status: number,
+    readonly resumo: RespostaRecriarVariacoesShopee,
+  ) {
+    super(message, status, resumo.code);
+    this.name = 'ShopeeRecriacaoPendenteError';
   }
 }
 
@@ -398,6 +423,10 @@ export type ReclamacaoAcaoShopeeInput =
  * P11 server: a backend without the guard drops the expectation and honours
  * the bare flag, so an exit labelled «adota … — não cria outro» could create.
  * apps/shopee FIRST, then apps/web.
+ *
+ * - `confirmarRecriarVariacoes` / `baixarPreco` — the operator confirmed the
+ *   summary of a {@link ShopeeRecriacaoPendenteError}: its `assinatura`, back
+ *   verbatim, and "Permitir baixar preços". The backend checks both again.
  */
 export interface PublicarShopeeInput {
   integracaoId: string;
@@ -419,6 +448,8 @@ export interface PublicarShopeeInput {
   confirmarSegundoAnuncio?: true;
   confirmarCriacaoIncerta?: true;
   criacaoIncertaAdota?: readonly number[];
+  confirmarRecriarVariacoes?: string;
+  baixarPreco?: true;
 }
 
 /**
@@ -612,6 +643,11 @@ export interface ShopeeClient {
   auditoriaDevolucao(input: PedidoAuditoriaDevolucao): Promise<RespostaAuditoriaDevolucao>;
   /** The operator acknowledged the audit (stamps `cienteEm`, resolves the aviso). */
   cienteAuditoriaDevolucao(input: PedidoAuditoriaDevolucao): Promise<RespostaAuditoriaDevolucao>;
+  /**
+   * Ask the marketplace about a sale with NO devolução in the ERP. The backend stores
+   * nothing. A 422 `sem-devolucao-no-canal` means the marketplace shows none.
+   */
+  consultaDevolucao(input: PedidoConsultaDevolucao): Promise<RespostaConsultaDevolucao>;
   /**
    * The conta's category tree, one level at a time (`PERM.integracao.read`):
    * the ROOTS when `categoryId` is `null` (the query key is then OMITTED,
@@ -1075,8 +1111,13 @@ function erroHttp(path: string, res: Response, text: string): ShopeeClientHttpEr
     }
   }
   const errBody = envelopeDeErro(parsed);
+  const mensagem = errBody?.error ?? shopeeHttpFallbackMessage(res.status);
+  const recriacao = respostaRecriarVariacoesShopeeSchema.safeParse(parsed);
+  if (recriacao.success) {
+    return new ShopeeRecriacaoPendenteError(mensagem, res.status, recriacao.data);
+  }
   return new ShopeeClientHttpError(
-    errBody?.error ?? shopeeHttpFallbackMessage(res.status),
+    mensagem,
     res.status,
     errBody?.code ?? null,
     textoDoCorpo(parsed, 'shopeeCode'),
@@ -1253,6 +1294,10 @@ function corpoDaPublicacao(p: PublicarShopeeInput): Record<string, unknown> {
     ...(p.confirmarCriacaoIncerta === true && p.criacaoIncertaAdota !== undefined
       ? { criacaoIncertaAdota: p.criacaoIncertaAdota.map((id) => id) }
       : {}),
+    ...(p.confirmarRecriarVariacoes === undefined
+      ? {}
+      : { confirmarRecriarVariacoes: p.confirmarRecriarVariacoes }),
+    ...(p.baixarPreco === undefined ? {} : { baixarPreco: p.baixarPreco }),
   };
 }
 
@@ -1608,8 +1653,8 @@ export function createShopeeClient(config: {
       ),
     reclamacaoAcao: (input) =>
       call(RECLAMACAO_ACAO_PATH, shopeeReclamacaoAcaoRespostaSchema, corpoDaReclamacao(input)),
-    // The two audit routes (POST): the body is exactly the shared contract's
-    // three ids, rebuilt so an extra key on the caller's object never reaches
+    // The audit routes (POST): the body is exactly the shared contract's
+    // ids, rebuilt so an extra key on the caller's object never reaches
     // the backend's strict schema.
     auditoriaDevolucao: ({ integracaoId, pedidoOrigemId, entradaId }) =>
       call(ROTAS_AUDITORIA_DEVOLUCAO.shopee.auditoria, respostaAuditoriaDevolucaoSchema, {
@@ -1622,6 +1667,11 @@ export function createShopeeClient(config: {
         integracaoId,
         pedidoOrigemId,
         entradaId,
+      }),
+    consultaDevolucao: ({ integracaoId, pedidoOrigemId }) =>
+      call(ROTAS_AUDITORIA_DEVOLUCAO.shopee.consulta, respostaConsultaDevolucaoSchema, {
+        integracaoId,
+        pedidoOrigemId,
       }),
     // The four step-18 reads: GETs, no body (W18 — only a call WITH a body is a
     // POST), every parameter percent-encoded, each body parsed against its
@@ -1860,7 +1910,14 @@ export function useShopeeClient(): ShopeeClient | null {
   const { user } = useAuth();
   return useMemo(() => {
     if (!user) return null;
-    const baseUrl = process.env.NEXT_PUBLIC_SHOPEE_URL ?? DEFAULT_SHOPEE_URL;
+    // `null` when this page may not send the ID token there (an https page and
+    // a plain-http or missing URL) — see `lib/http/backendUrl.ts`.
+    const baseUrl = baseUrlDoBackend(
+      'NEXT_PUBLIC_SHOPEE_URL',
+      process.env.NEXT_PUBLIC_SHOPEE_URL,
+      DEFAULT_SHOPEE_URL,
+    );
+    if (baseUrl === null) return null;
     return createShopeeClient({
       baseUrl,
       getAuthToken: () => user.getIdToken(),

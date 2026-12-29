@@ -126,6 +126,7 @@ digits-only suite.
 | `relogioProvedorUs`                            | the watermark (§4)                                          | importer                         |
 | `ultimaModificacao`                            | `= relogioProvedorUs` on every applied write, display only  | importer (and the web)           |
 | `devolucaoShopee`                              | the block: tokens, amounts, six deadlines in µs, `revisao`  | importer                         |
+| `codigosDevolucao`                             | the reverse `tracking_number` and the `return_sn` (§20)     | importer + backfill, ADD only    |
 | `comentarios`, `resolucao`, `overrideBloqueio` | never written by the importer                               | the operator / the server        |
 
 ⚠️ **origem 5, never 2.** The web reads origem 2 plus an all-digits
@@ -159,6 +160,8 @@ own `tx.get`:
 | stored watermark absent / not a number | any       | read as OLDER          | as "newer" above                                |
 | pedido absent (re-read in the tx)      | —         | `ignorado-sem-pedido`  | none                                            |
 
+- **`codigosDevolucao` is outside this table** (tier 0, §20): a code the stored
+  row lacks is added on every outcome that has an incidente, "none" included.
 - ⚠️ **Equal-and-different must write.** Shopee's stamps have 1-second
   resolution, so two changes inside one second share one `update_time`; a strict
   `>` would never converge on the second.
@@ -226,10 +229,11 @@ inside it) carries the same text.
 The package's returns RESPONSE schemas are plain `z.object` and STRIP — the one
 exception to `types.ts`' "every object is `.passthrough()`" — and declare only
 the fields something here reads. So `user`, the pickup address, `image[]`,
-`buyer_videos[]`, `text_reason`, `dispute_text_reason`, the reverse
-`tracking_number`, `activity[]`, `item[]` and
-`negotiation.latest_offer_creator` never reach this folder. The stored block's
-schema strips too. Adding a field later is a one-line declaration in
+`buyer_videos[]`, `text_reason`, `dispute_text_reason`, `activity[]`, `item[]`
+and `negotiation.latest_offer_creator` never reach this folder. The reverse
+`tracking_number` does, since the pedidos search needs it (§20): it names a
+parcel, not a person. The importer logs only how many codes were new. The stored
+block's schema strips too. Adding a field later is a one-line declaration in
 `types.ts`.
 
 Logs carry ids, tokens, counts and booleans, never an amount or a sentence.
@@ -345,12 +349,12 @@ re-lists each active conta's returns and re-imports what looks stale.
   enqueued; then ONE `db.getAll` of the derived incidente refs and
   `motivoDeReimportacao` per row:
 
-| reason       | when                                                                                                                                                             |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ausente`    | no incidente yet                                                                                                                                                 |
-| `relogio`    | the row's `update_time` in µs is newer than the stored watermark (or the stored one is not a number)                                                             |
-| `divergente` | a list-visible field differs: `status`, the three flat sub-statuses, the three common deadlines, `refund_amount`                                                 |
-| `invariante` | the stored doc breaks an importer invariant: origem ≠ 5, tipo ≠ `returns`, `externalId` ≠ the return_sn, `claimStatus` ≠ the derived one, or an unreadable block |
+| reason       | when                                                                                                                                                              |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ausente`    | no incidente yet                                                                                                                                                  |
+| `relogio`    | the row's `update_time` in µs is newer than the stored watermark (or the stored one is not a number)                                                              |
+| `divergente` | a list-visible field differs: `status`, the three flat sub-statuses, the three common deadlines, `refund_amount`; or the row has a code the incidente lacks (§20) |
+| `invariante` | the stored doc breaks an importer invariant: origem ≠ 5, tipo ≠ `returns`, `externalId` ≠ the return_sn, `claimStatus` ≠ the derived one, or an unreadable block  |
 
 - **Enqueue:** one synthetic code 29 (`origem: 'reconciliacao'`), stamped with
   `carimboDoDiaUtcMs(now)` — the START of the UTC day — so its
@@ -540,9 +544,10 @@ never-imported order.
 - **A `Conversa`.** Shopee returns expose no message thread.
 - **An unpark tool, a release button, a `?aba=` deep link, a
   `pedido.marketplace.status` badge.** Not adopted (reconcile R-20).
-- **Any window operation.** No index (every read is by derived id), no ruleset
+- **Any window operation.** No index of its own (every read here is by derived
+  id; the search's are in `firestore.indexes.json`), no ruleset
   (incidentes are not in `VALIDATOR_WHITELIST`; both `gen:rules*:check` stay
-  green), no migration, no backfill.
+  green), no migration. The one backfill is §20's.
 
 ## 15. Residuals, stated rather than fixed
 
@@ -566,6 +571,11 @@ never-imported order.
   the detail, register 240) costs one `get_return_detail` per such return per
   tick, bounded by the per-conta caps; the fix is ONE fold in
   `motivoDeReimportacao`.
+- **A return with no reverse code is found by its `return_sn` only.** For a
+  parcel refused in transit Shopee opens no reverse shipment: the goods come back
+  under the ORIGINAL tracking code, which already finds the sale. The second leg
+  of a `warehouse_validation` return (warehouse → seller) has its own code, in
+  `get_reverse_tracking_info`, which this app does not call.
 - **A 409 on `confirmar` / `aceitar-oferta` never lists `ofertar`** among the
   remaining actions: the solutions are not read on those paths.
 
@@ -617,8 +627,8 @@ fourth runs IN-PROCESS, because a dispatched path that reached
 `get_return_detail` would really leave the runner: `importarDevolucaoShopee`
 with a stub client against the emulator Firestore — `criado`, an identical
 replay that leaves `updateTime` unchanged, an older detail ignored, an
-equal-and-different one at `revisao` 2, and a newer one that only advances the
-clock.
+equal-and-different one at `revisao` 2, a newer one that only advances the
+clock, and a return code arriving alone or late, found by the search's own query.
 
 ## 18. Deploy order, and the window
 
@@ -741,3 +751,88 @@ showed, and what changed:
   days. `CLOSED` / `CANCELLED` conclude at once, as before. No usable clock ⇒
   inside the window (fail closed). If a late "Return Handling Fee deduction"
   is ever seen past 14 days, widen the window.
+
+### 19.2 The consulta — a sale with no devolução in the ERP
+
+Shopee's return reaches the ERP by itself (code 29 writes an incidente on the
+sale), while the devolução pedido is a person's step that may come days later. A
+stored audit belongs to that devolução, so before it exists there was nothing to
+audit and the button only answered "no devolução linked".
+
+`devolucao/auditoria/consulta` answers it: the same reader and the same verdicts,
+from the sale alone, and it **stores nothing** — no incidente, no aviso, no
+re-check. Storing one would leave the same return with two audits once the
+devolução is created.
+
+`temDevolucao` decides between "here is what Shopee shows" and "Shopee shows no
+return" (422 `sem-devolucao-no-canal`). `false` needs the order status and an escrow
+that answers: `order_income` present and `return_order_sn_list` (the only list of an
+order's returns) EMPTY, not absent, with no adjustment left unclassified. It also needs the
+four return metrics (43/92, 3/88) read whole: a failed or truncated one may hold the proof.
+A yes needs evidence of a RETURN: a
+`return_sn`, a return charge, a return metric (43/92, or 3/88 type 3), `TO_RETURN`, or the
+buyer refund debited in the escrow. A cancellation metric (42/91) or an unexplained
+negative escrow is shown but proves none: "could not tell".
+⚠️ Unverified on a BR wire: the page's sample and the SG sandbox send `[]` on an order
+with no return. If BR omits the key, such an order reads "could not tell":
+the window says a return was not confirmed, and hides a half that is only waiting. ⚠️ A CANCELLED order is `null`, never `false`: a failed
+delivery coming back opens no `return_sn` and can still cost money.
+
+## 20. The return codes — finding the sale from the label
+
+A returned parcel arrives with a label that names neither the order nor the ERP's
+number. `codigosDaDevolucaoShopee` turns a detail (or a list row, which carries
+the same two fields) into `incidente.codigosDevolucao`: the reverse
+`tracking_number` and the `return_sn`, which is what Seller Centre shows. The
+pedidos and entradas searches look codes up there, for every channel.
+
+- `-`, `''` and blank are Shopee's "no code yet", never a code.
+- Codes go through `normalizarRastreio`, the same function the search applies to
+  what the operator types.
+- ⚠️ **Only ever added** (`arrayUnion`), outside §4's clock guard: a delivery whose
+  only news is the code still saves it, and an older or code-less snapshot can lose
+  none. A code change moves no clock, no `revisao` and no aviso.
+- **When it arrives.** Shopee's guide says the code is not available at
+  `LOGISTICS_READY` and should be at `LOGISTICS_REQUEST_CREATED`. Code 29 does not
+  announce a tracking code, but it does announce that `logistics_status` change. The
+  poller covers a code that comes later still (§8, `divergente`).
+
+### Runbook: codes of returns imported before this
+
+Such a return gets its codes at its next push, or from the poller while Shopee
+still lists it (15 days). `scripts/codigos-devolucao.ts` fills the rest. It reads
+`get_return_list` only: one call per 100 returns.
+
+Before it, the `incidentes` index on `codigosDevolucao` that ends in `__name__`
+must be **READY**. It needs the production Shopee application's credentials in the
+shell and, while the static-egress rule holds, `SHOPEE_EGRESS_PROXY_URL`, exactly
+as in `scripts/pedidos-a-despachar.README.md`.
+
+```powershell
+# 1. Dry run: lists each return with its pedido and codes
+pnpm --filter @delfrance/shopee-app devolucoes:codigos --project <project-id> --dias 60
+
+# 2. Save them
+pnpm --filter @delfrance/shopee-app devolucoes:codigos --project <project-id> --dias 60 --apply
+```
+
+Options: `--conta <integracao-id>` (repeatable), `--dias <n>` (1–60, default 15, by
+the return's last update), `--help`. Without `--apply` no incidente changes, but an
+expired token is still refreshed and saved, as in any other Shopee call.
+
+| Outcome         | Meaning                                                             |
+| --------------- | ------------------------------------------------------------------- |
+| `a-gravar`      | Dry run only: `--apply` would add these codes.                      |
+| `gravado`       | Codes added.                                                        |
+| `sem-mudanca`   | The incidente already has them all.                                 |
+| `sem-pedido`    | The sale is not in the ERP.                                         |
+| `sem-incidente` | The sale is, the return is not. It is reported, never created here. |
+| `falha`         | Firestore refused this one. The run goes on and exits with 1.       |
+
+`sem rastreio` in the last line counts the returns whose list row has no tracking
+code; only their `return_sn` is saved. A conta Shopee refuses, or whose list repeats
+a return between pages (register 235), is reported with `!` and the exit code is 1.
+
+Running it again is safe: codes are only added. The evidence file,
+`apps/shopee/out/<stamp>-codigos-devolucao-shopee[-dryrun].jsonl`, holds return ids,
+pedido ids and codes, no buyer data.

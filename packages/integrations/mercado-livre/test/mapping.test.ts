@@ -354,13 +354,31 @@ describe('buildItemPayload — legacy variations', () => {
     expect(variations.map((v) => v.seller_custom_field)).toEqual(['sem-ordem', 'com-ordem']);
   });
 
-  it('update with variations carries the variation ids and prices them per variation', () => {
-    const data = buildItemPayload({ ...base, isUpdate: true });
-    expect(data.price).toBeUndefined();
+  it('an update never reprices a variation ML already has', () => {
+    const data = buildItemPayload({ ...base, isUpdate: true, precoDoAnuncio: 72.5 });
+    expect(data).not.toHaveProperty('price');
+    const variations = data.variations as Array<Record<string, unknown>>;
+    expect(variations[1]!.id).toBe(987);
+    expect(variations[1]).not.toHaveProperty('price');
+  });
+
+  it("an update prices an ADDED variation at the listing's live price, never the ERP's", () => {
+    const data = buildItemPayload({ ...base, isUpdate: true, precoDoAnuncio: 72.5 });
     const variations = data.variations as Array<Record<string, unknown>>;
     expect(variations[0]!.id).toBeUndefined(); // never published
-    expect(variations[1]!.id).toBe(987);
-    expect(variations[1]).toMatchObject({ price: 50 }); // price still per-variation
+    expect(variations[0]).toMatchObject({ price: 72.5 }); // base.price is 50
+  });
+
+  it('an update with no live price sends none, so nothing falls back to the ERP price', () => {
+    const data = buildItemPayload({ ...base, isUpdate: true });
+    const variations = data.variations as Array<Record<string, unknown>>;
+    expect(variations.every((v) => !('price' in v))).toBe(true);
+  });
+
+  it('a create ignores the live price and sends the ERP one', () => {
+    const data = buildItemPayload({ ...base, isUpdate: false, precoDoAnuncio: 72.5 });
+    const variations = data.variations as Array<Record<string, unknown>>;
+    expect(variations.map((v) => v.price)).toEqual([50, 50]);
   });
 });
 

@@ -192,8 +192,8 @@ export interface EnviarPrecoManualArgs {
   /**
    * Allow the send to LOWER a listing's price (gate 4). The produtos table's
    * dialog starts it OFF, like the account-wide job: one tick there governs every
-   * channel of the run. The produto's Mercado Livre tab, which has no dialog,
-   * sends it ON — naming the produto IS the explicit intent.
+   * channel of the run. The produto's Mercado Livre tab sends it OFF first, and
+   * ON only after the operator confirms the decreases that came back held.
    */
   baixarPreco?: boolean;
   /**
