@@ -221,6 +221,26 @@ const LOOKUPS: Array<{ file: string; needle: string | RegExp; index: RequiredInd
       fields: [contains('entradasRelacionadas'), NAME],
     },
   },
+  // The return codes on a sale's incidentes — every search in the pedidos bar.
+  {
+    file: 'app/(app)/pedidos/_components/referenciaDevolucaoBusca.ts',
+    needle: "pais(db, 'incidentes', 'codigosDevolucao', codigo, 'array-contains')",
+    index: {
+      collectionGroup: 'incidentes',
+      queryScope: 'COLLECTION_GROUP',
+      fields: [contains('codigosDevolucao'), NAME],
+    },
+  },
+  {
+    file: 'app/(app)/pedidos/_components/referenciaDevolucaoBusca.ts',
+    needle: "['resolucao.frete.codigoDevolucao', 'resolucao.frete.codRastreio'].map(",
+    index: grupo('incidentes', 'resolucao.frete.codigoDevolucao'),
+  },
+  {
+    file: 'app/(app)/pedidos/_components/referenciaDevolucaoBusca.ts',
+    needle: "['resolucao.frete.codigoDevolucao', 'resolucao.frete.codRastreio'].map(",
+    index: grupo('incidentes', 'resolucao.frete.codRastreio'),
+  },
 ];
 
 const describeIndex = (i: RequiredIndex) =>

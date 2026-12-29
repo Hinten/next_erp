@@ -120,7 +120,7 @@ describe('operação tipo de débito picker — 03/08 blocked by SEFAZ (1289)', 
       '03 — Débitos de notas fiscais não processadas na apuração — bloqueado pela SEFAZ (1289)',
       '08 — Desenquadramento do Simples Nacional — bloqueado pela SEFAZ (1289)',
     ]);
-    // Near-miss: the other six are offered as before.
+    // Near-miss: the other seven are offered, 09 (recusa parcial) included.
     expect(opcoes.filter((o) => !disabled(o)).map((o) => o.textContent?.slice(0, 2))).toEqual([
       '01',
       '02',
@@ -128,6 +128,7 @@ describe('operação tipo de débito picker — 03/08 blocked by SEFAZ (1289)', 
       '05',
       '06',
       '07',
+      '09',
     ]);
     fireEvent.click(screen.getByRole('option', { name: /^07 — / }));
     expect(onChange).toHaveBeenCalledWith('07');

@@ -117,6 +117,7 @@ describe('incidenteHistorySource', () => {
       'ultimaModificacao',
       'relogioProvedorUs',
       'auditoriaDevolucao',
+      'codigosDevolucao',
     ]);
     expect(incidenteHistorySource.root).toBe(PEDIDO_HISTORY_ROOT);
     expect(incidenteHistorySource.requireParentExists).toBeFalsy();

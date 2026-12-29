@@ -142,7 +142,7 @@ function ContextEditor({
           <Textarea
             {...field}
             label="Suas instruções"
-            description="Somente você altera esta parte."
+            description="Só pessoas alteram esta parte. Ela vale para todos os super usuários."
             autosize
             minRows={3}
             maxRows={12}

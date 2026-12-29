@@ -27,8 +27,10 @@ CRT 2 and CRT 3 have other rows in NT 2026.005 §2.3 and are not built.
 - `vBCIBSCBS` is required by the v1.02 XSD inside `IBSCBSTot`: `0.00`.
 - **Returns mirror the sale** (NT 2026.005 §2.4): finNFe 4 and crédito 03/06 copy the
   `IBSCBS` of the referenced item, whatever month it is from. A nota de ajuste
-  (finNFe 3) must not carry the group (1307). §2.4 also lists débito 09 (partial
-  refusal, sent by the buyer), a tipo this ERP does not emit.
+  (finNFe 3) must not carry the group (1307). §2.4 also lists débito 09, the partial
+  refusal issued by the buyer: the nota it copies is the supplier's.
+- **An entrada that is not a return** (finNFe 1/2 with `tpNF` 0) is no supply of the
+  filial, so it states no rate: only code `90` on the operação, else it is refused.
 - ⚠️ **Government purchases are not built** (`gCompraGov`; no app fills it). In 2027
   and 2028, with `tpEnteGov = 1` (União), `pIBSSN` must be zero and `pCBSSN` the sum
   of the two rates (NT notes on UB115c/UB115f). `ibsCbsSimplesDoItem` always gives the

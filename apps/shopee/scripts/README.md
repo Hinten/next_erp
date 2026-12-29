@@ -22,6 +22,7 @@ runs them, from this worktree, against the project the environment points at.
 | `capturar-pedido.ts`              | captures those two raw bodies from the PRODUCTION BR shop, read-only (§19.1)                     | two NEW local files — never Shopee or Firestore  |
 | `capturar-auditoria-devolucao.ts` | captures the return audit's raw reads + its verdict from the PRODUCTION BR shop, read-only (§20) | one NEW local folder — never Shopee or Firestore |
 | `pedidos-a-despachar.ts`          | imports the orders still to ship (cutover); runbook: its own `.README.md`                        | only with `--apply`                              |
+| `codigos-devolucao.ts`            | saves the search codes of older returns; runbook: `lib/shopee/devolucoes/README.md` §20          | only with `--apply`                              |
 | `reparar-linhas-legadas.ts`       | removes the copied lines the importer appended to legacy pedidos                                 | only with `--apply`                              |
 
 ⚠️ No `--` separator in any command below: pnpm forwards that token into the
@@ -2439,22 +2440,22 @@ A header, then four blocks. The rendering is an **allow-list**: ids, Shopee's
 TOKENS (statuses, reason codes, currency — anything that is not
 `[A-Za-z0-9_]{1,64}` prints as `<nao-token>`, never verbatim), counts, flags,
 stamps and the mapped amounts. The package's returns schemas STRIP every buyer
-field (`user`, addresses, images, videos, `text_reason`, the reverse tracking
-number) before the response reaches the script, so it is safe to paste into an
-issue — keep it that way if you extend it.
+field (`user`, addresses, images, videos, `text_reason`) before the response
+reaches the script, and the reverse tracking code is only counted, so it is safe
+to paste into an issue — keep it that way if you extend it.
 
-| line                      | what it tells you                                                                                                                                   |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `erro do envelope`        | the success envelope's raw `error`, JSON-quoted so `""`, `" "` and `"-"` stay distinct — **register 231**                                           |
-| `status`                  | the PULLED token (the push's own claim never wins), flagged `token DESCONHECIDO` outside the seven documented ones — an unknown token reads as OPEN |
-| `update_time (s)`         | the watermark's source, seconds plus ISO UTC — **register 233**                                                                                     |
-| `pedido existe?`          | `NÃO` ⇒ the arm would defer and enqueue one synthetic code 3 (its doc id is printed)                                                                |
-| `mapeado`                 | `claimStatus`, the watermark in µs, then every block field and the six deadlines — the logistics tokens answer **236, 240, 241**                    |
-| `decisão` → `ação`        | `criado`, `atualizado`, `relogio-avancado`, `ignorado-sem-mudanca` or `ignorado-obsoleto` — what the transaction would do to the stored incidente   |
-| `campos que gravaria`     | the patch's keys — the nine importer-owned keys, or only `relogioProvedorUs` + `ultimaModificacao` on a watermark-only advance                      |
-| `revisao` / `claimStatus` | before → after; `revisao` moves with CONTENT only                                                                                                   |
-| `aviso` → `efeito`        | `abrir` (with the pendência, its prazo, the status as motivo), `resolver` (with why) or `nenhum`, plus the `relogioEvento` it would carry           |
-| `armazenado`              | the stored aviso row's clock, `resolvidoEm` and occurrences — DATA to compare against: the inbox drops an equal or older `relogioEvento`            |
+| line                      | what it tells you                                                                                                                                                                |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `erro do envelope`        | the success envelope's raw `error`, JSON-quoted so `""`, `" "` and `"-"` stay distinct — **register 231**                                                                        |
+| `status`                  | the PULLED token (the push's own claim never wins), flagged `token DESCONHECIDO` outside the seven documented ones — an unknown token reads as OPEN                              |
+| `update_time (s)`         | the watermark's source, seconds plus ISO UTC — **register 233**                                                                                                                  |
+| `pedido existe?`          | `NÃO` ⇒ the arm would defer and enqueue one synthetic code 3 (its doc id is printed)                                                                                             |
+| `mapeado`                 | `claimStatus`, the watermark in µs, then every block field and the six deadlines — the logistics tokens answer **236, 240, 241**                                                 |
+| `decisão` → `ação`        | `criado`, `atualizado`, `relogio-avancado`, `ignorado-sem-mudanca` or `ignorado-obsoleto` — what the transaction would do to the stored incidente                                |
+| `campos que gravaria`     | the patch's keys — the nine importer-owned keys, or only `relogioProvedorUs` + `ultimaModificacao` on a watermark-only advance; plus `codigosDevolucao` when there are new codes |
+| `revisao` / `claimStatus` | before → after; `revisao` moves with CONTENT only                                                                                                                                |
+| `aviso` → `efeito`        | `abrir` (with the pendência, its prazo, the status as motivo), `resolver` (with why) or `nenhum`, plus the `relogioEvento` it would carry                                        |
+| `armazenado`              | the stored aviso row's clock, `resolvidoEm` and occurrences — DATA to compare against: the inbox drops an equal or older `relogioEvento`                                         |
 
 Two other answers end the run early, both exit `0`: `ignorado-inexistente`
 (Shopee says the return does not exist in this shop — the arm would PARK it;

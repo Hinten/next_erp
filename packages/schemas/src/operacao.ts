@@ -58,8 +58,13 @@ export const FIN_NFE_OPERACAO_LABELS: Record<FinNFeOperacao, string> = {
   6: 'Nota de débito',
 };
 
-/** `ide/tpNFDebito` (B25.1) — the kind of nota de débito (finNFe 6), NT 2025.002. */
-export const tpNFDebitoSchema = z.enum(['01', '02', '03', '04', '05', '06', '07', '08']);
+/**
+ * `ide/tpNFDebito` (B25.1) — the kind of nota de débito (finNFe 6), NT 2025.002.
+ * `'09'` (retorno por recusa parcial na entrega) arrived with the PL_010i pack: it
+ * is issued by the DESTINATÁRIO of the refused goods, where crédito 06 is issued
+ * by the remetente (Ajuste SINIEF 49/2025, cláusula quinta, II).
+ */
+export const tpNFDebitoSchema = z.enum(['01', '02', '03', '04', '05', '06', '07', '08', '09']);
 export type TpNFDebito = z.infer<typeof tpNFDebitoSchema>;
 
 /** Named members of {@link tpNFDebitoSchema}. */
@@ -72,6 +77,7 @@ export const TP_NF_DEBITO = {
   pagamentoAntecipado: '06',
   perdaEstoque: '07',
   desenquadramentoSimples: '08',
+  retornoRecusaParcial: '09',
 } as const satisfies Record<string, TpNFDebito>;
 
 export const TP_NF_DEBITO_LABELS: Record<TpNFDebito, string> = {
@@ -83,6 +89,7 @@ export const TP_NF_DEBITO_LABELS: Record<TpNFDebito, string> = {
   '06': 'Pagamento antecipado',
   '07': 'Perda em estoque',
   '08': 'Desenquadramento do Simples Nacional',
+  '09': 'Retorno por recusa parcial na entrega (emitida pelo destinatário)',
 };
 
 /**
