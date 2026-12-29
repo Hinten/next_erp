@@ -97,6 +97,7 @@ import {
 import {
   ShopeeClientHttpError,
   ShopeeClientNetworkError,
+  ShopeeRecriacaoPendenteError,
   useShopeeClient,
   type PublicarShopeeInput,
   type ShopeeClient,
@@ -180,6 +181,10 @@ import type {
 } from './DesfechoAcaoShopee';
 import { composicaoDeKitDaFamiliaShopee } from './DesfechoAcaoShopee';
 import { KitNativoShopeeModal, type AlvoDoKitShopee } from './KitNativoShopeeModal';
+import {
+  RecriarVariacoesShopeeModal,
+  type RecriacaoPendenteShopee,
+} from './RecriarVariacoesShopeeModal';
 import type {
   AcaoDoBlocoRascunhoShopee,
   AtributosDoRascunhoShopee,
@@ -1065,6 +1070,7 @@ function EditorShopee({
     () => new Map(),
   );
   const [alvoDaPausa, setAlvoDaPausa] = useState<AlvoDaPausa | null>(null);
+  const [recriacaoPendente, setRecriacaoPendente] = useState<RecriacaoPendenteShopee | null>(null);
   /**
    * THE single-flight lock: set synchronously before the first `await`, so a
    * second click that lands before React re-renders (both handlers reading the
@@ -1172,8 +1178,19 @@ function EditorShopee({
    * so the typed text would silently not go (the button is disabled too; a
    * handler re-checks its gate, as every other one here does). Saved and
    * awaiting its echo is fine: the server already holds the edit.
+   *
+   * A republish that would RE-CREATE the listing's variations comes back asking
+   * ({@link ShopeeRecriacaoPendenteError}): no outcome, the confirmation opens.
    */
   function republicar(contaId: string, linkDocId: string) {
+    enviarRepublicacao(contaId, linkDocId, {});
+  }
+
+  function enviarRepublicacao(
+    contaId: string,
+    linkDocId: string,
+    confirmacao: Pick<PublicarShopeeInput, 'confirmarRecriarVariacoes' | 'baixarPreco'>,
+  ) {
     const edicao = efetivas.get(linkDocId);
     if (edicao !== undefined && edicaoRascunhoShopeeSuja(edicao)) {
       // A step button of a refusal row can reach this while the form is
@@ -1182,10 +1199,31 @@ function EditorShopee({
       return;
     }
     void executar(linkDocId, 'publicar', async (c) => {
-      const resposta = await c.publicar({ integracaoId: contaId, produtoId, linkDocId });
-      invalidarModelos();
-      // A live link's republish: never a draft's (that is `enviarPublicacao`).
-      return { tipo: 'publicado', resposta, pedidoRascunho: null };
+      try {
+        const resposta = await c.publicar({
+          integracaoId: contaId,
+          produtoId,
+          linkDocId,
+          ...confirmacao,
+        });
+        invalidarModelos();
+        // A live link's republish: never a draft's (that is `enviarPublicacao`).
+        return { tipo: 'publicado', resposta, pedidoRascunho: null };
+      } catch (err) {
+        if (!(err instanceof ShopeeRecriacaoPendenteError)) throw err;
+        setRecriacaoPendente({ contaId, linkDocId, resumo: err.resumo });
+        return null;
+      }
+    });
+  }
+
+  function confirmarRecriacao(baixarPreco: boolean) {
+    if (recriacaoPendente === null) return;
+    const { contaId, linkDocId, resumo } = recriacaoPendente;
+    setRecriacaoPendente(null);
+    enviarRepublicacao(contaId, linkDocId, {
+      confirmarRecriarVariacoes: resumo.assinatura,
+      ...(baixarPreco ? { baixarPreco } : {}),
     });
   }
 
@@ -3240,6 +3278,15 @@ function EditorShopee({
           </Group>
         </Stack>
       </Modal>
+      <RecriarVariacoesShopeeModal
+        pendente={recriacaoPendente}
+        // The plain Set, for the pause confirmation's reason.
+        bloqueado={
+          bloqueadas || recriacaoPendente === null || !enderecaveis.has(recriacaoPendente.linkDocId)
+        }
+        onConfirmar={confirmarRecriacao}
+        onFechar={() => setRecriacaoPendente(null)}
+      />
       {/* A kit create makes a NEW listing on Shopee, so it is confirmed — with
           the recipe it will send and the principal pick. */}
       <KitNativoShopeeModal

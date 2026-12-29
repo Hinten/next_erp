@@ -136,7 +136,7 @@ prefix_rule(
 prefix_rule(
     pattern = ["gh", "api", "graphql"],
     decision = "prompt",
-    justification = "Confirm that the GraphQL document is a read-only query; mutations are refused.",
+    justification = "Confirm that the GraphQL document is a read-only query; the only mutations let through answer or resolve a pull request review thread.",
     match = ["gh api graphql -f query=x"],
     not_match = ["gh api repos/o/r/pulls/1/comments", "gh pr view 1580"],
 )

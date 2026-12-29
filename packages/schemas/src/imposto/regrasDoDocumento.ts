@@ -53,6 +53,7 @@ import {
   cClassTribCompativelComTipo,
   grupoDeAjusteDoTipo,
   grupoExigeCompetencia,
+  notaAjusteDispensaRtc,
   tpNFDebitoBloqueadoPelaSefaz,
   type TipoNotaAjuste,
 } from './notaCreditoDebito';
@@ -68,7 +69,8 @@ export const REGRA_DOCUMENTO = {
   /**
    * Policy: item references ride only with the Reforma Tributária on — except on a
    * devolução, where SEFAZ authorizes them without it (#1683) and this ERP always
-   * uses them (`devolucaoSoReferenciaNoCabecalho`).
+   * uses them (`devolucaoSoReferenciaNoCabecalho`), and on a crédito 06, which
+   * goes out without it (`notaAjusteDispensaRtc`) and must carry them (1038).
    */
   refItemSemReformaTributaria: 'refItemSemReformaTributaria',
   /** The referenced chave is not a 44-character chave with a valid check digit. */
@@ -165,8 +167,14 @@ export const REGRA_DOCUMENTO = {
   cClassTribIncompativelComCredito: 'cClassTribIncompativelComCredito',
 
   // ── Policy — what this ERP emits of finNFe 5/6 ──────────────────────────
-  /** A nota de crédito/débito is an IBS/CBS document: the filial must emit the RTC. */
+  /** A nota de débito is an IBS/CBS document: the filial must emit the RTC. */
   notaAjusteSemReformaTributaria: 'notaAjusteSemReformaTributaria',
+  /**
+   * The same for a nota de crédito, except 03/04/06 (`notaAjusteDispensaRtc`).
+   * Its own rule because its text names those three: the operator may only have
+   * picked the wrong tipo.
+   */
+  notaCreditoSemReformaTributaria: 'notaCreditoSemReformaTributaria',
   /** Crédito 02 (ZFM) and 05 (sucessão): not emitted — see {@link tipoAindaNaoEmitido}. */
   notaAjusteTipoNaoSuportado: 'notaAjusteTipoNaoSuportado',
   /** Every item of a nota de crédito/débito carries IBS/CBS. */
@@ -394,6 +402,12 @@ export const REGRAS_DOCUMENTO = {
     severidade: B,
     texto:
       'Nota de crédito/débito só é emitida com a Reforma Tributária (IBS/CBS) ativa nesta filial.',
+  },
+  notaCreditoSemReformaTributaria: {
+    cStat: null,
+    severidade: B,
+    texto:
+      'Com a Reforma Tributária (IBS/CBS) desligada nesta filial, só são emitidas notas de crédito dos tipos 03, 04 e 06.',
   },
   notaAjusteTipoNaoSuportado: {
     cStat: null,
@@ -651,7 +665,13 @@ function violacoesDaNotaDeAjuste(e: EntradaRegrasDocumento): ViolacaoDocumento[]
     return violacoesDeAjusteIndevido(e);
   }
   const out: ViolacaoDocumento[] = [];
-  if (!e.emitRtc) out.push(violacao(REGRA_DOCUMENTO.notaAjusteSemReformaTributaria, null));
+  if (!e.emitRtc && !notaAjusteDispensaRtc(e)) {
+    const regra =
+      e.finNFe === FIN_NFE_OPERACAO.credito
+        ? REGRA_DOCUMENTO.notaCreditoSemReformaTributaria
+        : REGRA_DOCUMENTO.notaAjusteSemReformaTributaria;
+    out.push(violacao(regra, null));
+  }
   if (tipoAindaNaoEmitido(e)) {
     out.push(violacao(REGRA_DOCUMENTO.notaAjusteTipoNaoSuportado, null));
     return out;
@@ -843,9 +863,10 @@ function violacoesDaReferenciaPorItem(e: EntradaRegrasDocumento): ViolacaoDocume
 
   // A devolução is exempt: SEFAZ authorizes its item references without the RTC,
   // and this ERP references every devolução per item (see
-  // `violacoesDaReferenciaDaDevolucao`).
+  // `violacoesDaReferenciaDaDevolucao`). So is a crédito that goes out without
+  // the RTC: 06 MUST reference its items (1038), and 03/04 have their own 1042.
   const devolucao = e.finNFe === FIN_NFE_OPERACAO.devolucao;
-  if (!e.emitRtc && !devolucao) {
+  if (!e.emitRtc && !devolucao && !notaAjusteDispensaRtc(e)) {
     out.push(violacao(REGRA_DOCUMENTO.refItemSemReformaTributaria, null));
   }
   if (e.chNFeReferenciadas.length > 0) out.push(violacao(REGRA_DOCUMENTO.refItemComRefNota, null));

@@ -175,7 +175,7 @@
  * meets on a listing of another. On a republish only one of the three exits gets
  * past the model leg too, and the listing decides which: a listing of THAT
  * variation (a new variante added in the ERP) needs the variante bound, while a
- * swap or a removal passes the plan and is refused after `update_item` (S3 or S2);
+ * swap or a removal passes the plan and is refused on the live tree (S3 or S2);
  * a listing of another variation needs the swap. On a create all three work. A
  * listing whose live tier is CUSTOM and pairs with the grupo BY NAME (next
  * paragraph) is neither: there binding works only for a variante named exactly
@@ -273,8 +273,8 @@
  *
  * A depth change is not guarded — by the re-code guard or by Q1: it is
  * `init_tier_variation`, which re-creates every model, and neither is a listing
- * with no addressable model. Both refusals land after `update_item`, in the model
- * leg, where they are stamped and recoverable.
+ * with no addressable model. Both refusals land on a live reading, before
+ * `update_item` (`recriarVariacoes.ts`), and are stamped.
  *
  * ## ⚠️ The ERP never renames a LIVE option it keeps (#1911 P14a, M1)
  *
@@ -473,6 +473,13 @@ export interface ArgsMontarTiers {
   readonly filhos: readonly FilhoParaPublicar[];
   readonly bandaDeEstoque: BandaDeEstoque | null;
   /**
+   * What a child under `stock_limit.min` does. Absent/`false` (a create) ⇒
+   * refused here. `true` (an update) ⇒ kept, carrying the minimum plus its
+   * {@link ModeloMontado.estoqueReal}: only the fresh tree says whether its stock
+   * is sent at all, so `decidirModelos` decides.
+   */
+  readonly adiarEstoqueMinimo?: boolean;
+  /**
    * `get_item_limit`'s `tier_variation_name_length_limit`: the band every
    * custom `variation_name` this publish AUTHORS is checked against, as sent
    * (module header, "The name BANDS"). `null` = no length check — a blank name
@@ -536,6 +543,11 @@ export interface ModeloMontado {
   readonly tier_index: readonly number[];
   readonly original_price: number;
   readonly seller_stock: readonly { readonly stock: number }[];
+  /**
+   * Present only when the child has LESS than the shop's minimum: the stock it
+   * really has, while `seller_stock` carries the minimum. Never on the wire.
+   */
+  readonly estoqueReal?: number;
   readonly model_sku?: string;
   readonly gtin_code?: string;
 }
@@ -1444,17 +1456,12 @@ export function montarTiers(args: ArgsMontarTiers): ResultadoMontarTiers {
 
     const min = args.bandaDeEstoque?.min ?? null;
     const max = args.bandaDeEstoque?.max ?? null;
-    if (min !== null && filho.estoque < min) {
-      problemas.push(
-        problema(
-          'model',
-          MOTIVO_PUBLICACAO_BLOQUEADA.estoqueAbaixoDoMinimo,
-          `A variação ${filho.produtoId} tem ${String(filho.estoque)} em estoque e a loja exige entre ${String(min)} e ${max === null ? '∞' : String(max)}.`,
-        ),
-      );
+    const faltaEstoque = min !== null && filho.estoque < min;
+    if (faltaEstoque && args.adiarEstoqueMinimo !== true) {
+      problemas.push(problemaDeEstoqueMinimo(filho.produtoId, filho.estoque, args.bandaDeEstoque));
       continue;
     }
-    const estoque = max !== null && filho.estoque > max ? max : filho.estoque;
+    const estoque = faltaEstoque ? min : max !== null && filho.estoque > max ? max : filho.estoque;
 
     const sku = filho.sku !== null && filho.sku.length > 0 ? filho.sku : null;
     const gtin = filho.gtin !== null && filho.gtin.length > 0 ? filho.gtin : null;
@@ -1464,6 +1471,7 @@ export function montarTiers(args: ArgsMontarTiers): ResultadoMontarTiers {
       tier_index: indices,
       original_price: filho.preco,
       seller_stock: [{ stock: estoque }],
+      ...(faltaEstoque ? { estoqueReal: filho.estoque } : {}),
       ...(sku === null ? {} : { model_sku: sku }),
       ...(gtin === null ? {} : { gtin_code: gtin }),
     });
@@ -1510,6 +1518,21 @@ export function montarTiers(args: ArgsMontarTiers): ResultadoMontarTiers {
   });
 
   return { tiers, modelos, problemas };
+}
+
+/** The refusal of a variation whose stock is under the shop's minimum. */
+export function problemaDeEstoqueMinimo(
+  produtoId: string,
+  estoque: number,
+  banda: BandaDeEstoque | null,
+): ProblemaDeBloqueio {
+  const min = banda?.min ?? null;
+  const max = banda?.max ?? null;
+  return problema(
+    'model',
+    MOTIVO_PUBLICACAO_BLOQUEADA.estoqueAbaixoDoMinimo,
+    `A variação ${produtoId} tem ${String(estoque)} em estoque e a loja exige entre ${String(min ?? 0)} e ${max === null ? '∞' : String(max)}.`,
+  );
 }
 
 /** Project a {@link ModeloMontado} onto the wire shape, omitting what is absent. */
@@ -1632,7 +1655,7 @@ function profundidadeViva(viva: ArvoreVivaDoItem | null): number {
 }
 
 /** ⚠️ `model_id <= 0` binds nothing, so it occupies no position either. */
-function modelosVivosDe(viva: ArvoreVivaDoItem | null): readonly ShopeeModel[] {
+export function modelosVivosDe(viva: ArvoreVivaDoItem | null): readonly ShopeeModel[] {
   return (viva?.model ?? []).filter((m) => m.model_id > 0);
 }
 

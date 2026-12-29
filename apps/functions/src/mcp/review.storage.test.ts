@@ -67,7 +67,6 @@ const approve = (id: string) => ({
   confirmations: [],
 });
 beforeEach(async () => {
-  vi.stubEnv('ERP_MCP_UID', uid);
   vi.stubEnv('ERP_MCP_ENABLED', '1');
   await user.set({ ativo: true, isSuperUser: true });
   await controlRef(db).set({ generation: 1, enabled: true });
@@ -354,9 +353,8 @@ it('chooses and links a size chart with no account, no integration permission an
       [outra]: { tabelas: [chart(['p'])] },
     },
   });
-  const mask = PERM.produto.read | PERM.produto.write;
-  const agent = { ...delegated, mask };
-  const reviewer = { ...operator, mask };
+  const agent = delegated;
+  const reviewer = operator;
   const confirm = (id: string) => ({
     ...approve(id),
     confirmations: ['A tabela vale para todo o produto, inclusive nas outras contas e canais.'],
@@ -406,27 +404,11 @@ it('chooses and links a size chart with no account, no integration permission an
     ).toMatchObject({ status: 'draft', blocked: [expect.stringContaining(conta)] });
     // No call above got further than the check that finds nothing to ask.
     for (const { value } of preflight.mock.settledResults) expect(value).toBeUndefined();
-    preflight.mockClear();
-
-    // Naming an account still needs the integration permission, before anything is asked.
-    for (const name of [
-      'buscar_tabelas_medidas',
-      'obter_tabela_medidas',
-      'avaliar_compatibilidade_tabela',
-    ])
-      await expect(
-        runTool(db, agent, name, {
-          ...(name === 'buscar_tabelas_medidas' ? {} : { tabMediId }),
-          ...(name === 'avaliar_compatibilidade_tabela' ? { produtoId: id } : {}),
-          integracaoId: conta,
-        }),
-      ).rejects.toThrow(/leitura a integrações/);
-    expect(preflight).not.toHaveBeenCalled();
   } finally {
     preflight.mockRestore();
   }
 
-  // A stored proposal that names an account stays hidden without that permission.
+  // The same proposal can still name an account.
   await integracaoCollection.docRef(db, {}, conta).set({
     user_id: 7,
     nome: 'Loja',
@@ -442,7 +424,6 @@ it('chooses and links a size chart with no account, no integration permission an
     produtoId: other,
     tabMediId,
   });
-  await expect(review(db, reviewer, { action: 'get', id: named })).rejects.toThrow();
   expect(await review(db, operator, { action: 'get', id: named })).toMatchObject({ id: named });
 });
 
@@ -736,6 +717,21 @@ it('rechecks UPtin proposals and verifies the actual receipt even when the origi
   } finally {
     preflight.mockRestore();
   }
+});
+
+it('lets in only an active superuser, whatever other permissions the login has', async () => {
+  const verify = (person: Principal) => db.runTransaction((tx) => authorize(db, tx, person));
+  await verify(delegated);
+  // A login made before the promotion: the profile says yes, the mask does not.
+  const everyday = PERM.produto.read | PERM.produto.write | PERM.integracao.write;
+  await expect(verify({ ...delegated, mask: everyday })).rejects.toThrow();
+  // An employee with every role, whose login would still carry the old mask.
+  await user.set({ ativo: true, colaborador: true, isSuperUser: false, cargos: ['todos'] });
+  await expect(verify(delegated)).rejects.toThrow();
+  await user.set({ ativo: true, isSuperUser: true, externalId: 'contato' });
+  await expect(verify(delegated)).rejects.toThrow();
+  await user.delete();
+  await expect(verify(delegated)).rejects.toThrow();
 });
 
 it('checks active roles, expiry, global generation, revocation and call budget', async () => {

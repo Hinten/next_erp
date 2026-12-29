@@ -67,6 +67,7 @@ function filho(modelo: ShopeeModel, parcial: Partial<PreparoFilhoShopee> = {}): 
     modelo,
     existente: null,
     vinculoDeOutraFamilia: false,
+    semPar: null,
     link: null,
     estoque: null,
     ...parcial,
@@ -160,6 +161,35 @@ describe('planejarImportacaoShopee — as recusas', () => {
       if (!(err instanceof ShopeeImportBlockedError)) throw err;
       expect(err.motivo).toBe('vinculo-inconsistente');
       expect(err.mensagem).toContain(String(MODEL_ID));
+    }
+  });
+
+  it('recusa o anúncio INTEIRO quando UMA variação não casa, contando e dizendo cada causa', () => {
+    const p = preparo({
+      entrada: item(
+        { has_model: true },
+        modelos([
+          { model_id: MODEL_ID, tier_index: [0] },
+          { model_id: 22, tier_index: [1] },
+          { model_id: 33, tier_index: [2] },
+        ]),
+      ),
+      filhos: [
+        filho(shopeeModelSchema.parse({ model_id: MODEL_ID })),
+        filho(shopeeModelSchema.parse({ model_id: 22 }), { semPar: 'ja-vinculada' }),
+        filho(shopeeModelSchema.parse({ model_id: 33 }), { semPar: 'tipos-de-opcao-diferentes' }),
+      ],
+    });
+    try {
+      planejarImportacaoShopee(p);
+      expect.unreachable('deveria ter lançado');
+    } catch (err) {
+      if (!(err instanceof ShopeeImportBlockedError)) throw err;
+      expect(err.motivo).toBe('variacoes-nao-casam');
+      expect(err.mensagem).toContain('2 de 3 variações');
+      expect(err.mensagem).toContain('tipos de opção');
+      expect(err.mensagem).toContain('já está vinculada');
+      expect(err.mensagem).not.toContain('mais de uma variação');
     }
   });
 
