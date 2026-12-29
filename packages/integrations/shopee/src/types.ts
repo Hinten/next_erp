@@ -4994,9 +4994,15 @@ const camposComunsDaDevolucao = {
    * The code on the REVERSE shipment's label, on the list row and the detail
    * alike. A parcel's code, not buyer data. ⚠️ RAW: `''` and `'-'` both mean "no
    * code yet" (guide 227 — none before `LOGISTICS_REQUEST_CREATED`), and the APP
-   * folds them.
+   * folds them. A whole number reads as its digits; anything else, one too big to
+   * be exact included, as `null`: it is a search key, never a reason to refuse the
+   * return, and a rounded code would be stored for good.
    */
-  tracking_number: texto(),
+  tracking_number: z
+    .union([z.string(), wireInt().transform(String)])
+    .nullable()
+    .default(null)
+    .catch(null),
 };
 
 /**

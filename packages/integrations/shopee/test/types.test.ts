@@ -5782,6 +5782,23 @@ function cargaDoDetalhe(corpo: unknown): ShopeeReturnDetail {
 }
 
 describe('as devoluções — o detalhe (get_return_detail, passo 17)', () => {
+  it.each([
+    [123456789012, '123456789012'],
+    ['007', '007'],
+    ['-', '-'],
+    ['', ''],
+    [null, null],
+    [undefined, null],
+    [12.5, null],
+    [9007199254740993, null],
+    [true, null],
+    [{ codigo: 'X' }, null],
+  ])('`tracking_number` %j lê %j e nunca recusa a devolução', (cru, esperado) => {
+    expect(cargaDoDetalhe(corpoDetalheDevolucao({ tracking_number: cru })).tracking_number).toBe(
+      esperado,
+    );
+  });
+
   it('T-PII-1 — nenhuma chave de COMPRADOR sobrevive ao parse (varredura recursiva de chaves)', () => {
     const chaves = todasAsChaves(cargaDoDetalhe(corpoDetalheDevolucao()));
     for (const proibida of CHAVES_PROIBIDAS) {
@@ -6097,6 +6114,24 @@ describe('as devoluções — o detalhe (get_return_detail, passo 17)', () => {
 });
 
 describe('as devoluções — a lista (get_return_list, passo 17)', () => {
+  it.each([
+    [123456789012, '123456789012'],
+    ['007', '007'],
+    ['-', '-'],
+    ['', ''],
+    [null, null],
+    [undefined, null],
+    [12.5, null],
+    [9007199254740993, null],
+    [true, null],
+    [{ codigo: 'X' }, null],
+  ])('`tracking_number` %j lê %j e nunca recusa a devolução', (cru, esperado) => {
+    expect(
+      shopeeReturnListRowSchema.parse(linhaDaListaDeDevolucoes({ tracking_number: cru }))
+        .tracking_number,
+    ).toBe(esperado);
+  });
+
   it('T-PII-4 — a linha da lista: nenhuma chave nem valor de comprador sobrevive; o permitido sobrevive EXATO', () => {
     const pagina = shopeeReturnListSchema.parse(
       corpoListaDeDevolucoes([linhaDaListaDeDevolucoes({ buyer_cpf_id: 'CPF-FICTICIO-DE-TESTE' })]),
