@@ -58,6 +58,8 @@ interface Dubles {
   lendoBits: boolean;
   /** The confirm button of the unlink dialog, as it was last drawn. */
   confirmarDesvinculo: () => void;
+  /** The description each drawing of the ficha showed. */
+  descricoes: (string | null)[];
 }
 const h = vi.hoisted(
   (): Dubles => ({
@@ -65,6 +67,7 @@ const h = vi.hoisted(
     bits: new Set(),
     lendoBits: false,
     confirmarDesvinculo: () => undefined,
+    descricoes: [],
   }),
 );
 vi.mock('@/lib/loja-integrada/client', async (importActual) => ({
@@ -80,6 +83,16 @@ vi.mock('./DesvincularLiModal', async (importActual) => {
     DesvincularLiModal: (props: ComponentProps<typeof DesvincularLiModal>) => {
       h.confirmarDesvinculo = props.onConfirmar;
       return <DesvincularLiModal {...props} />;
+    },
+  };
+});
+
+vi.mock('./FichaAnuncioLi', async (importActual) => {
+  const { FichaAnuncioLi } = await importActual<typeof import('./FichaAnuncioLi')>();
+  return {
+    FichaAnuncioLi: (props: ComponentProps<typeof FichaAnuncioLi>) => {
+      h.descricoes.push((props.edicao?.valores ?? props.card.ficha).descricao);
+      return <FichaAnuncioLi {...props} />;
     },
   };
 });
@@ -1768,6 +1781,21 @@ describe('Enviar', () => {
     expect(resultado().textContent).toBe('');
     expect(descricao().value).toBe('Outro texto.');
     expect(ficha().firstElementChild?.textContent).toBe('Ficha nesta loja');
+  });
+
+  it.each<[string, RespostaPublicarLi | Error]>([
+    ['it started', iniciado()],
+    ['refused and saved', recusa({ fichaEm: 2_000 })],
+  ])('what was typed never gives way to the old text, not for one paint: %s', async (_c, r) => {
+    await abrir(SALVA);
+    digitar('Outro texto.');
+    h.descricoes = [];
+    anuncio.mockResolvedValue(
+      cartao({ ...SALVA, ficha: { ...FICHA, descricao: 'Outro texto.' }, fichaEm: 2_000 }),
+    );
+    await clicarEnviar(r);
+    expect(temBotao(DESFAZER)).toBe(false);
+    expect([...new Set(h.descricoes)]).toEqual(['Outro texto.']);
   });
 
   it('two clicks in one frame send ONE request', async () => {
