@@ -15,18 +15,13 @@ export function chaveAnuncioLi(contaId: string, produtoId: string) {
 export interface LeituraDoAnuncioLi {
   /** The last answer, kept through a read that failed; `undefined` before the first one. */
   readonly card: RespostaAnuncioLi | undefined;
-  /** When `card` last changed, in ms: a read, or {@link LeituraDoAnuncioLi.guardar}. */
-  readonly lidoEm: number;
   /** The last read's failure, or `null`. */
   readonly erro: unknown;
   /**
-   * Read the card again and wait for it. `card` is `null` when THIS read failed: the old answer is
-   * never handed out as a fresh one. `em` is `lidoEm` at that moment.
+   * Read the card again and wait for it. `null` when THIS read failed: the old answer is never
+   * handed out as a fresh one.
    */
-  readonly reler: () => Promise<{
-    readonly card: RespostaAnuncioLi | null;
-    readonly em: number;
-  }>;
+  readonly reler: () => Promise<RespostaAnuncioLi | null>;
   /** Put what a click's own answer said on the card, before the next read. */
   readonly guardar: (atualizar: (card: RespostaAnuncioLi) => RespostaAnuncioLi) => Promise<void>;
 }
@@ -44,7 +39,7 @@ export interface LeituraDoAnuncioLi {
 export function useAnuncioLi(contaId: string, produtoId: string): LeituraDoAnuncioLi {
   const client = useLojaIntegradaClient();
   const qc = useQueryClient();
-  const { data, dataUpdatedAt, error, refetch } = useQuery({
+  const { data, error, refetch } = useQuery({
     queryKey: chaveAnuncioLi(contaId, produtoId),
     queryFn: client === null ? skipToken : () => client.anuncio(contaId, produtoId),
     staleTime: 0,
@@ -57,7 +52,7 @@ export function useAnuncioLi(contaId: string, produtoId: string): LeituraDoAnunc
 
   const reler = useCallback(async () => {
     const lido = await refetch();
-    return { card: lido.isError ? null : (lido.data ?? null), em: lido.dataUpdatedAt };
+    return lido.isError ? null : (lido.data ?? null);
   }, [refetch]);
 
   const guardar = useCallback(
@@ -70,5 +65,5 @@ export function useAnuncioLi(contaId: string, produtoId: string): LeituraDoAnunc
     [contaId, produtoId, qc],
   );
 
-  return { card: data, lidoEm: dataUpdatedAt, erro: error, reler, guardar };
+  return { card: data, erro: error, reler, guardar };
 }

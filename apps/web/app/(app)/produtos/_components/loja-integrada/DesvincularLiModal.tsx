@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useRef } from 'react';
 import { Alert, Button, Group, Modal, Stack, Text } from '@mantine/core';
 import type { CorpoDesvincularLi, RespostaAnuncioLi } from '@delfrance/schemas';
 
@@ -40,6 +41,11 @@ export function DesvincularLiModal({
   onSaida,
 }: DesvincularLiModalProps) {
   const familia = alvo === 'familia';
+  const cancelarRef = useRef<HTMLButtonElement>(null);
+  // While it sent both buttons were off, so the focus had nowhere to stay inside the dialog.
+  useEffect(() => {
+    if (falha !== null) cancelarRef.current?.focus();
+  }, [falha]);
   return (
     <Modal
       opened={aberto}
@@ -60,6 +66,7 @@ export function DesvincularLiModal({
         )}
         <Group justify="flex-end" gap="sm">
           <Button
+            ref={cancelarRef}
             type="button"
             variant="default"
             data-autofocus
@@ -91,14 +98,15 @@ function TextoDaFamilia({
     <>
       {oculto ? (
         <Text size="sm">
-          O ERP deixou este produto oculto na loja, e ele continua como está. Enquanto estiver
-          desvinculado, só o painel da loja pode mostrá-lo.
+          O ERP deixou este produto oculto na loja. Se ninguém o mostrou pelo painel, ele continua
+          oculto; enquanto estiver desvinculado, só o painel da loja pode mostrá-lo.
         </Text>
       ) : (
         <>
           <Text size="sm">
-            O produto <strong>continua à venda na loja</strong>, com o último preço e o último
-            estoque. O ERP para de enviar os dois.
+            Desvincular não muda nada na loja: se o produto está à venda,{' '}
+            <strong>continua à venda</strong>, com o último preço e o último estoque. O ERP para de
+            enviar os dois.
           </Text>
           <Text size="sm">
             {pausarLigado
@@ -108,9 +116,10 @@ function TextoDaFamilia({
         </>
       )}
       <Text size="sm">
-        Para ligar de novo: importe com «Só vincular» <strong>antes de qualquer Enviar</strong>, com
-        o mesmo SKU que está na loja. Um Enviar com o SKU do produto principal alterado publica um{' '}
-        <strong>segundo</strong> produto.
+        Se o produto ainda existe na loja, importe com «Só vincular»{' '}
+        <strong>antes de qualquer Enviar</strong> para ligar de novo, com o mesmo SKU que está na
+        loja. Um Enviar com o SKU do produto principal alterado publica um <strong>segundo</strong>{' '}
+        produto.
       </Text>
       <Text size="sm">Até lá, um pedido deste produto é reconhecido só pelo SKU.</Text>
     </>
@@ -121,8 +130,8 @@ function TextoDaVariacao() {
   return (
     <>
       <Text size="sm">
-        Esta variação continua na loja com o último preço e o último estoque; o ERP para de enviar
-        os dois. As outras variações continuam vinculadas.
+        Se esta variação está à venda, continua à venda com o último preço e o último estoque; o ERP
+        para de enviar os dois. As outras variações continuam vinculadas.
       </Text>
       <Text size="sm">
         O próximo Enviar tenta criar esta variação de novo. Se ela ainda existe na loja, importe com

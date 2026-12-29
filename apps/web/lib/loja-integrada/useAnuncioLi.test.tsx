@@ -118,11 +118,11 @@ async function pedirReleitura(aba: { readonly atual: LeituraDoAnuncioLi }) {
 describe('useAnuncioLi: when it reads', () => {
   it('once for an idle card, by both ids, and again on the next opening', async () => {
     const aba = await abrir();
-    expect(aba.atual).toMatchObject({ card: undefined, lidoEm: 0, erro: null });
+    expect(aba.atual).toMatchObject({ card: undefined, erro: null });
     expect(pedido(1).ids).toEqual(['conta-1', 'prod-pai']);
 
     await pedido(1).responder(cartao(1));
-    expect(aba.atual).toMatchObject({ card: cartao(1), lidoEm: Date.now() });
+    expect(aba.atual.card).toEqual(cartao(1));
 
     // Closed and opened at once: well inside the app's own 30 s of freshness.
     aba.fechar();
@@ -169,7 +169,7 @@ describe('useAnuncioLi: when it reads', () => {
     await pedido(1).falhar(err);
     await passar(10 * INTERVALO_CARTAO_LI_MS);
     expect(pedidos).toHaveLength(1);
-    expect(aba.atual).toMatchObject({ card: undefined, lidoEm: 0 });
+    expect(aba.atual.card).toBeUndefined();
     expect(aba.atual.erro).toBe(err);
   });
 
@@ -204,22 +204,20 @@ describe('useAnuncioLi: reler', () => {
 
     await passar(5);
     await pedido(3).responder(cartao(3));
-    expect(fim.valor).toEqual({ card: cartao(3), em: Date.now() });
-    expect(aba.atual).toMatchObject({ card: cartao(3), lidoEm: Date.now() });
+    expect(fim.valor).toEqual(cartao(3));
+    expect(aba.atual.card).toEqual(cartao(3));
   });
 
   it('a read that failed is no card, although the old one stays on screen', async () => {
     const aba = await abrir();
     await pedido(1).responder(cartao(1));
-    const { lidoEm } = aba.atual;
 
-    await passar(5);
     const fim = await pedirReleitura(aba);
     const err = new LojaIntegradaClientHttpError('Frase do backend.', 503, null);
     await pedido(2).falhar(err);
 
-    expect(fim.valor).toEqual({ card: null, em: lidoEm });
-    expect(aba.atual).toMatchObject({ card: cartao(1), lidoEm });
+    expect(fim.valor).toBeNull();
+    expect(aba.atual.card).toEqual(cartao(1));
     expect(aba.atual.erro).toBe(err);
   });
 
@@ -231,7 +229,7 @@ describe('useAnuncioLi: reler', () => {
     const fim = await pedirReleitura(aba);
     expect(pedidos).toHaveLength(2);
     await pedido(2).falhar(new LojaIntegradaClientNetworkError(new TypeError('sem rede')));
-    expect(fim.valor?.card).toBeNull();
+    expect(fim.valor).toBeNull();
   });
 
   it('a tab hidden meanwhile still waits for the answer, and gets the new card', async () => {
@@ -243,7 +241,7 @@ describe('useAnuncioLi: reler', () => {
     expect(fim.valor).toBeUndefined();
 
     await pedido(2).responder(cartao(2));
-    expect(fim.valor?.card).toEqual(cartao(2));
+    expect(fim.valor).toEqual(cartao(2));
     await aba.aba('visible');
     expect(aba.atual.card).toEqual(cartao(2));
   });

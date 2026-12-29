@@ -8,6 +8,7 @@ import {
   ehNovoLi,
   ehVinculadoLi,
   principalLi,
+  temProblemaLi,
   urlDaLojaLi,
   urlDoPainelLi,
 } from '@/lib/loja-integrada/anuncio';
@@ -38,9 +39,12 @@ export function VinculosDoCartaoLi({
   desvincular,
 }: VinculosDoCartaoLiProps) {
   const idDaLista = useId();
-  // `null`: nobody touched the button yet.
-  const [escolha, setEscolha] = useState<boolean | null>(null);
-  const aberto = escolha ?? abreItens;
+  // What the person chose, and whether there was something to fix then: it holds while that is so.
+  const [escolha, setEscolha] = useState<{
+    readonly aberto: boolean;
+    readonly abreItens: boolean;
+  } | null>(null);
+  const aberto = escolha?.abreItens === abreItens ? escolha.aberto : abreItens;
   const { vinculos } = card;
   const principal = principalLi(card);
 
@@ -55,7 +59,7 @@ export function VinculosDoCartaoLi({
             variant="subtle"
             aria-expanded={aberto}
             aria-controls={idDaLista}
-            onClick={() => setEscolha(!aberto)}
+            onClick={() => setEscolha({ aberto: !aberto, abreItens })}
           >
             {aberto ? 'Esconder itens' : 'Ver itens'}
           </Button>
@@ -151,7 +155,7 @@ function EstadoDoVinculo({ vinculo }: { vinculo: RespostaAnuncioLi['vinculos'][n
       </Text>
     );
   }
-  if (!ehVinculadoLi(vinculo.tipo)) {
+  if (temProblemaLi(vinculo.tipo)) {
     return (
       <Text size="sm" c="orange">
         Vínculo com problema

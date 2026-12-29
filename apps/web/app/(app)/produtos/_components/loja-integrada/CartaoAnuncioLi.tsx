@@ -22,6 +22,7 @@ import {
   type CorpoDesvincularLi,
   mensagemAnuncioLi,
   MODO_LI,
+  MOTIVO_SEM_CONFIRMACAO_LI,
   type RespostaAnuncioLi,
   type RespostaAnuncioStatusLi,
   type RespostaDesvincularLi,
@@ -40,6 +41,7 @@ import {
   MENSAGEM_BACKEND_SEM_ANUNCIOS_LI,
   modoAbertoLi,
   motivoDesligadoLi,
+  semVinculoNoAlvoLi,
   type SituacaoDoCartaoLi,
   situacaoDoCartaoLi,
 } from '@/lib/loja-integrada/anuncio';
@@ -73,7 +75,8 @@ export interface CartaoAnuncioLiProps {
 
 /**
  * One product's listing in one Loja Integrada store: how it stands, what is wrong, its links, and
- * the buttons (master plan step 11). What it says and allows is `lib/loja-integrada/anuncio.ts`.
+ * the buttons (master plan step 11). How it stands and why a button is off come from
+ * `lib/loja-integrada/anuncio.ts`.
  */
 export function CartaoAnuncioLi(props: CartaoAnuncioLiProps) {
   const leitura = useAnuncioLi(props.contaId, props.produtoId);
@@ -104,15 +107,12 @@ function SemCartaoLi({ erro, onReler }: { erro: unknown; onReler: () => void }) 
   );
 }
 
-/** What the last click left under the buttons. */
+/** What the last click left under the buttons, until the next one or a good Atualizar. */
 interface ResultadoDoCliqueLi {
   readonly cor: 'gray' | 'green' | 'orange' | 'red';
   readonly texto: string;
-  /**
-   * A doubt is gone with the next good read, whoever asks for it: `lidoEm` as the click left it.
-   * `null` for an answer, which stays until the next click.
-   */
-  readonly ateLer: number | null;
+  /** A lost answer: the click, and the card it was made on. Gone once a read shows its job. */
+  readonly duvida?: { readonly antes: RespostaAnuncioLi; readonly acao: AcaoDeStatusLi };
 }
 
 /** The unlink's dialog. `feito` is closed too: the focus goes to the situation. */
@@ -130,7 +130,7 @@ function CartaoLidoLi({
   card,
   leitura,
 }: CartaoAnuncioLiProps & { card: RespostaAnuncioLi; leitura: LeituraDoAnuncioLi }) {
-  const { lidoEm, erro, reler, guardar } = leitura;
+  const { erro, reler, guardar } = leitura;
   const client = useLojaIntegradaClient();
   const escrita = usePermission(PERM.integracao.write);
   // The bit the ruleset asks for to delete a link.
@@ -146,6 +146,12 @@ function CartaoLidoLi({
   // `confirmada` is closed too: its button is off by then, so the focus goes to the situation.
   const [pausa, setPausa] = useState<'aberta' | 'confirmada' | null>(null);
   const [desvinculo, setDesvinculo] = useState<DesvinculoLi | null>(null);
+
+  // Dropped, not hidden: a later action of someone else must not bring it back.
+  const duvida = resultado?.duvida;
+  if (duvida !== undefined && aposAcaoIncertaLi(duvida.antes, card, duvida.acao) === null) {
+    setResultado(null);
+  }
 
   const itens = new Map([
     [produtoId, produto],
@@ -178,11 +184,14 @@ function CartaoLidoLi({
     return `${base}-motivo-${String(motivos.indexOf(motivo))}`;
   };
 
-  /** ⚠️ Never during a click: a second read would answer the click's own with the OLD card. */
+  /**
+   * ⚠️ Never during a click: a second read would answer the click's own with the OLD card. What the
+   * last click left may not be true of the new card, so it goes.
+   */
   async function atualizar() {
     if (travaRef.current) return;
     setRelendo(true);
-    await reler();
+    if ((await reler()) !== null) setResultado(null);
     setRelendo(false);
   }
 
@@ -190,7 +199,7 @@ function CartaoLidoLi({
   async function clicar<T>(
     acao: AcaoDoCartaoLi,
     pedir: (client: LojaIntegradaClient) => Promise<T>,
-    terminar: (resposta: T, lido: Awaited<ReturnType<typeof reler>>) => void,
+    terminar: (resposta: T, lido: RespostaAnuncioLi | null) => void,
   ) {
     if (client === null || travaRef.current) return;
     travaRef.current = true;
@@ -216,12 +225,14 @@ function CartaoLidoLi({
         }
         return resposta;
       },
-      (resposta, { card: depois, em }) => {
+      (resposta, depois) => {
         if (resposta.tipo === 'recusado') {
-          setResultado({ cor: resposta.cor, texto: resposta.texto, ateLer: null });
+          setResultado({ cor: resposta.cor, texto: resposta.texto });
         } else if (resposta.tipo === 'incerto') {
           const texto = aposAcaoIncertaLi(card, depois, acao);
-          if (texto !== null) setResultado({ cor: 'orange', texto, ateLer: em });
+          if (texto !== null) {
+            setResultado({ cor: 'orange', texto, duvida: { antes: card, acao } });
+          }
         }
       },
     );
@@ -230,13 +241,14 @@ function CartaoLidoLi({
     clicar(
       'desvincular',
       (c) => pedirDesvinculoLi(c, { contaId, produtoId, alvo }),
-      (resposta, { em }) => {
+      (resposta, depois) => {
         const recusa = resposta.tipo === 'recusado' ? resposta.texto : null;
         setDesvinculo({ alvo, fase: recusa === null ? 'feito' : 'aberto', falha: recusa });
         if (resposta.tipo === 'incerto') {
-          setResultado({ cor: 'orange', texto: DESVINCULO_INCERTO, ateLer: em });
+          const saiu = depois !== null && semVinculoNoAlvoLi(depois, alvo);
+          setResultado(saiu ? desvinculadoLi(alvo) : DESVINCULO_INCERTO);
         } else if (resposta.tipo === 'desvinculado') {
-          setResultado({ ...fimDoDesvinculoLi(alvo, resposta.apagados), ateLer: null });
+          setResultado(resposta.apagados === 0 ? NADA_A_DESVINCULAR : desvinculadoLi(alvo));
         }
       },
     );
@@ -320,9 +332,15 @@ function CartaoLidoLi({
                     loading={emVoo === acao}
                     disabled={emVoo !== null || motivo !== null}
                     aria-describedby={idDoMotivo(motivo)}
-                    onClick={() =>
-                      acao === ACAO_ANUNCIO_LI.pausar ? setPausa('aberta') : void mudarStatus(acao)
-                    }
+                    onClick={() => {
+                      if (acao === ACAO_ANUNCIO_LI.pausar) {
+                        setPausa('aberta');
+                        return;
+                      }
+                      // Its button goes off now, and would drop the focus.
+                      situacaoRef.current?.focus();
+                      void mudarStatus(acao);
+                    }}
                   >
                     {rotulo}
                   </Button>
@@ -359,7 +377,7 @@ function CartaoLidoLi({
       </Stack>
       {/* Outside the stack: empty, it would still take a gap. */}
       <div role="status" aria-label="Resultado do último clique">
-        {resultado !== null && (resultado.ateLer === null || resultado.ateLer === lidoEm) && (
+        {resultado !== null && (
           <Alert color={resultado.cor} variant="light" mt="md">
             {resultado.texto}
           </Alert>
@@ -376,7 +394,11 @@ function CartaoLidoLi({
         }}
       >
         <Stack gap="md">
-          <Text size="sm">O produto deixa de vender nesta loja. Leva alguns minutos.</Text>
+          <Text size="sm">
+            {card.modo === MODO_LI.dryRun
+              ? 'Modo de teste: nada muda na loja.'
+              : 'O produto deixa de vender nesta loja. Leva alguns minutos.'}
+          </Text>
           {card.emAndamento && card.acao === ACAO_ANUNCIO_LI.enviar && (
             <Text size="sm">O envio em andamento para onde está.</Text>
           )}
@@ -406,7 +428,9 @@ function CartaoLidoLi({
         enviando={emVoo === 'desvincular'}
         falha={desvinculo?.falha ?? null}
         onConfirmar={() => {
-          const alvo = desvinculo?.alvo ?? 'familia';
+          // The dialog is still there while it fades out, with its button on.
+          if (desvinculo?.fase !== 'aberto') return;
+          const { alvo } = desvinculo;
           // Without the refusal of the last try.
           pedirDesvinculo(alvo);
           void desvincular(alvo);
@@ -452,7 +476,9 @@ async function pedirStatusLi(
     return falha;
   }
   const linha = resposta.listings[0];
-  if (linha === undefined || linha.motivo === 'sem-confirmacao') return { tipo: 'incerto' };
+  if (linha === undefined || linha.motivo === MOTIVO_SEM_CONFIRMACAO_LI) {
+    return { tipo: 'incerto' };
+  }
   if (linha.resultado === RESULTADO_ENVIO_PRECO_LI.enfileirado) return { tipo: 'iniciado' };
   const cor = linha.resultado === RESULTADO_ENVIO_PRECO_LI.pulado ? 'orange' : 'red';
   return { tipo: 'recusado', cor, texto: linha.mensagem };
@@ -471,15 +497,19 @@ async function pedirDesvinculoLi(
   }
 }
 
-const DESVINCULO_INCERTO =
-  'Não foi possível confirmar: parte dos vínculos pode ter sido removida. Veja os itens; repetir ' +
-  'é seguro.';
+const DESVINCULO_INCERTO: ResultadoDoCliqueLi = {
+  cor: 'orange',
+  texto:
+    'Não foi possível confirmar: parte dos vínculos pode ter sido removida. Veja os itens; repetir ' +
+    'é seguro.',
+};
 
-function fimDoDesvinculoLi(
-  alvo: CorpoDesvincularLi['alvo'],
-  apagados: number,
-): Pick<ResultadoDoCliqueLi, 'cor' | 'texto'> {
-  if (apagados === 0) return { cor: 'gray', texto: 'Não havia vínculo para remover.' };
+const NADA_A_DESVINCULAR: ResultadoDoCliqueLi = {
+  cor: 'gray',
+  texto: 'Não havia vínculo para remover.',
+};
+
+function desvinculadoLi(alvo: CorpoDesvincularLi['alvo']): ResultadoDoCliqueLi {
   const texto =
     alvo === 'familia'
       ? 'Produto desvinculado. O ERP não envia mais preço nem estoque.'
@@ -498,7 +528,10 @@ function FaixaDoModoLi({ card, id }: { card: RespostaAnuncioLi; id: string }) {
   if (card.modo !== MODO_LI.dryRun) return null;
   return (
     <Alert color="yellow" variant="light">
-      <Text size="sm">Modo de teste: os botões funcionam, mas nada é gravado na loja.</Text>
+      <Text size="sm">
+        Modo de teste: os botões funcionam, mas nada é gravado na loja. Desvincular vale de verdade,
+        também em modo de teste.
+      </Text>
       {card.chaveCanario !== null && (
         <Text size="sm" c="dimmed" style={{ overflowWrap: 'anywhere' }}>
           Chave deste produto para a lista de liberação: {card.chaveCanario}

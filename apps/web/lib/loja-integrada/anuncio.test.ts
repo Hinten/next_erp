@@ -31,6 +31,7 @@ import {
   MENSAGEM_BACKEND_SEM_ANUNCIOS_LI,
   modoAbertoLi,
   motivoDesligadoLi,
+  semVinculoNoAlvoLi,
   situacaoDoCartaoLi,
   temProblemaLi,
   urlDaLojaLi,
@@ -102,6 +103,9 @@ describe('situacaoDoCartaoLi', () => {
   const SEM_LINK =
     'O ERP não está ligado a nenhum produto desta loja. Se ele já está na loja, importe com «Só ' +
     'vincular» antes de enviar. Se não está, o Enviar cria o produto.';
+  const SOBROU_VARIACAO =
+    'O produto principal está sem vínculo, mas ainda há variação vinculada. Clique em «Desvincular ' +
+    'produto» para terminar e depois importe com «Só vincular».';
   const PAUSADO = 'O ERP pausou este produto nesta loja.';
   const TESTE =
     'Terminou em modo de teste: há mudanças que não foram gravadas na loja. Veja os avisos.';
@@ -121,7 +125,9 @@ describe('situacaoDoCartaoLi', () => {
   const OCULTO =
     'O primeiro envio não terminou de mostrar o produto. Marque «Mostrar na loja quando terminar» ' +
     'e clique em Enviar.';
-  const TIRADO = 'O ERP tirou o produto da loja. Para voltar, clique em Reativar.';
+  const TIRADO =
+    'O ERP tirou o produto da loja. Para voltar, clique em Reativar. Se alguém o mostrou pelo ' +
+    'painel, ele pode estar à venda.';
   const EXISTE = 'Este produto já existe na loja.';
 
   it.each<[string, Partial<RespostaAnuncioLi>, string, string, string | null, boolean?]>([
@@ -248,15 +254,31 @@ describe('situacaoDoCartaoLi', () => {
       { ...falhou(enviar), pausado: true, vinculos: [ligado(PAI, 500), quebrado(FILHO)] },
       'Vínculo com problema',
       'orange',
+      `${FILHO_QUEBRADO} ${PAUSADO}`,
+      true,
+    ],
+    [
+      'a variation’s link has one on a product nobody paused',
+      { vinculos: [ligado(PAI, 500), quebrado(FILHO)] },
+      'Vínculo com problema',
+      'orange',
       FILHO_QUEBRADO,
       true,
     ],
     [
-      'a variation’s link has one and the main product has none',
-      { vinculos: [semLink(PAI), quebrado(FILHO)] },
+      'the main product’s link has one over a pause: nobody knows which product was paused',
+      { pausado: true, vinculos: [quebrado(PAI), ligado(FILHO, 501)] },
       'Vínculo com problema',
       'orange',
-      `${FILHO_QUEBRADO} ${SEM_LINK}`,
+      PAI_QUEBRADO,
+      true,
+    ],
+    [
+      'a variation’s link has one and the main product has none: one way out, not two',
+      { pausado: true, vinculos: [semLink(PAI), quebrado(FILHO)] },
+      'Vínculo com problema',
+      'orange',
+      SOBROU_VARIACAO,
       true,
     ],
 
@@ -366,6 +388,13 @@ describe('situacaoDoCartaoLi', () => {
     ],
 
     ['nothing linked and nothing run', { vinculos: NENHUM }, 'Sem vínculo', 'gray', SEM_LINK],
+    [
+      'only a variation is linked: an Enviar would not create the product',
+      { vinculos: [semLink(PAI), ligado(FILHO, 501)] },
+      'Sem vínculo',
+      'gray',
+      SOBROU_VARIACAO,
+    ],
     [
       'an Enviar ended well and the product was unlinked: never "Enviado"',
       { estado: concluido, acao: enviar, vinculos: NENHUM, primeiraTerminada: false },
@@ -588,12 +617,17 @@ describe('the buttons', () => {
 });
 
 describe('after a click', () => {
+  const ACHADOS = {
+    problemas: [{ produtoId: FILHO, codigo: 'x', mensagem: 'Problema.' }],
+    avisos: [{ codigo: 'n', mensagem: 'Nota.' }],
+  };
+
   it.each([pausar, reativar] as const)(
-    'cartaoComStatusIniciadoLi, %s: it runs, and nothing else of the card moves',
+    'cartaoComStatusIniciadoLi, %s: it runs, and an open Enviar error stays with the rest',
     (acao) => {
       const antes = cartao({
         ...falhou(enviar, COM_PROBLEMAS),
-        problemas: [{ produtoId: FILHO, codigo: 'x', mensagem: 'Problema.' }],
+        ...ACHADOS,
         progresso: { feitos: 1, total: 2 },
         atualizadoEm: 1_000,
         pausado: true,
@@ -609,6 +643,36 @@ describe('after a click', () => {
       expect(intervaloDoCartaoLi({ status: 'success', data: depois, error: null })).toBe(10_000);
     },
   );
+
+  it.each<[string, Partial<RespostaAnuncioLi>]>([
+    ['a Pausar that failed', falhou(pausar)],
+    ['an Enviar that ended well, with notes', { estado: concluido, acao: enviar }],
+    ['an Enviar whose error does not read', { ...falhou(enviar), codigo: null }],
+  ])('cartaoComStatusIniciadoLi: what %s left is of an older action', (_caso, fim) => {
+    const antes = cartao({ ...fim, ...ACHADOS, pausado: true });
+    expect(cartaoComStatusIniciadoLi(antes, pausar)).toEqual({
+      ...antes,
+      emAndamento: true,
+      estado: executando,
+      acao: pausar,
+      codigo: null,
+      codigoDe: null,
+      mensagem: null,
+      problemas: [],
+      avisos: [],
+    });
+  });
+
+  it.each<[string, RespostaAnuncioLi['vinculos'], 'familia' | string[], boolean]>([
+    ['the family, nothing left', NENHUM, 'familia', true],
+    ['the family, a variation left', [semLink(PAI), ligado(FILHO, 501)], 'familia', false],
+    ['the family, a broken link left', [semLink(PAI), quebrado(FILHO)], 'familia', false],
+    ['one variation, gone', [ligado(PAI, 500), semLink(FILHO)], [FILHO], true],
+    ['one variation, still there', [ligado(PAI, 500), ligado(FILHO, 501)], [FILHO], false],
+    ['one variation the ERP no longer has', [ligado(PAI, 500)], [FILHO], true],
+  ])('semVinculoNoAlvoLi: %s', (_caso, vinculos, alvo, esperado) => {
+    expect(semVinculoNoAlvoLi(cartao({ vinculos }), alvo)).toBe(esperado);
+  });
 
   const antes = cartao({ estado: concluido, acao: pausar, atualizadoEm: 1_000 });
   const INCERTO = MENSAGEM_INICIO_ANUNCIO_LI.semConfirmacao;

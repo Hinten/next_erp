@@ -3,8 +3,8 @@
  * 11). Pure and total over the card's answer (`respostaAnuncioLiSchema`): its codes and modes are
  * plain strings, so a word this build does not know falls to the row that promises the least.
  *
- * The page writes no sentence from a code: the backend's `mensagem` stands. What is written here is
- * the situation, and why a button is off.
+ * Nothing here writes a sentence from a code: the backend's `mensagem` stands. What is written here
+ * is the situation, and why a button is off.
  */
 import {
   ACAO_ANUNCIO_LI,
@@ -13,6 +13,7 @@ import {
   CODIGO_ANUNCIO_LI,
   CODIGO_ERRO_LI,
   type CorpoAnuncioStatusLi,
+  type CorpoDesvincularLi,
   ESTADO_ANUNCIO_LI,
   isHttpUrl,
   MENSAGEM_INICIO_ANUNCIO_LI,
@@ -73,6 +74,11 @@ export function temProblemaLi(tipo: string): boolean {
 /** The main product's link: the first of the list. */
 export function principalLi(card: RespostaAnuncioLi): VinculoDoCartaoLi {
   return card.vinculos[0] ?? { produtoId: '', tipo: NOVO, idLi: null, removido: false };
+}
+
+/** Whether any item still has a link, a broken one included. */
+function temVinculoLi(card: RespostaAnuncioLi): boolean {
+  return card.vinculos.some((v) => !ehNovoLi(v.tipo));
 }
 
 /* -------------------------------------------------------------------------- */
@@ -145,6 +151,11 @@ const SEM_VINCULO_NENHUM =
   'O ERP não está ligado a nenhum produto desta loja. Se ele já está na loja, importe com «Só ' +
   'vincular» antes de enviar. Se não está, o Enviar cria o produto.';
 
+/** An Enviar would be refused: the same unlink again finishes what is left. */
+const SEM_VINCULO_NO_PRINCIPAL =
+  'O produto principal está sem vínculo, mas ainda há variação vinculada. Clique em «Desvincular ' +
+  'produto» para terminar e depois importe com «Só vincular».';
+
 const PAUSADO_PELO_ERP = 'O ERP pausou este produto nesta loja.';
 
 function situacao(
@@ -181,12 +192,20 @@ function situacaoParadaLi(
   }
   const ruim = card.vinculos.find((v) => temProblemaLi(v.tipo));
   if (ruim !== undefined) {
-    const texto =
-      ruim === principal
-        ? 'O vínculo do produto principal tem um problema. Clique em «Desvincular produto» e ' +
-          'importe de novo com «Só vincular».'
-        : `O vínculo de ${rotulo(ruim.produtoId)} tem um problema. Desvincule essa variação na ` +
-          'lista de itens e importe de novo com «Só vincular».';
+    // A main product with no link has one way out, whatever the variations are linked to.
+    let texto: string | null = null;
+    if (ruim === principal) {
+      // ⚠️ Never the pause: nobody knows which product this link is of.
+      texto =
+        'O vínculo do produto principal tem um problema. Clique em «Desvincular produto» e ' +
+        'importe de novo com «Só vincular».';
+    } else if (!novo) {
+      texto = frases(
+        `O vínculo de ${rotulo(ruim.produtoId)} tem um problema. Desvincule essa variação na ` +
+          'lista de itens e importe de novo com «Só vincular».',
+        pausa,
+      );
+    }
     return situacao('Vínculo com problema', 'orange', texto, true);
   }
   if (estado === ESTADO_ANUNCIO_LI.erro && fimConta && !(novo && comProblemas)) {
@@ -224,7 +243,9 @@ function situacaoParadaLi(
     return situacao(
       'Pausado',
       'gray',
-      'O ERP tirou o produto da loja. Para voltar, clique em Reativar.',
+      // What the ERP remembers: it never hears of a product shown by the store's panel.
+      'O ERP tirou o produto da loja. Para voltar, clique em Reativar. Se alguém o mostrou pelo ' +
+        'painel, ele pode estar à venda.',
     );
   }
   if (estado === ESTADO_ANUNCIO_LI.concluido) {
@@ -253,9 +274,9 @@ export function situacaoDoCartaoLi(
     return situacao(palavras.andando, 'blue', palavras.enquantoAnda);
   }
   const parada = situacaoParadaLi(card, rotulo);
-  return ehNovoLi(principalLi(card).tipo)
-    ? { ...parada, texto: frases(parada.texto, SEM_VINCULO_NENHUM) }
-    : parada;
+  if (!ehNovoLi(principalLi(card).tipo)) return parada;
+  const semVinculo = temVinculoLi(card) ? SEM_VINCULO_NO_PRINCIPAL : SEM_VINCULO_NENHUM;
+  return { ...parada, texto: frases(parada.texto, semVinculo) };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -280,7 +301,7 @@ const DESVINCULE_ANTES = 'Desvincule o produto inteiro antes.';
 
 /** Whether the card has this button at all; what the person may do is the page's to ask. */
 export function acaoVisivelLi(acao: AcaoDoCartaoLi, card: RespostaAnuncioLi): boolean {
-  if (acao === 'desvincular') return card.vinculos.some((v) => !ehNovoLi(v.tipo));
+  if (acao === 'desvincular') return temVinculoLi(card);
   if (!ehNovoLi(principalLi(card).tipo)) return true;
   // A Pausar stops a send that is creating the product. There is nothing to bring back yet.
   return acao === ACAO_ANUNCIO_LI.pausar && card.emAndamento;
@@ -317,14 +338,23 @@ export function motivoDesligadoLi(acao: AcaoDoCartaoLi, card: RespostaAnuncioLi)
 
 /**
  * The card once the backend queued a Pausar or a Reativar: a read that fails right after it must not
- * leave the old situation on screen, nor stop the reading.
+ * leave the old situation on screen, nor stop the reading. An open Enviar error outlives the click;
+ * any other end was of an older action.
  */
 export function cartaoComStatusIniciadoLi(
   card: RespostaAnuncioLi,
   acao: CorpoAnuncioStatusLi['acao'],
 ): RespostaAnuncioLi {
+  const enviarAberto = card.codigoDe === ACAO_ANUNCIO_LI.enviar && card.codigo !== null;
   return {
     ...card,
+    ...(!enviarAberto && {
+      codigo: null,
+      codigoDe: null,
+      mensagem: null,
+      problemas: [],
+      avisos: [],
+    }),
     emAndamento: true,
     estado: ESTADO_ANUNCIO_LI.executando,
     acao,
@@ -332,10 +362,20 @@ export function cartaoComStatusIniciadoLi(
   };
 }
 
+/** Whether nothing of what an unlink aimed at is linked any more. */
+export function semVinculoNoAlvoLi(
+  card: RespostaAnuncioLi,
+  alvo: CorpoDesvincularLi['alvo'],
+): boolean {
+  return card.vinculos.every(
+    (v) => ehNovoLi(v.tipo) || (alvo !== 'familia' && !alvo.includes(v.produtoId)),
+  );
+}
+
 /**
  * What to say after a click whose answer was lost. `antes`: the card on screen at the click;
- * `depois`: the one read after it, or `null` when that read failed too. `null`: the action is there,
- * running or already ended, and the situation tells it.
+ * `depois`: a later one, or `null` when its read failed too. `null`: the action is there, running or
+ * already ended, and the situation tells it.
  */
 export function aposAcaoIncertaLi(
   antes: RespostaAnuncioLi,
