@@ -130,7 +130,7 @@ function CartaoLidoLi({
   card,
   leitura,
 }: CartaoAnuncioLiProps & { card: RespostaAnuncioLi; leitura: LeituraDoAnuncioLi }) {
-  const { lidoEm, erro, lendo, reler, guardar } = leitura;
+  const { lidoEm, erro, reler, guardar } = leitura;
   const client = useLojaIntegradaClient();
   const escrita = usePermission(PERM.integracao.write);
   // The bit the ruleset asks for to delete a link.
@@ -140,6 +140,8 @@ function CartaoLidoLi({
   // The lock: a second click can land before `emVoo` renders.
   const travaRef = useRef(false);
   const [emVoo, setEmVoo] = useState<AcaoDoCartaoLi | null>(null);
+  // Only a read this person asked for: a poll that turned its button off would take the focus away.
+  const [relendo, setRelendo] = useState(false);
   const [resultado, setResultado] = useState<ResultadoDoCliqueLi | null>(null);
   // `confirmada` is closed too: its button is off by then, so the focus goes to the situation.
   const [pausa, setPausa] = useState<'aberta' | 'confirmada' | null>(null);
@@ -177,8 +179,11 @@ function CartaoLidoLi({
   };
 
   /** ⚠️ Never during a click: a second read would answer the click's own with the OLD card. */
-  function atualizar() {
-    if (!travaRef.current) void reler();
+  async function atualizar() {
+    if (travaRef.current) return;
+    setRelendo(true);
+    await reler();
+    setRelendo(false);
   }
 
   /** One click: the request, then exactly one read, and only then the next click. */
@@ -248,8 +253,8 @@ function CartaoLidoLi({
             variant="compact"
             color="yellow"
             message="Não foi possível atualizar. Os dados abaixo podem estar velhos."
-            onRetry={atualizar}
-            retrying={lendo}
+            onRetry={() => void atualizar()}
+            retrying={relendo}
           />
         )}
 
@@ -278,9 +283,9 @@ function CartaoLidoLi({
               type="button"
               size="xs"
               variant="default"
-              loading={lendo}
+              loading={relendo}
               disabled={emVoo !== null}
-              onClick={atualizar}
+              onClick={() => void atualizar()}
             >
               Atualizar
             </Button>
@@ -351,14 +356,15 @@ function CartaoLidoLi({
             Pausar e Reativar precisam da permissão de escrita de Integrações.
           </Text>
         )}
-        <div role="status" aria-label="Resultado do último clique">
-          {resultado !== null && (resultado.ateLer === null || resultado.ateLer === lidoEm) && (
-            <Alert color={resultado.cor} variant="light">
-              {resultado.texto}
-            </Alert>
-          )}
-        </div>
       </Stack>
+      {/* Outside the stack: empty, it would still take a gap. */}
+      <div role="status" aria-label="Resultado do último clique">
+        {resultado !== null && (resultado.ateLer === null || resultado.ateLer === lidoEm) && (
+          <Alert color={resultado.cor} variant="light" mt="md">
+            {resultado.texto}
+          </Alert>
+        )}
+      </div>
 
       <Modal
         opened={pausa === 'aberta'}

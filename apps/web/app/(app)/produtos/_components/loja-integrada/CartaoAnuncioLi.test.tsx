@@ -582,6 +582,33 @@ describe('Pausar', () => {
     await waitFor(() => expect(mudarStatusAnuncio).toHaveBeenCalledTimes(2));
   });
 
+  it('a poll leaves the buttons alone, and the focus on them', async () => {
+    vi.useFakeTimers();
+    const passar = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    anuncio.mockResolvedValue(cartao(rodando(pausar)));
+    montar();
+    await passar(5);
+    cairLeitura();
+    await passar(INTERVALO_CARTAO_LI_MS);
+    await passar(5);
+    expect(screen.getByText(VELHOS)).toBeDefined();
+    botao('Atualizar').focus();
+
+    // The next poll, in flight.
+    const poll = adiada<RespostaAnuncioLi>();
+    anuncio.mockReturnValueOnce(poll.promessa);
+    await passar(INTERVALO_CARTAO_LI_MS);
+    expect(anuncio).toHaveBeenCalledTimes(3);
+    expect(['Atualizar', 'Tentar novamente'].map(desligado)).toEqual([false, false]);
+    expect(document.activeElement).toBe(botao('Atualizar'));
+
+    // A click on it reads again, and that one shows.
+    anuncio.mockReturnValueOnce(adiada<RespostaAnuncioLi>().promessa);
+    fireEvent.click(botao('Atualizar'));
+    expect(anuncio).toHaveBeenCalledTimes(4);
+    expect(['Atualizar', 'Tentar novamente'].map(desligado)).toEqual([true, true]);
+  });
+
   it('a queued pause whose read fails still shows "Pausando", and is read again', async () => {
     vi.useFakeTimers();
     const passar = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));

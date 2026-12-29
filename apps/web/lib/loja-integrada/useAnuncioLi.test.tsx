@@ -118,16 +118,16 @@ async function pedirReleitura(aba: { readonly atual: LeituraDoAnuncioLi }) {
 describe('useAnuncioLi: when it reads', () => {
   it('once for an idle card, by both ids, and again on the next opening', async () => {
     const aba = await abrir();
-    expect(aba.atual).toMatchObject({ card: undefined, lidoEm: 0, erro: null, lendo: true });
+    expect(aba.atual).toMatchObject({ card: undefined, lidoEm: 0, erro: null });
     expect(pedido(1).ids).toEqual(['conta-1', 'prod-pai']);
 
     await pedido(1).responder(cartao(1));
-    expect(aba.atual).toMatchObject({ card: cartao(1), lidoEm: Date.now(), lendo: false });
+    expect(aba.atual).toMatchObject({ card: cartao(1), lidoEm: Date.now() });
 
     // Closed and opened at once: well inside the app's own 30 s of freshness.
     aba.fechar();
     const outra = await abrir();
-    expect(outra.atual).toMatchObject({ card: cartao(1), lendo: true });
+    expect(outra.atual.card).toEqual(cartao(1));
     await pedido(2).responder(cartao(2));
     await passar(10 * INTERVALO_CARTAO_LI_MS);
     expect(pedidos).toHaveLength(2);
@@ -169,7 +169,7 @@ describe('useAnuncioLi: when it reads', () => {
     await pedido(1).falhar(err);
     await passar(10 * INTERVALO_CARTAO_LI_MS);
     expect(pedidos).toHaveLength(1);
-    expect(aba.atual).toMatchObject({ card: undefined, lidoEm: 0, lendo: false });
+    expect(aba.atual).toMatchObject({ card: undefined, lidoEm: 0 });
     expect(aba.atual.erro).toBe(err);
   });
 
@@ -185,7 +185,7 @@ describe('useAnuncioLi: when it reads', () => {
     sessao.client = null;
     const aba = await abrir();
     expect(pedidos).toHaveLength(0);
-    expect(aba.atual).toMatchObject({ card: undefined, lendo: false });
+    expect(aba.atual.card).toBeUndefined();
   });
 });
 

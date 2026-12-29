@@ -19,8 +19,6 @@ export interface LeituraDoAnuncioLi {
   readonly lidoEm: number;
   /** The last read's failure, or `null`. */
   readonly erro: unknown;
-  /** A read is in flight, the poll's included. */
-  readonly lendo: boolean;
   /**
    * Read the card again and wait for it. `card` is `null` when THIS read failed: the old answer is
    * never handed out as a fresh one. `em` is `lidoEm` at that moment.
@@ -46,7 +44,7 @@ export interface LeituraDoAnuncioLi {
 export function useAnuncioLi(contaId: string, produtoId: string): LeituraDoAnuncioLi {
   const client = useLojaIntegradaClient();
   const qc = useQueryClient();
-  const { data, dataUpdatedAt, error, isFetching, refetch } = useQuery({
+  const { data, dataUpdatedAt, error, refetch } = useQuery({
     queryKey: chaveAnuncioLi(contaId, produtoId),
     queryFn: client === null ? skipToken : () => client.anuncio(contaId, produtoId),
     staleTime: 0,
@@ -72,5 +70,5 @@ export function useAnuncioLi(contaId: string, produtoId: string): LeituraDoAnunc
     [contaId, produtoId, qc],
   );
 
-  return { card: data, lidoEm: dataUpdatedAt, erro: error, lendo: isFetching, reler, guardar };
+  return { card: data, lidoEm: dataUpdatedAt, erro: error, reler, guardar };
 }
