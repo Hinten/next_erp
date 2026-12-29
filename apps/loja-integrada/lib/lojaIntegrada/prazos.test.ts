@@ -166,6 +166,9 @@ const ROTAS_DO_PRECO: readonly (readonly [string, number])[] = [
   ['lib/lojaIntegrada/produtos/envioManualLi.ts', 0],
   ['app/api/marketplace/loja-integrada/enviar-precos/resultados/route.ts', 0],
   ['lib/lojaIntegrada/preco/resultadosPrecoLi.ts', 0],
+  ['app/api/marketplace/loja-integrada/conta/[id]/preco/atualizar/status/route.ts', 0],
+  ['lib/lojaIntegrada/preco/situacaoPrecoLi.ts', 0],
+  ['lib/lojaIntegrada/preco/andamentoPrecoLi.ts', 0],
 ];
 
 /** The three conta routes, and how many validating calls and re-drives each may make. */
@@ -336,7 +339,7 @@ describe('the catalogue routes fit inside the backend ceiling', () => {
     expect(naPasta.filter((f) => daConta.has(f))).toHaveLength(3);
     expect(naPasta.filter((f) => daImportacao.has(f))).toHaveLength(5);
     expect(naPasta.filter((f) => doEstoque.has(f))).toHaveLength(1);
-    expect(naPasta.filter((f) => doPreco.has(f))).toHaveLength(1);
+    expect(naPasta.filter((f) => doPreco.has(f))).toHaveLength(2);
     expect(naPasta.filter((f) => doPedidoManual.has(f))).toHaveLength(2);
     // Anti-vacuity: each route delegates to the core, exactly once.
     for (const [arquivo] of ROTAS_DO_CATALOGO.filter(([a]) => a.startsWith('app/'))) {

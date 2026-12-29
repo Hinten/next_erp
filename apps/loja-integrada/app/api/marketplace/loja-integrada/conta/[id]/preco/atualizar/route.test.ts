@@ -8,7 +8,7 @@
  * The Admin singleton and `getFunctions` are mocked (a recording Cloud Tasks that answers a repeated
  * name with the SDK's own already-exists); `fetch` throws for the whole file; the context loaders,
  * the park, the pacer, the credential modules, the price send run and the package's client
- * factories are tripwires.
+ * factories are tripwires. The ONLY write is the progress record of an accepted request.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MissingRegionError } from '@delfrance/core/region';
@@ -211,7 +211,11 @@ afterEach(() => {
   expect(fetchFalso).not.toHaveBeenCalled();
   expect(h.carregados).toEqual([]);
   expect(h.clientes).toEqual([]);
-  expect(db.escritas).toEqual([]);
+  // No other document is ever written, and none for a request that queued nothing.
+  expect(db.escritas.map((e) => e.caminho)).toEqual(
+    db.escritas.map(() => expect.stringMatching(/^atualizacoesPrecoLojaIntegrada\//)),
+  );
+  if (h.tarefas.length === 0) expect(db.escritas).toEqual([]);
   expect(db.consultas).toEqual([]);
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -383,6 +387,29 @@ describe('POST …/preco/atualizar — 409 or 202', () => {
       expect(resposta.mensagem).not.toContain('modo de teste');
     },
   );
+
+  it('⭐ the 202 leaves the request recorded, so a reloaded page finds it; a repeat of the minute rewrites the same record', async () => {
+    const { execucaoId } = await aceita(await post({ permitirBaixar: true }));
+    const caminho = `atualizacoesPrecoLojaIntegrada/${execucaoId}`;
+    const gravado = db.ler(caminho);
+    expect(gravado).toEqual({
+      contaId: CONTA,
+      permitirBaixar: true,
+      pedidoEmMs: Date.UTC(2027, 0, 15, 15, 0),
+      expiraEm: expect.anything(),
+    });
+    await aceita(await post({ permitirBaixar: true }));
+    expect(db.ler(caminho)).toEqual(gravado);
+    expect(db.escritas.map((e) => e.caminho)).toEqual([caminho, caminho]);
+  });
+
+  it('⚠️ a record that cannot be written is ONE WARNING: the run is queued, so the answer is still the 202', async () => {
+    db.falharEscrita(`atualizacoesPrecoLojaIntegrada/${idDe(false)}`, grpc(14, 'UNAVAILABLE'));
+    const { res, saida } = await comSaida(() => post());
+    await aceita(res);
+    expect(h.tarefas).toHaveLength(1);
+    expect(saida.filter((l) => l.includes('"severity":"WARNING"'))).toHaveLength(1);
+  });
 
   it('`{}` is an unticked request', async () => {
     expect(await aceita(await post({}))).toMatchObject({

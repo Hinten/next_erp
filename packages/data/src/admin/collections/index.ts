@@ -86,6 +86,8 @@ export {
 } from './importacaoLojaIntegradaCollection';
 export { pedidoManualLojaIntegradaCollection } from './pedidoManualLojaIntegradaCollection';
 export { resultadoPrecoLojaIntegradaCollection } from './resultadoPrecoLojaIntegradaCollection';
+export { atualizacaoPrecoLojaIntegradaCollection } from './atualizacaoPrecoLojaIntegradaCollection';
+export { contagemEnvioPrecoLojaIntegradaCollection } from './contagemEnvioPrecoLojaIntegradaCollection';
 export { pedidoCollection } from './pedidoCollection';
 export {
   COMPRA_ETIQUETA_DOC_ID,

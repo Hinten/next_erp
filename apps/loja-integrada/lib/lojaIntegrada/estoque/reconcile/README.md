@@ -38,6 +38,7 @@ notes are in [`functions/DEPLOY.md`](../../../../functions/DEPLOY.md) ("The dail
 | `paginaErpReconcile.ts`       | Step 13: one walk page for both arms over ONE produto read (the union mask); the price arm contained.                                             |
 | `paisPrecoReconcile.ts`       | Step 13: the parents phase (`pais-preco`): each parent read once, every child's target.                                                           |
 | `contasPrecoReconcile.ts`     | Step 13: the uncached conta re-read with the folded tabelas, whether a conta is still the run's, and the release's tabela check (section 17).     |
+| `progressoPedidoPreco.ts`     | Step 13: pure: what a checkpoint says of the run's "Atualizar preços" request, for its screen.                                                    |
 | `fimPrecoReconcile.ts`        | Step 13: the price end: `ultimoReconcilePreco` and the price avisos.                                                                              |
 | `orcamentoPrecoReconcile.ts`  | Step 13: the price units' time budget, beside the stock one.                                                                                      |
 | `candidatosPrecoReconcile.ts` | Step 13, PR 13-f2: what the price store read decides, pure: the cursor, the batch, the verdicts, the byte-capped lists, the halving (section 15). |
@@ -764,7 +765,9 @@ no failure gives it, the ERP unchanged in between (`despachoReconcile.lotes.prec
 Every price write is tier 1 and rides the slice's checkpoint under the run document's
 `lastUpdateTime` — a root always in its LAST batch, with the patch: a price root or bucket
 `create`d when absent, else `update`d under the slice's own read of it. The run document's price
-fields and counters ride the same patch. No transaction.
+fields and counters ride the same patch. No transaction. A run started by an "Atualizar preços"
+request adds ONE write to that LAST batch, the request's progress for its screen
+(`progressoPedidoPreco.ts`; `../../preco/README.md`, section 21); a run with none writes nothing more.
 ⚠️ PR 13-f1's is the first build to store a non-null `fasePreco`, which an older take never resets:
 before rolling the functions codebase back past it, clear that field (`functions/DEPLOY.md`, the
 rollback item).
