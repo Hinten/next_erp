@@ -212,8 +212,9 @@ export function situacaoIbsCbs(args: {
       `A alíquota informada é de ${mes} e estamos em ${mesAtual}. As notas continuam saindo com ela até você informar a deste mês.`,
     );
   }
-  // Only a published apuração has its own rate and month; in the other states
-  // the stored rate is still an older one.
+  // Same month against same month: the job computes the current one
+  // (`competenciaAApurar`). Only a published apuração has its own rate and month;
+  // in the other states the stored rate is still an older one.
   const calculada =
     apuracao?.estadoApuracao === APURACAO_ESTADO.vigente && apuracao.competencia === mes
       ? aliquotaParaCampo(apuracao.aliquotaEfetiva)
@@ -450,7 +451,8 @@ export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
             número que está certo. */}
         <Text size="xs" c="dimmed">
           A faixa indica o intervalo de RBT12, não a carga: ao passar de R$ 3.600.000,00 a alíquota
-          efetiva cai (Anexo I: 11,875% → 8,500%) por causa da parcela a deduzir da 6ª faixa.
+          efetiva cai (Anexo I, em 2027 e 2028: 11,875% → 8,400%) por causa da parcela a deduzir da
+          6ª faixa.
         </Text>
 
         {(base?.notasNeutras ?? 0) > 0 && (
