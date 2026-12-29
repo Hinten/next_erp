@@ -1430,6 +1430,7 @@ async function executarSliceLi(
       final,
       comPreco,
       modo: armas.preco.valvula.modo,
+      iniciadaEmMs: run.iniciadoEmMs,
       vinculosLidos: contadores['vinculosLidos'] ?? 0,
       estado: estadosPreco.get(pedidoDoRun.contaId),
       ultimoEnvioPrevistoMs: filaPreco?.ultimoEnvioPrevistoMs ?? null,

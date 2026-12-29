@@ -97,6 +97,8 @@ export function progressoDoPedidoPrecoLi(p: {
   /** The run still carries the price arm. */
   readonly comPreco: boolean;
   readonly modo: string;
+  /** MS. When the run began (its document). The take's own write of it is contained: this repairs it. */
+  readonly iniciadaEmMs: number | null;
   readonly vinculosLidos: number;
   readonly estado: Pick<EstadoContaPrecoLi, 'contador' | 'candidatosPreco'> | undefined;
   readonly ultimoEnvioPrevistoMs: number | null;
@@ -106,6 +108,7 @@ export function progressoDoPedidoPrecoLi(p: {
   return {
     etapa: etapaDe(p.fase, p.fasePreco),
     modo: p.modo,
+    ...(p.iniciadaEmMs === null ? {} : { iniciadaEmMs: p.iniciadaEmMs }),
     atualizadaEmMs: p.agoraMs,
     vinculosLidos: p.vinculosLidos,
     ...(p.estado === undefined ? {} : contagensDaConta(p.estado)),

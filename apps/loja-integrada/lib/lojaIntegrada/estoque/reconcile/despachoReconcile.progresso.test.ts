@@ -15,7 +15,10 @@ import {
 
 import { __setRelogioDoCacheParaTestes } from '../../core/contaCache';
 import { type AmbienteLi, CANARIO_ENV_LI, VALVULA_ENV_LI } from '../../core/valvulas';
-import { contarEnvioDaAtualizacaoPrecoLi } from '../../preco/andamentoPrecoLi';
+import {
+  LINHA_ANDAMENTO_NAO_SALVO_LI,
+  contarEnvioDaAtualizacaoPrecoLi,
+} from '../../preco/andamentoPrecoLi';
 import { idExecucaoPrecoLi } from '../../preco/atualizacaoPrecoLi';
 import { lerAndamentoAtualizacaoPrecoLi } from '../../preco/situacaoPrecoLi';
 import { type DocData, grpc, increment } from '../../testing/fakeDb';
@@ -163,6 +166,37 @@ describe('a run that serves the request', () => {
       expect(await andamento()).toMatchObject({
         situacao: 'concluida',
         envios: { enviados: enviadas.length - 1, falhas: 1, pendentes: 0 },
+      });
+    },
+  );
+
+  it(
+    '⚠️ the take’s own progress write is lost ⇒ the next checkpoint says the run began, and it reads as running to its sends',
+    { timeout: 60_000 },
+    async () => {
+      const { m, preco, cadeia, andamento } = mundo();
+      // One lost write: the outage ends with the WARNING it leaves.
+      m.fake.falharEscrita(caminho(ID), grpc(14, 'UNAVAILABLE'));
+      const avisos: string[] = [];
+      vi.spyOn(m.deps().logger, 'warn').mockImplementation((msg) => {
+        if (msg !== LINHA_ANDAMENTO_NAO_SALVO_LI) return;
+        avisos.push(msg);
+        m.fake.falharEscrita(caminho(ID), null);
+      });
+      const situacoes = new Set<string>();
+      expect(
+        await cadeia({}, async () => {
+          situacoes.add((await andamento())?.situacao ?? 'nada');
+        }),
+      ).toEqual({ kind: 'encerrado' });
+      // It was the take's: the first write that landed rode a checkpoint.
+      expect(avisos).toHaveLength(1);
+      expect(m.fake.escritas.find((e) => e.caminho === caminho(ID))?.lote).toBeDefined();
+      expect(situacoes).toEqual(new Set(['lendo', 'enviando']));
+      expect(await andamento()).toMatchObject({
+        situacao: 'enviando',
+        iniciadaEmMs: AGORA_RECONCILE_MS,
+        envios: { total: preco.enviadas.length },
       });
     },
   );

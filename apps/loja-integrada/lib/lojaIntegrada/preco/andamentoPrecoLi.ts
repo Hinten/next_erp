@@ -14,8 +14,10 @@
  *    each field has ONE writer: the request route its request, the first slice its take or its drop,
  *    the slice that holds the run's lease the rest — in the checkpoint's own batch
  *    (`estoque/reconcile/progressoPedidoPreco.ts`), so a slice that lost the lease writes nothing.
- *    What two writers share (`contaId`, `permitirBaixar`, `pedidoEmMs`) comes off the run's id or
- *    its request, so whoever lands last writes the same value.
+ *    What two writers share comes from one place, so whoever lands last writes the same value:
+ *    `contaId`, `permitirBaixar` and `pedidoEmMs` off the run's id or its request, `iniciadaEmMs`
+ *    off the run document (the take writes it first, every checkpoint again: a take whose write was
+ *    lost must not leave a running run reading as one that never began).
  *  - **The count** ({@link contarEnvioDaAtualizacaoPrecoLi}): one batch CREATES the send's result, at
  *    the send's own task id, and adds 1 to the run's counter. A retried or duplicated task finds
  *    the result there, the whole batch fails, and nothing is counted twice; a commit whose reply
