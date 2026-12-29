@@ -6,7 +6,7 @@ import {
 } from '@delfrance/integrations-mercado-livre';
 import { ESTADO_NFE } from '@delfrance/schemas';
 
-import { chavesDeVendaDoPedido, lerNotaNoEnvio } from './notaNoEnvio';
+import { chavesDeVendaDoPedido, lerNotaNoEnvio, mlJaTemANota } from './notaNoEnvio';
 
 // Synthetic keys: the right shape, no real issuer.
 const CHAVE = `352612${'0'.repeat(12)}${'1'.repeat(26)}`;
@@ -97,5 +97,16 @@ describe('chavesDeVendaDoPedido', () => {
     } as unknown as Firestore;
     expect(await chavesDeVendaDoPedido(db, 'p1')).toEqual([CHAVE]);
     expect(paths).toEqual(['pedidos/p1/nfev4']);
+  });
+});
+
+describe('mlJaTemANota', () => {
+  it.each([
+    ['mesma', true],
+    ['sem-chave', true],
+    ['outra', false],
+    ['nenhuma', false],
+  ] as const)('%s → %s', (situacao, esperado) => {
+    expect(mlJaTemANota({ situacao, nota: null })).toBe(esperado);
   });
 });

@@ -83,7 +83,7 @@ import {
 import { nfev4Collection, pedidoCollection } from '@delfrance/data/admin/collections';
 
 import { MercadoLivreContaNotConfiguredError, loadMercadoLivreContext } from '../core/mercadoLivre';
-import { lerNotaNoEnvio } from './notaNoEnvio';
+import { lerNotaNoEnvio, mlJaTemANota } from './notaNoEnvio';
 
 /** The larger of two µs watermarks (either may be absent). */
 function maiorUsNfe(a: number | null, b: number | null): number | null {
@@ -759,7 +759,7 @@ export async function processNfeUploadTask(
 
 /**
  * The note ML already holds for the shipment, or null when ours still has to be
- * sent. A note with no comparable chave counts as ours; another chave does not.
+ * sent (`mlJaTemANota`).
  *
  * ⚠️ A question ML did not answer counts as "send it": re-sending a note ML has is
  * harmless, never sending one it lacks blocks the label. Only a refused access
@@ -771,8 +771,8 @@ async function notaJaNoMl(
 ): Promise<MlShipmentInvoice | null> {
   const chave = extractChaveNfeProc(xml);
   try {
-    const { situacao, nota } = await lerNotaNoEnvio(api, shipmentId, chave == null ? [] : [chave]);
-    return situacao === 'mesma' || situacao === 'sem-chave' ? nota : null;
+    const resposta = await lerNotaNoEnvio(api, shipmentId, chave == null ? [] : [chave]);
+    return mlJaTemANota(resposta) ? resposta.nota : null;
   } catch (err) {
     if (isAccessTokenRejected(err)) throw tokenRecusado(err);
     if (!(err instanceof MercadoLivreError)) throw err;

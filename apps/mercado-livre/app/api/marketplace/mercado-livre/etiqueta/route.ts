@@ -44,7 +44,11 @@ import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
 import { getAdminFirestore } from '@/lib/firebase/admin';
 import { loadMercadoLivreContext } from '@/lib/marketplace/core/mercadoLivre';
 import { isMercadoLivreError, mercadoLivreErrorResponse } from '@/lib/marketplace/core/respond';
-import { chavesDeVendaDoPedido, lerNotaNoEnvio } from '@/lib/marketplace/nfe/notaNoEnvio';
+import {
+  chavesDeVendaDoPedido,
+  lerNotaNoEnvio,
+  mlJaTemANota,
+} from '@/lib/marketplace/nfe/notaNoEnvio';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -153,7 +157,7 @@ async function etiquetaEmProcessamento(
   const chaves = await chavesDeVendaDoPedido(db, pedidoId);
   if (chaves.length === 0) return null;
   try {
-    if ((await lerNotaNoEnvio(api, shipmentId, chaves)).situacao !== 'mesma') return null;
+    if (!mlJaTemANota(await lerNotaNoEnvio(api, shipmentId, chaves))) return null;
   } catch (err) {
     if (isMercadoLivreError(err)) return null;
     throw err;

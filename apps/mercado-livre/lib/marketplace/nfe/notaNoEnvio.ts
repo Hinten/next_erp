@@ -69,6 +69,18 @@ export async function lerNotaNoEnvio(
   return { situacao: nossasChaves.includes(noMl) ? 'mesma' : 'outra', nota };
 }
 
+/**
+ * Must our note stay unsent? Yes when ML holds it, and when ML holds a note whose
+ * chave cannot be read.
+ *
+ * ⚠️ The upload task and the label route both decide through this one function. If
+ * they disagree, the route asks for a note the task then refuses to send, and the
+ * operator never gets past it.
+ */
+export function mlJaTemANota({ situacao }: NotaNoEnvio): boolean {
+  return situacao === 'mesma' || situacao === 'sem-chave';
+}
+
 /** The chaves of the pedido's approved production SALE notes: the ones the upload may send. */
 export async function chavesDeVendaDoPedido(db: Firestore, pedidoId: string): Promise<string[]> {
   const snap = await nfev4Collection.ref(db, { pedidoId }).get();

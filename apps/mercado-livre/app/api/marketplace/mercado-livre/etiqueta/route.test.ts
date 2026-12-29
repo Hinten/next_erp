@@ -473,10 +473,6 @@ describe('GET /api/marketplace/mercado-livre/etiqueta', () => {
         () => h.getInvoice.mockResolvedValue({ id: 1, fiscal_key: QUASE_IGUAL }),
       ],
       [
-        'a note with no comparable chave',
-        () => h.getInvoice.mockResolvedValue({ id: 1, fiscal_key: null }),
-      ],
-      [
         'no note (404)',
         () => h.getInvoice.mockRejectedValue(new MercadoLivreHttpError('ML 404', 404, null)),
       ],
@@ -490,6 +486,15 @@ describe('GET /api/marketplace/mercado-livre/etiqueta', () => {
       expect(res.status).toBe(409);
       expect((await res.json()).code).toBe('ML_INVOICE_PENDING');
     });
+
+    // The upload task never sends over such a note, so asking for it would loop.
+    it.each([null, 3.5261e43])(
+      'a note whose chave cannot be read (%s): same answer as our own',
+      async (fiscal_key) => {
+        h.getInvoice.mockResolvedValue({ id: 1, fiscal_key });
+        expect((await (await GET(req(QUERY))).json()).code).toBe('ML_ETIQUETA_EM_PROCESSAMENTO');
+      },
+    );
 
     it('no approved sale NF-e: stays ML_INVOICE_PENDING without asking ML', async () => {
       h.getNfes.mockResolvedValue({ docs: [nfeDeVenda({ estado: ESTADO_NFE.gerado })] });
