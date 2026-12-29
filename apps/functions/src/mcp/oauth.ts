@@ -6,6 +6,7 @@ import {
 } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import type { OAuthServerProvider } from '@modelcontextprotocol/sdk/server/auth/provider.js';
 import { z } from 'zod';
+import { cachedActiveSuperUser } from '@delfrance/data/admin/cargo-claims';
 import { mcpRecords } from '@delfrance/data/admin/collections';
 import {
   activeUser,
@@ -148,13 +149,21 @@ export async function consent(
   });
 }
 
+/**
+ * Opens a request. The session and the MCP switch are read every time, so revoking
+ * or switching off answers 401 at once. Only the operator's profile may be up to 60
+ * seconds old: every tool reads it again, in the transaction that does the work.
+ */
 export async function bearer(db: Firestore, token: string, config: Settings): Promise<Principal> {
   const id = readSessionId(token);
-  const parsed = sessionSchema.safeParse((await sessionRef(db, id).get()).data());
+  const [session, control] = await Promise.all([sessionRef(db, id).get(), controlRef(db).get()]);
+  const parsed = sessionSchema.safeParse(session.data());
   if (!parsed.success) throw failure();
   const s = parsed.data;
   if (
     s.revoked ||
+    control.get('enabled') === false ||
+    s.generation !== (control.get('generation') ?? 0) ||
     s.accessHash !== digest(token) ||
     s.accessUntil <= Date.now() ||
     s.expiresAt <= Date.now() ||
@@ -163,14 +172,13 @@ export async function bearer(db: Firestore, token: string, config: Settings): Pr
   )
     throw failure();
   const mask = await activeUser(s.uid, s.authTime, BigInt(s.mask));
-  const actor = {
+  if (!(await cachedActiveSuperUser(db, s.uid))) throw denied();
+  return {
     uid: s.uid,
     authTime: s.authTime,
     mask,
     grant: { id, hash: s.accessHash, scopes: s.scopes },
   };
-  await db.runTransaction((tx) => authorize(db, tx, actor));
-  return actor;
 }
 
 /**
