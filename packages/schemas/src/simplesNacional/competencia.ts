@@ -103,21 +103,38 @@ export function competenciaAnterior(competencia: string, n = 1): Competencia | n
 }
 
 /**
- * A janela da RBT12 de uma competência: os **12 meses ANTERIORES**, meia-aberta
- * `[inicio, fim)`.
+ * The first competência under the rules of CGSN 190/2026 (in force on
+ * 01/01/2027): a window that closes one month earlier, another start-of-activity
+ * rule (`regraDaRbt12`) and another 6th band (`tabelaSimples`).
+ */
+export const PRIMEIRA_COMPETENCIA_CGSN_190 = '2027-01';
+
+/** Whether a (well-formed) competência is under CGSN 190. `YYYY-MM` sorts as text. */
+export function valeCgsn190(competencia: Competencia): boolean {
+  return competencia >= PRIMEIRA_COMPETENCIA_CGSN_190;
+}
+
+/**
+ * The RBT12 window of a competência, half-open `[inicio, fim)` — always twelve
+ * months, and the competência itself is never in it:
  *
- * ⚠️ O mês da própria apuração fica **de fora**. A RBT12 é "a receita bruta
- * acumulada nos doze meses anteriores ao período de apuração" (LC 123 art. 18
- * §1º) — incluir o mês corrente inflaria a base e poderia subir a faixa.
+ * | competência | the twelve months | rule |
+ * |---|---|---|
+ * | up to 2026-12 | right before it | LC 123 art. 18 §1º |
+ * | from 2027-01 | before the month that precedes it | CGSN 140 art. 21 II "a" (CGSN 190) |
+ *
+ * For 2027-03: Feb/2026 to Jan/2027. The month left out is why the rate of a
+ * month is already known when its first nota goes out.
  */
 export function janelaRbt12(
   competencia: string,
   fuso: string = FUSO_FISCAL,
 ): { readonly inicioMs: number; readonly fimMs: number; readonly primeira: Competencia } | null {
-  const primeira = competenciaAnterior(competencia, 12);
-  if (primeira === null) return null;
+  const fim = competenciaAnterior(competencia, valeCgsn190(competencia) ? 1 : 0);
+  const primeira = fim === null ? null : competenciaAnterior(fim, 12);
+  if (fim === null || primeira === null) return null;
   const inicioMs = inicioDaCompetencia(primeira, fuso);
-  const fimMs = inicioDaCompetencia(competencia, fuso);
+  const fimMs = inicioDaCompetencia(fim, fuso);
   if (inicioMs === null || fimMs === null) return null;
   return { inicioMs, fimMs, primeira };
 }
@@ -143,4 +160,20 @@ export function competenciaDe(instanteMs: number, fuso: string = FUSO_FISCAL): C
     month: '2-digit',
   });
   return fmt.format(new Date(instanteMs)).slice(0, 7);
+}
+
+/**
+ * The competência the monthly run computes when it runs at `instanteMs`.
+ *
+ * - Until 2026, the month that has just closed: a rule may read the competência
+ *   itself (1st month of activity).
+ * - From 2027, the current month. No rule reads it or the month before it, and
+ *   it is the rate the notas of this month state, so it has to be known now.
+ *
+ * At the turn, January 2027 computes 2027-01 and no run computes 2026-12, which
+ * reads the same twelve months ({@link janelaRbt12}).
+ */
+export function competenciaAApurar(instanteMs: number): Competencia {
+  const atual = competenciaDe(instanteMs);
+  return valeCgsn190(atual) ? atual : competenciaAnterior(atual)!;
 }

@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { beforeEach, afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import sharp from 'sharp';
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { getStorage } from 'firebase-admin/storage';
 import {
   buildFotoRefsFromArquivoId,
+  firebaseDownloadUrl,
   productAnexoPath,
   productOriginalPath,
   productVideoPath,
@@ -919,6 +920,50 @@ it('only copies a staged image into Storage on ERP approval and links the approv
     { arquivoOuterRef: 'documents/arquivos/' + arquivoId, variantePath: null },
   ]);
   expect((await archive.get()).exists).toBe(true);
+});
+it('serves a photo migrated from the legacy ERP, and never the file an edited url names', async () => {
+  const id = randomUUID();
+  const bucket = getStorage(app).bucket();
+  const bytes = await sharp({ create: { width: 30, height: 30, channels: 3, background: 'red' } })
+    .jpeg()
+    .toBuffer();
+  // The legacy record: `media/` is in the object's name and url, not in `filepath`.
+  const arquivo = async (name: string, object: string) => {
+    // The bucket is shared by every file of this suite, and one of them lists `media/`.
+    onTestFinished(async () => {
+      await bucket.file(object).delete({ ignoreNotFound: true });
+    });
+    await bucket.file(object).save(bytes, { contentType: 'image/jpeg', resumable: false });
+    await arquivoCollection.docRef(db, {}, name).set({
+      filetype: 'image',
+      filepath: 'produtos',
+      filename: name,
+      url: firebaseDownloadUrl(bucket.name, object, 'token'),
+    });
+    return { arquivoOuterRef: 'documents/arquivos/' + name, variantePath: null };
+  };
+  const [good, other, hidden] = ['a', 'b', 'c'].map((n) => id + n) as [string, string, string];
+  await produtoCollection.docRef(db, {}, id).set({
+    nome: 'Fixture',
+    sku: 'LEG' + id.slice(0, 6),
+    fotos: [
+      await arquivo(good, 'media/produtos/' + good),
+      await arquivo(other, 'media/chat/' + other),
+      await arquivo(hidden, 'mcp-staging/' + uid + '/' + hidden),
+    ],
+  });
+  const seen = z
+    .object({ base64: z.string() })
+    .parse(await runTool(db, delegated, 'ver_foto_produto', { id, indice: 0 }));
+  expect((await sharp(Buffer.from(seen.base64, 'base64')).metadata()).width).toBe(30);
+  expect(await runTool(db, delegated, 'baixar_foto_original', { id, indice: 0 })).toMatchObject({
+    preview: { arquivoId: good, tamanhoBytes: bytes.length },
+  });
+  for (const indice of [1, 2])
+    for (const tool of ['ver_foto_produto', 'baixar_foto_original'])
+      await expect(runTool(db, delegated, tool, { id, indice })).rejects.toThrow(
+        /não tem arquivo disponível/,
+      );
 });
 it('archives only photos that leave every gallery, on approval, and serves only its own references', async () => {
   const id = randomUUID();

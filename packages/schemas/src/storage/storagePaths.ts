@@ -326,6 +326,35 @@ export function firebaseDownloadUrl(bucketName: string, objectPath: string, toke
 }
 
 /**
+ * The Storage object an `arquivos` doc names, or `null` without a filename.
+ *
+ * Normally `filepath` + `/` + `filename` (just `filename` at the bucket root).
+ * ⚠️ The migrated corpus is the exception: those objects live under a `media/`
+ * folder that the two fields never mention, and only the stored `url` tells. So
+ * the join alone is a 404 for every photo that came from the legacy ERP.
+ *
+ * The `url` only CHOOSES between those two names, it never supplies one: clients
+ * may update `url` but not `filepath`/`filename` (`rules-gen` write guards), so
+ * reading the object name out of it would let an edited doc point a server
+ * download at any file in the bucket.
+ */
+export function arquivoObjectName(arquivo: {
+  filepath?: string | null | undefined;
+  filename?: string | null | undefined;
+  url?: string | null | undefined;
+}): string | null {
+  const { filepath, filename, url } = arquivo;
+  if (!filename?.trim()) return null;
+  const name = filepath?.trim() ? `${filepath}/${filename}` : filename;
+  const migrated = `${STORAGE_ROOT.media}/${name}`;
+  return url &&
+    URL.canParse(url) &&
+    new URL(url).pathname.endsWith(`/o/${encodeURIComponent(migrated)}`)
+    ? migrated
+    : name;
+}
+
+/**
  * Sanitize a human filename for use as a storage name. Lowercases, replaces
  * each non-alphanumeric character with `_` (so runs become multiple `_`), and
  * preserves a trailing extension. Ported from the Flutter `Arquivo.normalize`.

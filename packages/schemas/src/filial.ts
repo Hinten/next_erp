@@ -75,8 +75,8 @@ export const filialSchema = z.object({
       '{"label":"Inscrição SUFRAMA","hint":"Só para filial na Zona Franca de Manaus ou em Área de Livre Comércio (NF-e da Reforma Tributária)"}',
     ),
   // #1562 — the COMPANY's start of activity, which decides whether the
-  // Simples Nacional apuração uses the proportional RBT12 (CGSN 140 art. 24)
-  // in its first twelve months. RBT12 belongs to the legal entity, so this is
+  // Simples Nacional apuração uses the proportional RBT12 (CGSN 140 art. 22)
+  // in its first months. RBT12 belongs to the legal entity, so this is
   // the matriz's data de abertura and every filial of one CNPJ root carries the
   // same value; the runner folds them per root with `resolverInicioAtividade`,
   // and a root whose filiais disagree keeps the general rule.
@@ -93,7 +93,7 @@ export const filialSchema = z.object({
     .nullable()
     .default(null)
     .describe(
-      '{"label":"Início de atividade da empresa","hint":"Data de abertura da MATRIZ no cartão CNPJ — a mesma em todas as filiais da mesma raiz. Nos 12 primeiros meses o Simples Nacional usa a RBT12 proporcional (Resolução CGSN 140, art. 24)."}',
+      '{"label":"Início de atividade da empresa","hint":"Data de abertura da MATRIZ no cartão CNPJ — a mesma em todas as filiais da mesma raiz. Nos primeiros meses de atividade o Simples Nacional usa a RBT12 proporcional (Resolução CGSN 140, art. 22)."}',
     ),
   sede: enderecoSchema.describe('Endereço sede'),
   // Public A1 cert metadata, managed by the cert upload endpoint (apps/nfe),
