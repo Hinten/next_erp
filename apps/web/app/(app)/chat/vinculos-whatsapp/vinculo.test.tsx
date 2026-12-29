@@ -347,3 +347,48 @@ describe('WhatsApp contacts awaiting a cliente', () => {
     expect(await screen.findByRole('heading', { name: '+55 (11) 99999-8888' })).toBeTruthy();
   });
 });
+
+describe('attachment of a retained message', () => {
+  const SEM_PERMISSAO = 'Você não tem permissão para ver este anexo (image).';
+  const EM_RECUPERACAO = 'Anexo em recuperação (image)';
+  function withMessage(message: Record<string, unknown>) {
+    api.vinculo.mockResolvedValue({
+      ...detail,
+      messages: [{ id: 'm1', timestamp: 10, conteudo: 'Segue o recibo', ...message }],
+    });
+    show();
+    return screen.findByText('Segue o recibo');
+  }
+  it('links to the attachment when the answer carries its address', async () => {
+    await withMessage({
+      anexoUrl: 'https://example.com/recibo.png',
+      anexoTipo: 'image',
+      anexoRestrito: false,
+    });
+    expect(screen.getByRole('link', { name: 'Abrir anexo (image)' }).getAttribute('href')).toBe(
+      'https://example.com/recibo.png',
+    );
+    expect(screen.queryByText(SEM_PERMISSAO)).toBeNull();
+    expect(screen.queryByText(EM_RECUPERACAO)).toBeNull();
+  });
+  it('says the attachment needs a permission when the answer marks it restricted', async () => {
+    await withMessage({ anexoUrl: null, anexoTipo: 'image', anexoRestrito: true });
+    expect(screen.getByText(SEM_PERMISSAO)).toBeTruthy();
+    expect(screen.queryByText(EM_RECUPERACAO)).toBeNull();
+    expect(screen.queryByRole('link', { name: /Abrir anexo/ })).toBeNull();
+  });
+  it.each([
+    ['is false', { anexoRestrito: false }],
+    // An answer from a backend that does not send the marker yet.
+    ['is absent', {}],
+  ])('keeps "em recuperação" for a missing file when the marker %s', async (_name, marker) => {
+    await withMessage({ anexoUrl: null, anexoTipo: 'image', ...marker });
+    expect(screen.getByText(EM_RECUPERACAO)).toBeTruthy();
+    expect(screen.queryByText(SEM_PERMISSAO)).toBeNull();
+  });
+  it('shows neither notice on a message without an attachment', async () => {
+    await withMessage({ anexoUrl: null, anexoTipo: null, anexoRestrito: false });
+    expect(screen.queryByText(/permissão para ver este anexo/)).toBeNull();
+    expect(screen.queryByText(/Anexo em recuperação/)).toBeNull();
+  });
+});
