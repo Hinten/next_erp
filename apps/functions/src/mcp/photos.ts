@@ -14,6 +14,7 @@ import {
 import { putArquivoAdmin } from '@delfrance/storage/admin';
 import {
   arquivoIdDaRefDeMidia,
+  arquivoObjectName,
   docIdSchema,
   buildFotoRefsFromArquivoId,
   deriveFotosArquivosIds,
@@ -283,11 +284,14 @@ async function namedPhoto(db: Firestore, tx: Transaction, a: z.infer<typeof view
 /** The object path of an arquivo, or null when unusable or still private staging. */
 function arquivoPath(data: unknown) {
   const file = z
-    .object({ filepath: z.string().nullish(), filename: z.string().min(1) })
+    .object({
+      filepath: z.string().nullish(),
+      filename: z.string().min(1),
+      url: z.string().nullish().catch(null),
+    })
     .safeParse(data);
-  if (!file.success) return null;
-  const path = (file.data.filepath ? file.data.filepath + '/' : '') + file.data.filename;
-  return path.startsWith('mcp-staging/') ? null : path;
+  const path = file.success ? arquivoObjectName(file.data) : null;
+  return path?.startsWith('mcp-staging/') ? null : path;
 }
 
 /**

@@ -1800,6 +1800,7 @@ export {
   parseMensagemMediaDir,
   isDerivativeName,
   firebaseDownloadUrl,
+  arquivoObjectName,
   normalizeName,
   type VariantSpec,
   type ParsedOwnedOriginalPath,
