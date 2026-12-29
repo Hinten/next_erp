@@ -159,6 +159,14 @@
       "collection": "estoques",
       "scope": "COLLECTION_GROUP"
     },
+    { "script": "2026-12-arquivo-acesso", "collection": "arquivos", "scope": "COLLECTION" },
+    { "script": "2026-12-arquivo-acesso", "collection": "produtos", "scope": "COLLECTION" },
+    { "script": "2026-12-arquivo-acesso", "collection": "tabMedi", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-arquivo-acesso",
+      "collection": "mensagem",
+      "scope": "COLLECTION_GROUP"
+    },
     { "script": "2026-12-arquivo-url-bucket", "collection": "arquivos", "scope": "COLLECTION" },
     { "script": "2026-12-cliente-busca", "collection": "clientes", "scope": "COLLECTION" },
     {
