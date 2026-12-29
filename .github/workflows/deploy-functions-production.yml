@@ -191,6 +191,9 @@ jobs:
           TASKS_INVOKER_SA: ${{ secrets.TASKS_INVOKER_SA }}
           REDEPLOY_UNCHANGED: ${{ inputs.redeploy_unchanged && 'true' || 'false' }}
           DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+          # The catalog MCP's runtime identity, for the storage leg only. build.mjs
+          # inlines it, so unset means a deploy with the MCP closed.
+          ERP_MCP_ML_SERVICE_ACCOUNT: ${{ matrix.codebase == 'storage' && secrets.ERP_MCP_ML_SERVICE_ACCOUNT || '' }}
           # Shopee's static egress reaches the Shopee leg only.
           SHOPEE_EGRESS: ${{ matrix.codebase == 'shopee' && vars.SHOPEE_EGRESS || '' }}
           SHOPEE_EGRESS_PROXY_URL: ${{ matrix.codebase == 'shopee' && secrets.SHOPEE_EGRESS_PROXY_URL || '' }}

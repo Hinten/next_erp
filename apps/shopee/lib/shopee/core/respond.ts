@@ -249,10 +249,9 @@ function toResponse(err: KnownError): NextResponse {
     // filled in, a mandatory attribute answered).
     //
     // ⚠️ No LISTING write was sent for this produto — EXCEPT the model leg's
-    // fresh-tree refusals on an UPDATE, which follow `update_item`
-    // (`anuncios/modelosPublicacao.ts`; `anuncios/README.md` «The model-leg
-    // exception»; pinned by `publicarAnuncio.test.ts`'s «ÁRVORE FRESCA» and
-    // «recusado DEPOIS do update_item» cases). Shopee READS may precede any of
+    // refusals on an UPDATE whose listing changed at Shopee after the check
+    // that precedes `update_item` (`anuncios/modelosPublicacao.ts`;
+    // `anuncios/README.md` «The model-leg exception»). Shopee READS may precede any of
     // them (the plan's, ENSURE, the first create's same-SKU walk), and so may a
     // photo upload. A retry is still safe: a listing that exists makes the next
     // publish an update that re-runs the leg. `itemId` is never `null` on the

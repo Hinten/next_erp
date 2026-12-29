@@ -137,6 +137,21 @@ describe('buildAlterarPrecoCsv', () => {
   });
 });
 
+describe('buildAlterarPrecoCsv — floor table', () => {
+  it('appends the calculated and floor prices after the existing columns', () => {
+    const [header, raised, semPiso] = buildAlterarPrecoCsv([
+      row({ precoNovo: 30, precoCalculado: 25, precoPiso: 30 }),
+      row({ precoCalculado: 25, precoPiso: null }),
+    ])
+      .slice(1)
+      .split('\r\n')
+      .map((l) => l.split(';'));
+    expect(header).toEqual([...ALTERAR_PRECO_CSV_HEADER, 'Preço Calculado', 'Preço Piso']);
+    expect(raised!.slice(4)).toEqual(['30,00', '', '25,00', '30,00']);
+    expect(semPiso!.slice(6)).toEqual(['25,00', '']);
+  });
+});
+
 describe('alterarPrecoCsvFilename', () => {
   it('interpolates the raw lista name and unpadded date parts (legacy template, no slug/pad)', () => {
     const now = new Date(2026, 0, 5, 3, 7, 9); // 2026-01-05 03:07:09 local

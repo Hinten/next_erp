@@ -17,6 +17,7 @@ import {
   linkAttributesAfterPublish,
   mergeStoredCombinations,
   precoDoPaiExigido,
+  precoVivoDoAnuncio,
   publishModeIssues,
   resolveCondition,
   resolveListingModel,
@@ -291,6 +292,33 @@ describe('resolvePrice', () => {
       expect(resolvePrice(produto, { id: null, nome: null }, issues, opcional)).toBeNull();
       expect(issues).toEqual(['integração sem tabela de preços (tabelaNormalOuterRef)']);
     });
+  });
+});
+
+describe('precoVivoDoAnuncio', () => {
+  it("reads the siblings' price before the item root", () => {
+    expect(
+      precoVivoDoAnuncio({ id: 'MLB1', price: 10, variations: [{ id: 1, price: 59.9 }] }),
+    ).toBe(59.9);
+  });
+
+  it('takes the highest when the siblings disagree', () => {
+    const variations = [
+      { id: 1, price: 59.9 },
+      { id: 2, price: 64.9 },
+      { id: 3, price: null },
+    ];
+    expect(precoVivoDoAnuncio({ id: 'MLB1', price: 59.9, variations })).toBe(64.9);
+  });
+
+  it('falls back to the item root when no variation carries a price', () => {
+    expect(precoVivoDoAnuncio({ id: 'MLB1', price: 45, base_price: 50, variations: [] })).toBe(50);
+    expect(precoVivoDoAnuncio({ id: 'MLB1', price: 45, variations: null })).toBe(45);
+  });
+
+  it('is null when ML reports no usable price', () => {
+    expect(precoVivoDoAnuncio({ id: 'MLB1' })).toBeNull();
+    expect(precoVivoDoAnuncio({ id: 'MLB1', price: 0, variations: [{ id: 1 }] })).toBeNull();
   });
 });
 

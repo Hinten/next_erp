@@ -724,6 +724,35 @@ describe('VariationManager — staged rows vs the optimistic snapshot echo', () 
     expect(rowCount()).toBe(2);
   });
 
+  it.each([
+    [
+      { ehKit: true, ehKitVirtual: true },
+      { ehKit: true, ehKitVirtual: true },
+    ],
+    [
+      { ehKit: true, ehKitVirtual: false },
+      { ehKit: true, ehKitVirtual: false },
+    ],
+    // NEAR-MISS: a leftover virtual flag on a non-kit parent is not inherited.
+    [
+      { ehKit: false, ehKitVirtual: true },
+      { ehKit: false, ehKitVirtual: false },
+    ],
+  ])('creates a variation with the kit flags of its parent %o', async (parent, expected) => {
+    h.parent.current = {
+      data: { id: 'p1', data: { nome: 'Kit', sku: 'KIT', ...parent } },
+      loading: false,
+      error: undefined,
+    };
+    const { flushRef } = renderManager();
+    fireEvent.click(screen.getByText('Gerar variações'));
+    const { pending } = await startFlush(flushRef.current!);
+    await settleCommit(pending);
+    const created = h.ops.filter((o) => o.kind === 'set');
+    expect(created).toHaveLength(2);
+    for (const op of created) expect(op.data).toMatchObject(expected);
+  });
+
   it('keeps the staged rows when a no-op flush races a batch that is then rejected', async () => {
     const { flushRef } = renderManager();
     fireEvent.click(screen.getByText('Gerar variações'));

@@ -186,6 +186,7 @@ function preparo(
       modelo,
       existente: null,
       vinculoDeOutraFamilia: false,
+      semPar: null,
       link: null,
       estoque: null,
     })),

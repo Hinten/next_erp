@@ -125,17 +125,20 @@ Consequence, stated in `planoPublicacao.ts`'s header and in the CLI's caveats: a
 `aplicar` runs ONE order, asserted over the double's op log in
 `publicarAnuncio.test.ts`:
 
-1. `upload_image` ×N through the resolver (`fotosPublicacao.ts`)
+1. `upload_image` ×N through the resolver (`fotosPublicacao.ts`); then, on an
+   update with variations, the **check before the first write**: one
+   `get_model_list`, and every refusal it causes (below, "A depth change")
 2. `add_item` | `update_item` (+ the one-shot tax retry)
 3. **parent write-back #1**, the instant Shopee confirms
 4. `esperar(ESPERA_APOS_ADD_ITEM_MS)` — **5 000 ms, create-with-children only**
-5. the FRESH `get_model_list` (update path) → `init_tier_variation` |
-   `update_tier_variation`
+5. the FRESH `get_model_list` (update path), checked again → the pause when a
+   sold-out variation goes out → `init_tier_variation` | `update_tier_variation`
 6. `add_model`, then `update_model`
 7. the reconciliation `get_model_list`
 8. the child links and the vanished-model MARK
-   (`sincronizarLinksDeVariacao`)
-9. the re-list
+   (`sincronizarLinksDeVariacao`); past 50 variations, 5–8 go in parts (below);
+   then the sold-out variations' real stock (`update_stock`)
+9. the re-list — a create's, or after a pause of this very publish
 10. the read-back through `lerAnuncioShopee`
 11. **parent write-back #2**, from the read-back alone
 
@@ -163,7 +166,7 @@ the 202); the token step is released unstamped. So a failed first create always
 leaves a draft document behind, and no LIVE entry reaches `add_item` without a
 link document — the stamp's "no link, nothing to stamp" branch is a defensive
 guard reached only by calling `aplicarPublicacao` directly. The `etapa` is refined from the error's own `path` for the model
-leg alone, because that leg owns five calls and answers one result.
+leg alone, because that leg owns seven calls and answers one result.
 
 ⚠️ **The read-back degrades, never fails the publish.** Step 10 narrows only
 `ShopeeImportBlockedError`; `leituraDeVolta: false` says write-back #2 did not
@@ -198,9 +201,12 @@ the sandbox shop answered `Stock should be within 2-1000000 for model`, so its
 whose available stock sits **below** the band is refused before any write with
 the blocked motivo `estoque-abaixo-do-minimo`, naming the band. Mercado Livre
 accepts `0` here; Shopee does not, and that asymmetry is measured rather than
-assumed. Pinned in `montagemAnuncio.test.ts`; the refusal is CREATE-only,
-because `seller_stock` is absent from `update_item`'s table and a republish
-sends no stock at all.
+assumed. Pinned in `montagemAnuncio.test.ts`; that refusal is CREATE-only,
+because `seller_stock` is absent from `update_item`'s table. An update sends
+stock for a NEW model alone: a sold-out variation added to a listing on sale is
+refused with the same motivo, and one the listing already has is not looked at
+(`tiersPublicacao.ts`, `adiarEstoqueMinimo`). A re-creation is the third case,
+under "A depth change" below.
 
 The quantity itself comes from `quantidadeParaPublicarShopee`, which CLAMPS DOWN
 at `stockLimit.max` and **never UP** to `min` — clamping up would publish a
@@ -1344,11 +1350,45 @@ A live model whose `model_id` is `0` is in neither counter and in no list: `0` i
 Shopee's "this item has no variation" sentinel and a link carrying it would bind
 any line of any listing. It is counted in `ignorados` and logged.
 
-⚠️ **O2 (probe-measured).** Both tier pages carry BOTH bounds for options per
-tier, 20 and 50. A raw signed `update_tier_variation` with **21 options in one
-tier was ACCEPTED**, so `SHOPEE_TIER_MAX_OPTIONS = 50` is now a measurement and
-no longer a choice; `opcoes-demais` fires above it. Two tests pin the literal
-(`tiersPublicacao.test.ts` and the package's own bound guard).
+⚠️ **O2 (probe-measured, up to 21).** Both tier pages carry BOTH bounds for
+options per tier, 20 and 50. A raw signed `update_tier_variation` with **21
+options in one tier was ACCEPTED**, so the 20 is stale. `SHOPEE_TIER_MAX_OPTIONS`
+is **100** since 2026-12-23, from Shopee's Malaysian seller page and NOT from a
+measurement: at 50, a one-axis listing of 51 to 100 variations was refused by its
+options whatever the model bound said. `opcoes-demais` fires above it. Two tests
+pin the literal (`tiersPublicacao.test.ts` and the package's own bound guard).
+
+### More than 50 variations: 50 per CALL, 100 per ITEM
+
+Two bounds, and until 2026-12-23 one constant held both, so every publish and
+every update of a listing past 50 was refused before the first call.
+
+- **Per call: 50, DOCUMENTED** on `init_tier_variation`, `add_model` and
+  `update_model` (`SHOPEE_MODEL_MAX_PER_CALL`).
+- **Per item: 100, NOT documented for BR** (`SHOPEE_MODEL_MAX_PER_ITEM`). The API
+  docs say 50; Shopee's own seller pages for Malaysia (article 695) and Singapore
+  (article 14234) say 100, and live BR listings hold 75 to 100. Register 334.
+
+`emPartesDeModelos` is the ONE cut, read by the plan's step list and by the leg:
+
+| arm                       | calls                                                                                                                                                                                                    |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| create, or a depth change | `init_tier_variation` with ALL the options and 50 models → `get_model_list` + links → `add_model` with the rest → `get_model_list` + links                                                               |
+| update                    | `update_tier_variation` with the FULL list (never cut: a part would drop the others) → `add_model` per 50 new, a `get_model_list` + links between two → `update_model` per 50 → `get_model_list` + links |
+
+Between two parts the leg binds what Shopee just confirmed: it re-points and
+mints, and does NOT sync, because that reading is half a listing and a sync would
+mark the other half absent. So a failure between two calls leaves the first 50
+bound (etapa `add_model`), and the next publish is an update that finds them live
+and creates only the missing ones. ⚠️ A CREATE that failed there stays UNLIST
+(`pausado`), and the resume is a plain update, which never lists: the operator
+re-activates it. ⚠️ On a depth change of a LIVE listing the init has already
+dropped every old model, so until the resume the listing sells only the first 50.
+
+A listing keeps the live models no child binds, so OUR children alone do not give
+the total. `problemaDoTetoDeModelos` counts both against the fresh reading and
+refuses past 100 before any tier write — otherwise the first part would land and
+the second would be refused.
 
 `mesmoModelo`'s three rungs are HIT tests, not vetoes — a stored non-zero
 `model_id` that does not match the live one still falls through to the sku and
@@ -1450,8 +1490,8 @@ rewrite the tiers IN PLACE, ANY grupo that pairs with no live tier is refused
 `variacao-sem-vinculo`, whatever its `variation_id`. "In place" is
 `reconciliarModelos`'s own predicate, shared and not copied
 (`reconstroiAEstrutura`): some live model has a `model_id > 0` and the live
-depth equals ours. It fires in the model leg after `update_item`, where it is
-stamped and recoverable. Neither of these is refused: a depth change
+depth equals ours. It fires on the first live reading, before `update_item`, and
+is stamped. Neither of these is refused: a depth change
 (1→2, 2→1), and a listing with no addressable model. Both are
 `init_tier_variation`, which re-creates every model, so nothing can be re-coded;
 an unpaired grupo's live options are replaced there, because the tier is
@@ -1533,7 +1573,7 @@ live tiers no grupo claimed:
   since the editor cannot add that variation. A tier another grupo already claimed
   is fixed on whichever grupo holds the wrong binding.
 
-Until then each refusal fails closed, stamped, after `update_item`. Without it,
+Until then each refusal fails closed, stamped, before `update_item`. Without it,
 the rebuild authored only the options a child uses, so a live model with no child
 kept a `tier_index` that now named another option (or pointed past the list), a
 child with no stored `model_id` and no SKU bound by its NEW coordinate (the
@@ -1554,7 +1594,7 @@ variation meets on a listing of another. The three exits are the binding
 editor's. On a republish only one of them gets past the model leg too, and the
 listing's variation decides which: when the listing's tier IS the bound variation
 (a new variante added in the ERP), only binding the variante works, while a swap
-or a removal passes the plan and is refused in the model leg after `update_item`
+or a removal passes the plan and is refused on the live reading, before `update_item`
 (S3 or S2; the editor's Q3(b) warning fires on both when staged); when the listing
 uses another variation, only the swap works. On a create all three work. A
 listing whose live tier is CUSTOM and pairs with the grupo by name (the Q1 bullet
@@ -1589,8 +1629,8 @@ a child's model unrefused (P14a open point 6's class). Pinned in
   custom one (#2043, the batch-A review's known item 2): stored 88 against a
   live 77 at the same depth with addressable models is refused with no tier and
   no model (`tiersPublicacao.test.ts` (2c-bis), and end to end in
-  `tiersPublicacao.republicar.test.ts`: after `update_item`, stamped, and the
-  model leg sends nothing); 77 against 77 pairs; 88 with a depth change or with
+  `tiersPublicacao.republicar.test.ts`: before `update_item`, stamped, with
+  nothing sent); 77 against 77 pairs; 88 with a depth change or with
   no addressable model is `init`.
 - ⚠️ Not covered (flagged, not probed): a live CUSTOM tier is claimed by NAME
   alone, whatever the grupo's entry says, so a grupo with a stored STANDARD
@@ -1669,7 +1709,7 @@ a child's model unrefused (P14a open point 6's class). Pinned in
   "não tem posição" line for THIS grupo: its option is pushed and places it, so
   it meets the remaining model checks like any placed child, exactly as under a
   custom entry — another grupo's position, price, stock, the model-combination
-  duplicate. The Q1 refusal lands after `update_item`, stamped (the plan has no
+  duplicate. The Q1 refusal lands before `update_item`, stamped (the plan has no
   live tree, so a dry run never shows it; it can still show `combinacao-duplicada`
   for the same rows, since with no live tree one id-`0` row binding two used
   variantes appends both). A create, the `init` arm (every model re-created,
@@ -1828,10 +1868,47 @@ in `tiersPublicacao.test.ts` (2d-bis).
 **every `model_id` with it**. Reconciling by `model_id` after that would mark
 every child as missing and then mint a SECOND link document beside it, so
 `aplicarModelos` RE-POINTS each existing child link (merge, in place) on the
-`init` arm **before** the sync runs. That is not a second sync:
+`init` arm **before** the sync runs. ⚠️ And on every OTHER arm it re-points a
+child's link whose model is gone: when a call or a reading fails after the `init`,
+the resume is an update (or sends nothing) and finds the dead ids. A model deleted
+at Seller Centre and created again here takes the same path. A live model another
+stored link already holds is never taken. That is not a second sync:
 `sincronizarLinksDeVariacao` is imported from `linkAnuncio.ts`, called exactly
 once, and a raw-text test asserts no local `sincronizar*` exists in this folder
 (C10 — the function has one home).
+
+**It is never run on a click alone** (`recriarVariacoes.ts`). Every price and
+stock in the listing is replaced with it, so an update that would re-create live
+models:
+
+- **asks first.** `RecriacaoNaoConfirmadaError` (the route's 409,
+  `respostaRecriarVariacoesShopeeSchema`) carries each variation now → after. It
+  runs only when `confirmarRecriarVariacoes` brings that summary's `assinatura`
+  back; the signature covers the live models, their prices, the new options and
+  the new prices, never stock. It is checked before the first write and again on
+  the leg's own reading. The CLI has no flag for it: confirm on the screen.
+- **obeys the price send's rule**: a rise is free, a drop needs `baixarPreco`, the
+  change cap (`SHOPEE_PRECO_MAX_QUEDA_PCT`) holds even with it.
+- **never guesses who replaces whom.** Stored link, then a SKU held once on each
+  side; with a variation left over on BOTH sides it refuses
+  (`variacao-sem-vinculo`: import the listing first), because an old price would
+  otherwise hide behind a "new" row.
+- **pauses for a sold-out variation.** Shopee takes no model under the shop's
+  minimum, so it goes out AT the minimum: `unlist_item` → re-create → bind the
+  links → `update_stock` with the real number → re-list. Any failure in between
+  leaves the listing paused, and a Shopee one says so (`anuncio-pausado`); any
+  other error (Firestore) only logs it. A pause with no answer (network, unreadable
+  body, Shopee's own server error) counts as paused and the message says «PODE ter
+  ficado»: the next republish would read it as the operator's own and never re-list.
+  A listing that was already paused stays paused. ⚠️ Once the variations were
+  re-created, the next republish finds them in place and sends no stock: "Enviar
+  estoque" has to run before the listing is reactivated, which is what that
+  message says.
+
+⚠️ The stock is the one read at `preparar`: a sale during the publish can leave it
+behind by that sale, so send the stock again after a re-creation. ⚠️ Not probed:
+how Shopee answers `init_tier_variation` on a listing inside a promotion, and
+whether it accepts `update_stock` of `0` on a model seconds old.
 
 ### Logistics: a stored list is re-sent only when THIS app wrote it, `get_channel_list` otherwise
 
@@ -2297,15 +2374,18 @@ when Shopee never judged the photo (`recusadaPelaShopee: false`), says
 "Publicação interrompida em fotos" instead of "recusada pela Shopee".
 
 ⚠️ **The model-leg exception: a blocked refusal AFTER `update_item`.**
-`aplicarModelos` (`modelosPublicacao.ts`) re-derives the tiers against a FRESH
-`get_model_list` on the UPDATE path only — a create's leg sees `viva: null`,
-exactly what the plan saw — and that tree can make the tier authoring
-unsendable where the plan saw nothing. It then throws `ShopeePublishBlockedError`
-with the item already written: a live option position that cannot be read back
+The plan has no live tree, so what a live tree refuses is decided by
+`decidirModelos` + `conferirDecisao` (`recriarVariacoes.ts`) on the UPDATE path,
+twice: `conferirAntesDeEscrever` before `update_item`, where a refusal has sent
+nothing, and `aplicarModelos` (`modelosPublicacao.ts`) on its own FRESH
+`get_model_list` — a create's leg sees `viva: null`, exactly what the plan saw.
+Only a listing that changed at Shopee between the two readings is refused with
+the item already written. What they refuse: a live option position that cannot be read back
 (`variacao-sem-vinculo`), a tier's option union with the live options past the
-wire cap or an option name it now sends outside its band (`opcoes-demais` — the
-tier and model counts are the plan's own, so they cannot newly fail here), and
-#1911 P7's re-code refusal
+wire cap, an option name it now sends outside its band, or the live models no
+child binds plus the new ones past the item's 100 (`opcoes-demais` — the tier
+count is the plan's own, so it cannot newly fail here), and #1911 P7's re-code
+refusal
 (`variacao-sem-vinculo`: an unpaired tier that `update_tier_variation` would
 rewrite IN PLACE — a custom grupo gets S1, "…Ajuste o nome do grupo em Variações,
 ou o do tier no Seller Centre…", or S2, "…Vincule o grupo a essa variação nessa
@@ -2622,7 +2702,7 @@ a regression.
 | 69  | whether the SG sandbox exercises the BR `tax_info` path at all                                                                                                                                                                                                 | ✅ **no** — it ignores the block entirely and the read-back carries none                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | 70  | `upload_image`'s signing mode                                                                                                                                                                                                                                  | ✅ **Public**, accepted on a 600×600 PNG                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | 71  | the multipart field name (`image` vs `file`)                                                                                                                                                                                                                   | ✅ **`image`**, id at `response.image_info.image_id`                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| 72  | options per tier: 20 or 50                                                                                                                                                                                                                                     | ✅ **50** — 21 options in one tier were accepted                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| 72  | options per tier: 20, 50 or 100                                                                                                                                                                                                                                | ✅ not 20 — 21 options in one tier were accepted. ⏳ 100 since 2026-12-23, from Shopee's MY seller page; not measured on BR (row 334's publish answers it when it has one axis)                                                                                                                                                                                                                                                                                                                       |
 | 73  | whether `get_item_violation_info`'s live body carries `error`                                                                                                                                                                                                  | ✅ **it does not** — hence the per-operation tolerance (O4)                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | 74  | `brandshopee` is untyped (`passthrough`), has no handle and no reader                                                                                                                                                                                          | ✅ **closed by #1911 P9** — typed legacy-tolerant in `@delfrance/schemas` (`marcaShopee.ts`, ONE reader `marcasDaContaShopee`; the rules surface stays `passthrough`), handle `apps/web/lib/data/marcaShopeeCollection.ts`, edited in the conta's Marcas section (`/canais/shopee/[id]`). Publish still never reads it                                                                                                                                                                                |
 | 75  | `delete_model` / `delete_item` ship with no step-11 caller                                                                                                                                                                                                     | ⏳ nothing. Recorded so the absence is not read as an oversight                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -2662,6 +2742,9 @@ a regression.
 | 319 | the read-back of a channel switched off in Seller Centre on a LIVE listing: listed `enabled: false` (shape A) or omitted (shape B) (#1911 P15)                                                                                                                 | ⏳ open, non-gating. BR shop: switch one channel off on a live listing, then one `get_item_base_info`. Shape B ⇒ the residual stands (an omitted off cannot be told from "never decided", and the fallback can send it once every stored ON channel stops validating); shape A ⇒ a trusted list carries the off and P15 honours it. The committed SG deleted-kit bodies already list every channel `enabled: false`: shape A exists, at least on deleted listings                                     |
 | 320 | the read-back of `is_free: true` sent on a channel the editor ticked, and of an explicit `enabled: false` the editor wrote, after a draft's first publish (#1911 P16)                                                                                          | ⏳ open, non-gating. BR shop: publish one draft whose channels were chosen — one ticked «Frete grátis…», one switched off — then read write-back #2. The off one is never sent on this CREATE (`desligado-no-vinculo`; only an UPDATE sends an off, E-4); write-back #2 stores the read-back, stamped, so a ticked channel read back `is_free: false` is what a republish's stored pass sends, and whether the off one comes back listed `enabled: false` or omitted is register 319's shape question |
 | 321 | Shopee's answer to `update_item` with `{ logistic_id, enabled: false }` on a LIVE listing — the E-4 off an item-arm update now sends — including a refusal that names `related_dependent_block_channels` (the channels whose disabling others depend on) (PR2) | ⏳ open, non-gating, **Lucas runs it before production**. Sandbox / BR shop: on a live listing, republish with one trusted-off channel; read the `update_item` answer and one `get_item_base_info`. Accepted ⇒ the channel reads off; a `related_dependent_block_channels` refusal ⇒ decide whether the update retries without that off or surfaces the sentence                                                                                                                                      |
+| 334 | how many models a BR item may hold: guide 219 and the tier pages say 50, two Shopee SELLER pages (MY, SG) say 100, live BR listings hold 75 to 100 (2026-12-23)                                                                                                | ⏳ open, non-gating. The first BR publish of more than 50 variations answers it: accepted ⇒ 100 stands; `error_model_count_over_limit` or the «combinations … under 50» `error_param` (both read `opcoes-demais`) ⇒ give the CREATE a tighter bound of its own. ⚠️ Never lower `SHOPEE_MODEL_MAX_PER_ITEM` for it: republish and the price sync read it, and live listings already hold 100                                                                                                           |
+| 335 | whether `add_model` is accepted right after `init_tier_variation`, onto positions the init declared and left empty (faq 164 and 188 say so in words)                                                                                                           | ⏳ open, non-gating. The same first publish: `add_model` in the step list, then the closing `get_model_list` with every model. A refusal leaves the first 50 bound and the listing UNLIST; republishing resumes                                                                                                                                                                                                                                                                                       |
+| 336 | whether `update_tier_variation` takes more than 50 rows in `model_list` — its table states no length                                                                                                                                                           | ⏳ open, non-gating. The first Republicar of a live listing of more than 50 variations. ⚠️ Never split it: a part of the list drops the models of the others                                                                                                                                                                                                                                                                                                                                          |
 
 Also unmeasured, and not a register line: nothing in this folder has met a BR
 shop. The `esperar` of 5 000 ms, the re-list door order, the daily-quota reset

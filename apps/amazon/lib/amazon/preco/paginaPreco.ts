@@ -294,6 +294,7 @@ export function classificarSkuPrecoAmazon(
     baixarPreco: ctx.baixarPreco,
     consentimentoValido: true,
     pisoConsentimento: null,
+    limitarQueda: false, // the run's own mass-decrease stop judges `quedaExcessiva`
     envioRecente: v.envioRecente,
     feedRecenteEmMs: null,
     agoraMs: ctx.lidoEmMs,

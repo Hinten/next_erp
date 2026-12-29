@@ -49,7 +49,7 @@ if (!(MERCADO_PAGO_NOTIFICATION_QUEUE in notificationHandlers)) {
   );
 }
 
-// The same guard for the expired-link check: `criarLinks` (App Hosting) enqueues
+// The same guard for the expired-link check: `criarLinks` (`mercadoPagoApi`) enqueues
 // against `MERCADO_PAGO_LINK_EXPIRADO_QUEUE`.
 if (!(MERCADO_PAGO_LINK_EXPIRADO_QUEUE in linkExpiradoHandlers)) {
   throw new Error(
@@ -63,9 +63,9 @@ if (!(MERCADO_PAGO_LINK_EXPIRADO_QUEUE in linkExpiradoHandlers)) {
 export { processMercadoPagoNotification } from './processNotification';
 
 /**
- * The public receiver MP posts to (plain Cloud Run, so the signed `x-request-id`
- * survives — App Hosting strips it). Shares the App Hosting route's logic and
- * enqueues onto the queue above. See ./receiveWebhook.
+ * The public receiver MP posts to — the channel's ONLY webhook receiver (plain
+ * Cloud Run, so the signed `x-request-id` survives; App Hosting strips it).
+ * Enqueues onto the queue above. See ./receiveWebhook.
  */
 export { receiveMercadoPagoWebhook } from './receiveWebhook';
 

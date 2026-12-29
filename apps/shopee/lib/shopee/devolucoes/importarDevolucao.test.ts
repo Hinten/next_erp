@@ -460,6 +460,7 @@ describe('a linha de log', () => {
         'acao',
         'aviso',
         'camposMudados',
+        'codigosNovos',
         'divergePushVsPull',
         'erroEnvelope',
         'integracaoId',
@@ -490,6 +491,7 @@ describe('a linha de log', () => {
       relogioDaDevolucaoS: T0_S,
       divergePushVsPull: false,
       revisao: 1,
+      codigosNovos: 2,
       mudouAviso: true,
       aviso: 'aberto',
     });

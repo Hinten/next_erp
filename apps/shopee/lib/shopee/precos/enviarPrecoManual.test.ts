@@ -683,10 +683,10 @@ describe('enviarPrecoManualShopee — resolução do filho para a âncora', () =
         },
       ],
     });
-    const filhos = Array.from({ length: 51 }, (_v, i) => ({
-      produtoId: `filho-${String(i).padStart(2, '0')}`,
+    const filhos = Array.from({ length: 101 }, (_v, i) => ({
+      produtoId: `filho-${String(i).padStart(3, '0')}`,
       precos: precos(10),
-      varLinks: [varLink(ANCORA_2, MODELO_A + i, `var-${String(i).padStart(2, '0')}`)],
+      varLinks: [varLink(ANCORA_2, MODELO_A + i, `var-${String(i).padStart(3, '0')}`)],
     }));
     m.familias.set(ANCORA_2, { ...familiaSemModelo(ANCORA_2, ITEM + 1), children: filhos });
 
@@ -702,9 +702,27 @@ describe('enviarPrecoManualShopee — resolução do filho para a âncora', () =
       anuncioId: String(ITEM),
     });
     const grande = r.listings.filter((l) => l.produtoId === ANCORA_2);
-    expect(grande).toHaveLength(51);
+    expect(grande).toHaveLength(101);
     expect(new Set(grande.map((l) => l.motivo))).toEqual(new Set(['modelos-excedem-limite']));
-    expect(grande[0]?.variacaoProdutoId).toBe('filho-00');
+    expect(grande[0]?.variacaoProdutoId).toBe('filho-000');
+  });
+
+  it('⚠️ QUASE-IGUAL: um anúncio de 100 modelos chega ao remetente como UM item, com os 100 — e o envelope traz uma linha por modelo', async () => {
+    const m = mundo();
+    semearProduto(m, ANCORA, 'Grande');
+    const filhos = Array.from({ length: 100 }, (_v, i) => ({
+      produtoId: `filho-${String(i).padStart(3, '0')}`,
+      precos: precos(10),
+      varLinks: [varLink(ANCORA, MODELO_A + i, `var-${String(i).padStart(3, '0')}`)],
+    }));
+    m.familias.set(ANCORA, { ...familiaSemModelo(ANCORA), children: filhos });
+
+    const r = await rodar(m, [ANCORA]);
+
+    expect(m.enviar).toHaveBeenCalledTimes(1);
+    expect((m.enviar.mock.calls[0]?.[0] as ItemDePreco).alvos).toHaveLength(100);
+    expect(r.listings).toHaveLength(100);
+    expect(new Set(r.listings.map((l) => l.outcome))).toEqual(new Set(['enviado']));
   });
 
   it('os preços são da TABELA da conta e do PRÓPRIO filho (o item chega ao remetente já precificado)', async () => {

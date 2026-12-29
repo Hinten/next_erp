@@ -4,6 +4,7 @@ import { usuarioSchema } from '../usuario';
 import {
   cargoAccessSchema,
   cargoEditorReadSchema,
+  isActiveSuperUser,
   usuarioAccessSchema,
   usuarioEditorReadSchema,
 } from './accessRead';
@@ -44,5 +45,16 @@ describe('access read boundaries', () => {
   it.each(['-1', 'not-a-mask', 3])('rejects invalid masks in both readers: %s', (permissoes) => {
     expect(cargoAccessSchema.safeParse({ permissoes }).success).toBe(false);
     expect(cargoEditorReadSchema.safeParse({ nome: 'Role', permissoes }).success).toBe(false);
+  });
+});
+
+describe('isActiveSuperUser', () => {
+  const profile = (fields: Record<string, unknown>) =>
+    isActiveSuperUser(usuarioAccessSchema.parse(fields));
+  it('requires the option on an active account of the company', () => {
+    expect(profile({ ativo: true, isSuperUser: true })).toBe(true);
+    expect(profile({ ativo: true, colaborador: true, cargos: ['todos'] })).toBe(false);
+    expect(profile({ ativo: false, isSuperUser: true })).toBe(false);
+    expect(profile({ ativo: true, isSuperUser: true, externalId: 'contato' })).toBe(false);
   });
 });

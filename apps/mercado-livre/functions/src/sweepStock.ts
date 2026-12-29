@@ -6,7 +6,11 @@ import {
   resumirAuditoria,
   runAuditoriaNaoEnumerados,
 } from '../../lib/marketplace/estoque/auditoriaNaoEnumerados';
-import { STOCK_SYNC_FLAG_ENV } from '../../lib/marketplace/estoque/bulkEstoquePlan';
+import {
+  STOCK_RECONCILIACAO_FLAG_ENV,
+  STOCK_SYNC_FLAG_ENV,
+  isStockReconciliacaoEnabled,
+} from '../../lib/marketplace/estoque/bulkEstoquePlan';
 import {
   type StockSweepMode,
   isSlotDaReconciliacao,
@@ -207,9 +211,6 @@ export const sweepMercadoLivreStockDaily = onSchedule(
   },
 );
 
-/** Its OWN flag, on top of the master one — see the export below. */
-export const STOCK_RECONCILIACAO_FLAG_ENV = 'MERCADO_LIVRE_STOCK_RECONCILIACAO_ENABLED';
-
 /**
  * The MONTHLY full reconciliation (flag-gated twice — module doc).
  *
@@ -227,8 +228,11 @@ export const STOCK_RECONCILIACAO_FLAG_ENV = 'MERCADO_LIVRE_STOCK_RECONCILIACAO_E
  * what makes re-sending an entire catalogue affordable, and it is why the pass
  * stamps its own `lastReconciliacaoAtUs` rather than borrowing `lastDailyAtUs`.
  *
- * Runs 03:00 America/Sao_Paulo on the 1st — clear of the 02:00 daily slot, so
- * the two never contend for a conta's caps or its state doc. Bounded per tick by
+ * Runs 03:00 America/Sao_Paulo on the 1st. ⚠️ The 02:00 daily pass can still be
+ * draining then, and a stored continuation always goes first: this tick finishes
+ * the daily one instead of starting the monthly. The next free incremental tick
+ * then starts it (`reconciliacaoMensalPendente`), and it does the same when this
+ * tick fails. Bounded per tick by
  * `maxTasksPerSweep()` plus the `continuacao` machinery, so a large catalogue
  * drains across several ticks rather than in one. Turn it on only after the
  * normal sweeps run cleanly, and turn it off alone if it costs more ML quota
@@ -237,7 +241,7 @@ export const STOCK_RECONCILIACAO_FLAG_ENV = 'MERCADO_LIVRE_STOCK_RECONCILIACAO_E
 export const sweepMercadoLivreStockReconciliacao = onSchedule(
   sweepScheduleOptions('0 3 1 * *'),
   async () => {
-    if (process.env[STOCK_RECONCILIACAO_FLAG_ENV] !== '1') {
+    if (!isStockReconciliacaoEnabled()) {
       logger.info(
         `[mercado-livre] stock sweep (reconciliacao) disabled (${STOCK_RECONCILIACAO_FLAG_ENV} != '1') — no-op`,
       );

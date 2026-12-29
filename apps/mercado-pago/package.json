@@ -4,14 +4,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "dotenv -e ../../.env.local -- next dev --port 3007",
-    "build": "dotenv -e ../../.env.local -- next build",
-    "start": "dotenv -e ../../.env.local -- next start --port 3007",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "probe:link-pagamento": "dotenv -e ../../.env.local -- tsx scripts/probe-link-pagamento.ts",
-    "clean": "rm -rf .next .turbo dist coverage"
+    "clean": "rm -rf .turbo dist coverage *.tsbuildinfo"
   },
   "dependencies": {
     "@delfrance/auth": "workspace:*",
@@ -21,19 +18,14 @@
     "@delfrance/schemas": "workspace:*",
     "firebase-admin": "catalog:",
     "firebase-functions": "catalog:",
-    "next": "16.5.1",
-    "react": "catalog:",
-    "react-dom": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@delfrance/config-eslint": "workspace:*",
     "@delfrance/config-tsconfig": "workspace:*",
     "@types/node": "catalog:",
-    "@types/react": "catalog:",
     "esbuild": "catalog:",
     "eslint": "catalog:",
-    "eslint-config-next": "catalog:",
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

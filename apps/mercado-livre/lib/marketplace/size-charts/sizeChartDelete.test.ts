@@ -4,6 +4,7 @@ import { MercadoLivreHttpError, type MercadoLivreApi } from '@delfrance/integrat
 import type { MlSizeChart } from '@delfrance/schemas';
 
 import {
+  SizeChartIdInvalidError,
   SizeChartNotFoundError,
   requestSizeChartDeletion,
   verifySizeChartDeletion,
@@ -140,7 +141,8 @@ describe('requestSizeChartDeletion', () => {
     seedDoc(db, [chart]);
     const { api, mocks } = makeApi();
 
-    await expect(requestSizeChartDeletion(deps(db, api), TAB, 'nope', NOW)).rejects.toThrow(
+    // A WELL-FORMED id this tabMedi does not hold — still a 404, not a refusal.
+    await expect(requestSizeChartDeletion(deps(db, api), TAB, '424242', NOW)).rejects.toThrow(
       SizeChartNotFoundError,
     );
     expect(mocks.deleteSizeChart).not.toHaveBeenCalled();
@@ -224,9 +226,82 @@ describe('verifySizeChartDeletion', () => {
     seedDoc(db, [chart]);
     const { api, mocks } = makeApi();
 
-    await expect(verifySizeChartDeletion(deps(db, api), TAB, 'nope')).rejects.toThrow(
+    // A WELL-FORMED id this tabMedi does not hold — still a 404, not a refusal.
+    await expect(verifySizeChartDeletion(deps(db, api), TAB, '424242')).rejects.toThrow(
       SizeChartNotFoundError,
     );
     expect(mocks.getSizeChart).not.toHaveBeenCalled();
   });
+});
+
+/* --------------------------- chart id shape ------------------------------ */
+
+describe('a chartId that is not an ML chart id', () => {
+  /** Any use of the handle fails the test: the refusal must come BEFORE a read. */
+  const dbIntocavel = new Proxy(
+    {},
+    {
+      get(_alvo, prop) {
+        throw new Error(`o Firestore foi tocado (${String(prop)}) antes da recusa`);
+      },
+    },
+  ) as unknown as Firestore;
+
+  const RECUSADOS: ReadonlyArray<[string, string]> = [
+    ['pontos e fragmento', '../users/me#'],
+    ['query', '1594439?x='],
+    ['barra', '1594439/rows'],
+    ['pontos codificados', '%2e%2e'],
+    ['barra invertida', '..\\x'],
+    ['id de linha', '1594439:1'],
+    ['letras', 'MLB1594439'],
+    ['vazio', ''],
+    ['espaço', ' 1594439'],
+    ['longo demais', '1'.repeat(25)],
+  ];
+
+  it.each(RECUSADOS)('delete refuses %s before any read or ML call', async (_rotulo, chartId) => {
+    const { api, mocks } = makeApi();
+    await expect(
+      requestSizeChartDeletion({ db: dbIntocavel, api, integracaoId: CONTA }, TAB, chartId, NOW),
+    ).rejects.toThrow(SizeChartIdInvalidError);
+    expect(mocks.deleteSizeChart).not.toHaveBeenCalled();
+    expect(mocks.getSizeChart).not.toHaveBeenCalled();
+  });
+
+  it.each(RECUSADOS)('verify refuses %s before any read or ML call', async (_rotulo, chartId) => {
+    const { api, mocks } = makeApi();
+    await expect(
+      verifySizeChartDeletion({ db: dbIntocavel, api, integracaoId: CONTA }, TAB, chartId),
+    ).rejects.toThrow(SizeChartIdInvalidError);
+    expect(mocks.deleteSizeChart).not.toHaveBeenCalled();
+    expect(mocks.getSizeChart).not.toHaveBeenCalled();
+  });
+
+  it('does not repeat the refused value', async () => {
+    const { api } = makeApi();
+    const err = await requestSizeChartDeletion(
+      { db: dbIntocavel, api, integracaoId: CONTA },
+      TAB,
+      '../users/me#',
+      NOW,
+    ).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(SizeChartIdInvalidError);
+    expect((err as Error).message).not.toContain('users');
+  });
+
+  // The near-miss half: the SAME untouchable handle proves a well-formed id gets
+  // past the check — it is the read that fails, not the refusal.
+  it.each(['1', '1594439', '1'.repeat(24)])(
+    'lets the well-formed id %s through',
+    async (chartId) => {
+      const { api } = makeApi();
+      await expect(
+        requestSizeChartDeletion({ db: dbIntocavel, api, integracaoId: CONTA }, TAB, chartId, NOW),
+      ).rejects.toThrow(/o Firestore foi tocado/);
+    },
+  );
 });

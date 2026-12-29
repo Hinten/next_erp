@@ -22,14 +22,18 @@ import {
   mercadoLivreImportarPedidoResultSchema,
   mercadoLivreRastreioResultSchema,
   respostaAuditoriaDevolucaoSchema,
+  respostaConsultaDevolucaoSchema,
   type MercadoLivreImportarPedidoInput,
   type MercadoLivreImportarPedidoResult,
   type MercadoLivreRastreioResult,
   type PedidoAuditoriaDevolucao,
+  type PedidoConsultaDevolucao,
   type RespostaAuditoriaDevolucao,
+  type RespostaConsultaDevolucao,
 } from '@delfrance/schemas';
 
 import { useAuth } from '@/lib/auth/useAuth';
+import { baseUrlDoBackend } from '@/lib/http/backendUrl';
 import { filenameFromDisposition } from '@/lib/http/filenameFromDisposition';
 
 import * as wire from './wire';
@@ -579,8 +583,9 @@ export interface MercadoLivreClient {
    * `ML_CONTA_SEM_TABELA_NORMAL`.
    *
    * `baixarPreco` allows the send to LOWER a listing's price. The produtos
-   * table's dialog starts it OFF, like the account-wide job; the ML tab's button
-   * sends it ON. Without it, a decrease skips `PRECO_ANTIGO_MAIOR`.
+   * table's dialog starts it OFF, like the account-wide job; the ML tab sends it
+   * ON only after the operator confirms the decrease it was shown. Without it, a
+   * decrease skips `PRECO_ANTIGO_MAIOR`.
    *
    * `incluirNaoPublicados` sends even when the produto is oculto (não
    * publicado) in the ERP. ⚠️ It defaults **TRUE** — the inverse of
@@ -713,6 +718,11 @@ export interface MercadoLivreClient {
   auditoriaDevolucao(input: PedidoAuditoriaDevolucao): Promise<RespostaAuditoriaDevolucao>;
   /** The operator acknowledged the audit (stamps `cienteEm`, resolves the aviso). */
   cienteAuditoriaDevolucao(input: PedidoAuditoriaDevolucao): Promise<RespostaAuditoriaDevolucao>;
+  /**
+   * Ask the marketplace about a sale with NO devolução in the ERP. The backend stores
+   * nothing. A 422 `sem-devolucao-no-canal` means the marketplace shows none.
+   */
+  consultaDevolucao(input: PedidoConsultaDevolucao): Promise<RespostaConsultaDevolucao>;
   acaoPergunta(input: {
     integracaoId: string;
     conversaId: string;
@@ -888,7 +898,8 @@ export interface MercadoLivreClient {
    * Fetch the pedido's marketplace-generated shipment label (PERM.frete.read).
    * Binary success body; error bodies are JSON and surface as a
    * `MercadoLivreClientHttpError` carrying the route's `code` (e.g. a 409
-   * `ML_INVOICE_PENDING` while the shipment hasn't received the NF-e yet).
+   * `ML_INVOICE_PENDING` while the shipment hasn't received the NF-e yet, or
+   * `ML_ETIQUETA_EM_PROCESSAMENTO` when ML has it but hasn't released the label).
    */
   etiqueta(pedidoId: string, formato: 'pdf' | 'zpl2'): Promise<MercadoLivreEtiquetaArtifact>;
   /** Carrier tracking link for the persisted pedido (PERM.frete.read). */
@@ -1265,8 +1276,8 @@ export function createMercadoLivreClient(config: {
         wire.reclamacaoAcaoResultSchema,
         input,
       ),
-    // The two audit routes (POST): the body is exactly the shared contract's
-    // three ids, rebuilt so an extra key on the caller's object never reaches
+    // The audit routes (POST): the body is exactly the shared contract's
+    // ids, rebuilt so an extra key on the caller's object never reaches
     // the backend's strict schema.
     auditoriaDevolucao: ({ integracaoId, pedidoOrigemId, entradaId }) =>
       call(ROTAS_AUDITORIA_DEVOLUCAO.mercadoLivre.auditoria, respostaAuditoriaDevolucaoSchema, {
@@ -1279,6 +1290,11 @@ export function createMercadoLivreClient(config: {
         integracaoId,
         pedidoOrigemId,
         entradaId,
+      }),
+    consultaDevolucao: ({ integracaoId, pedidoOrigemId }) =>
+      call(ROTAS_AUDITORIA_DEVOLUCAO.mercadoLivre.consulta, respostaConsultaDevolucaoSchema, {
+        integracaoId,
+        pedidoOrigemId,
       }),
     acaoPergunta: (input) =>
       call(
@@ -1386,7 +1402,14 @@ export function useMercadoLivreClient(): MercadoLivreClient | null {
   const { user } = useAuth();
   return useMemo(() => {
     if (!user) return null;
-    const baseUrl = process.env.NEXT_PUBLIC_MERCADO_LIVRE_URL ?? DEFAULT_MERCADO_LIVRE_URL;
+    // `null` when this page may not send the ID token there (an https page and
+    // a plain-http or missing URL) — see `lib/http/backendUrl.ts`.
+    const baseUrl = baseUrlDoBackend(
+      'NEXT_PUBLIC_MERCADO_LIVRE_URL',
+      process.env.NEXT_PUBLIC_MERCADO_LIVRE_URL,
+      DEFAULT_MERCADO_LIVRE_URL,
+    );
+    if (baseUrl === null) return null;
     return createMercadoLivreClient({
       baseUrl,
       getAuthToken: () => user.getIdToken(),

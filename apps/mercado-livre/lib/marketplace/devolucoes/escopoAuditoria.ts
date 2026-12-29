@@ -141,7 +141,8 @@ function localizar(
 /**
  * The orders to audit for this devolução. `pedidos` only when the match really
  * NARROWED the sale: when the returned items span every order (or the sale has only
- * one), the amounts ARE the whole sale's, and the screen has to say so.
+ * one), the amounts ARE the whole sale's, and the screen has to say so. No devolução
+ * (a consulta) is the whole sale too.
  */
 export function escopoDaDevolucao(
   pedidos: readonly PedidoMlEspelhado[],
@@ -149,6 +150,7 @@ export function escopoDaDevolucao(
 ): EscopoDaDevolucao {
   const todos = pedidos.map((p) => p.orderId);
   const vendaInteira = { orderIds: todos, escopo: ESCOPO_AUDITORIA_DEVOLUCAO.venda };
+  if (alvo.entrada === null) return vendaInteira;
   const vendas = alvo.entrada.saidasRelacionadas;
   if (!Array.isArray(vendas) || new Set(vendas).size !== 1) return vendaInteira;
   const achados = localizar(

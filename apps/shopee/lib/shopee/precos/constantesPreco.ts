@@ -34,9 +34,28 @@
  * name, its bounds and its two knobs in this same file.
  */
 import { envInt } from '@delfrance/data/admin/estoque';
+import { SHOPEE_MODEL_MAX_PER_ITEM } from '@delfrance/integrations-shopee';
 
 import { concurrentDispatches } from '../estoque/constantesEstoque';
 import { lerValvulaPreco, type ValvulaPreco } from './valvulaPreco';
+
+/* ------------------------------ the item ceiling --------------------------- */
+
+/**
+ * The most models ONE listing may have for the plan to price it. Above it the
+ * listing is refused whole, `modelos-excedem-limite`.
+ *
+ * ⚠️ NOT the size of one call: `SHOPEE_UPDATE_PRICE_MAX_MODELS` (50, the
+ * package's) bounds one `price_list`, and a listing with more changes than that
+ * is sent in PARTS (`repartirCorpoDePreco`). This one bounds the LISTING.
+ *
+ * ⚠️ **The package's number, never a copy** (100). Publish reads the same
+ * constant, and its docblock says where the 100 comes from: Shopee's API docs
+ * still say 50, so it is the best evidence there is and not a documented bound.
+ * Should a listing with more models turn up, raising it THERE is the whole
+ * change — nothing downstream assumes two parts.
+ */
+export const MODELOS_POR_ANUNCIO_MAXIMO = SHOPEE_MODEL_MAX_PER_ITEM;
 
 /* ------------------------- the three wire decisions ------------------------ */
 
@@ -281,10 +300,15 @@ export function pageLimitPreco(): number {
 const ITENS_POR_DESPACHO_MAXIMO = 10;
 
 /**
- * Listings the job SENDS per dispatch — `SHOPEE_PRICE_ITEMS_PER_DISPATCH`,
- * default 10, clamped into `[1, 10]`.
+ * The job's budget per dispatch, in LISTINGS OF UP TO 50 MODELS —
+ * `SHOPEE_PRICE_ITEMS_PER_DISPATCH`, default 10, clamped into `[1, 10]`.
  *
- * Budget arithmetic, stated rather than discovered: per item one masked
+ * ⚠️ A larger listing costs one unit per `update_price` it may need, because it
+ * is sent in parts and writes back up to twice the links: `loteDoDespacho`
+ * (`./atualizarPrecos`) weighs the queue, so ten units are ten ordinary
+ * listings or five of 51 to 100 models.
+ *
+ * Budget arithmetic, stated rather than discovered: per unit one masked
  * `precos` read, at most one `get_model_list`, one `update_price`, the link
  * write-backs and the checkpoint — a worst case of ≈ 20 s, so the
  * CEILING spends ≈ 200 s of the queue's 300 s timeout, inside the 70 % budget

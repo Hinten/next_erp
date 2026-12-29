@@ -203,6 +203,11 @@ function IncidentesManager({
       }),
     [data],
   );
+  // A return or claim the channel imported can be audited before anybody creates the
+  // devolução: the backend is then asked directly.
+  const temCasoDoCanal = (data ?? []).some(
+    (row) => claimIdDoIncidente(row.data) !== null || returnSnDoIncidente(row.data) !== null,
+  );
   const compararCom = useDevolucoesDaVenda(pedidoId, quantasDevolucoes, auditoriasGuardadas);
 
   // null = form closed; { id: null } = adding; { id, base } = editing an existing doc.
@@ -517,7 +522,9 @@ function IncidentesManager({
           </Text>
         </Stack>
         <Group gap="xs">
-          {quantasDevolucoes > 0 && <AuditarDevolucaoButton pedidoId={pedidoId} />}
+          {(quantasDevolucoes > 0 || temCasoDoCanal) && (
+            <AuditarDevolucaoButton pedidoId={pedidoId} />
+          )}
           <Button
             type="button"
             leftSection={<IconPlus size={16} />}
