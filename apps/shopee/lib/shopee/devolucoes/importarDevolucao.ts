@@ -349,6 +349,8 @@ export async function importarDevolucaoShopee(
       diario?.statusNoPush != null && status !== null && diario.statusNoPush !== status,
     revisao: previsao?.confirmado.bloco?.revisao ?? null,
     mudouAviso: previsao?.mudouAviso ?? null,
+    // ⚠️ The COUNT, never the codes.
+    codigosNovos: previsao?.codigosNovos.length ?? null,
     aviso,
     sintetica,
   });
