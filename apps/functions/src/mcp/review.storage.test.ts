@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { beforeEach, afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import sharp from 'sharp';
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
@@ -929,6 +929,10 @@ it('serves a photo migrated from the legacy ERP, and never the file an edited ur
     .toBuffer();
   // The legacy record: `media/` is in the object's name and url, not in `filepath`.
   const arquivo = async (name: string, object: string) => {
+    // The bucket is shared by every file of this suite, and one of them lists `media/`.
+    onTestFinished(async () => {
+      await bucket.file(object).delete({ ignoreNotFound: true });
+    });
     await bucket.file(object).save(bytes, { contentType: 'image/jpeg', resumable: false });
     await arquivoCollection.docRef(db, {}, name).set({
       filetype: 'image',
