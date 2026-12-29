@@ -256,10 +256,54 @@ describe('GitHub API writes', () => {
     it(`blocks ${command}`, () => match(run(command), /sent as a POST/));
   }
 
+  // A refused REST answer to a review thread says which call is allowed. The
+  // desktop app's review-comment message names the REST form, so without the
+  // hint an agent reads "may only read" and leaves the thread unanswered.
+  const HINTED_COMMAND = /`(gh api graphql -f query='mutation[^`]*)`/;
   for (const command of [
-    'gh api graphql -f query=\'mutation { resolveReviewThread(input: {threadId: "T_1"}) { thread { id } } }\'',
+    'gh api repos/o/r/pulls/1/comments/2/replies -f body=done',
+    'gh api repos/o/r/pulls/1/comments/2/replies -F body=@reply.md',
+    'gh api -X POST repos/o/r/pulls/1/comments/2/replies -f body=done',
+    'gh api --method POST /repos/o/r/pulls/1/comments/2/replies --input reply.json',
+    'gh api repos/o/r/pulls/1/comments --field body=hi --field in_reply_to=2',
+    'gh api repos/o/r/pulls/1/comments -f body=hi -F in_reply_to=2 -X POST',
+  ]) {
+    it(`points ${command} at the review thread mutations`, () => {
+      const reason = run(command);
+      match(reason, /may only read through `gh api`/);
+      match(reason, /resolveReviewThread/);
+      // The command it suggests is one the hook lets through.
+      const [, suggested] = reason.match(HINTED_COMMAND) ?? [];
+      ok(suggested, 'the refusal holds a command to copy');
+      match(suggested, /addPullRequestReviewThreadReply/);
+      deepStrictEqual(run(suggested), null);
+      deepStrictEqual(runPowerShell(suggested), null);
+    });
+  }
+
+  // Near misses: a refused write that answers no review thread gets no hint.
+  for (const command of [
+    'gh api repos/o/r/issues/1/comments -f body=hi',
+    'gh api repos/o/r/pulls/1/comments --field body=hi --field line=3',
+    'gh api -X POST repos/o/r/pulls/1/comments -f body=hi',
+    'gh api -X DELETE repos/o/r/pulls/comments/2',
+    'gh api -X PUT repos/o/r/pulls/1/merge',
+    'gh api repos/o/r/pulls/1/reviews -f event=APPROVE',
+    'gh api repos/o/r/issues/1/comments/2/replies -f body=hi',
+    'gh api repos/o/r/pulls/1/comments/2/reactions -f content=heart',
+  ]) {
+    it(`gives ${command} no review thread hint`, () => {
+      const reason = run(command);
+      match(reason, /may only read through `gh api`/);
+      ok(!/GraphQL/.test(reason), reason);
+    });
+  }
+
+  it('keeps sending a refused write that is no thread answer to the owner', () =>
+    match(run('gh api -X POST repos/o/r/issues'), /Ask the repository owner/));
+
+  for (const command of [
     "gh api graphql -F query='mutation { a }'",
-    "gh api graphql --raw-field query='mutation Resolve($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }' -F id=T_1",
     "gh api graphql --raw-field=query='mutation{a}'",
     "gh api -f query='mutation { a }' graphql",
     "gh api graphql -X POST -f query='mutation { a }'",
@@ -269,6 +313,126 @@ describe('GitHub API writes', () => {
   ]) {
     it(`blocks ${command}`, () => match(run(command), /GraphQL mutations/));
   }
+
+  // The two review-thread writes are the only GraphQL mutations an agent may run.
+  const RESOLVE = 'resolveReviewThread(input: {threadId: "T_1"}) { thread { isResolved } }';
+  const REPLY =
+    'addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: "T_1", body: "Fixed in abc123"}) { comment { url } }';
+  const MERGE = 'mergePullRequest(input: {pullRequestId: "P_1"}) { clientMutationId }';
+
+  for (const command of [
+    `gh api graphql -f query='mutation { ${RESOLVE} }'`,
+    `gh api graphql -f query='mutation { ${REPLY} }'`,
+    `gh api graphql -X POST -f query='mutation Done { a: ${REPLY} b: ${RESOLVE} }'`,
+    `gh api -f query='mutation { ${RESOLVE} }' graphql`,
+    `gh api graphql -f query='mutation{resolveReviewThread(input:{threadId:"T_1"}){thread{id}}}'`,
+    "gh api graphql --raw-field query='mutation Resolve($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }' -F id=T_1",
+    "gh api graphql -f query='mutation($thread: ID!, $body: String!) { addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) { comment { url } } }' -F thread=T_1 -f body='Fixed in abc123, it costs R$ 10'",
+    "gh api graphql -f query='mutation($thread: ID!, $body: String!) { addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) { comment { url } } }' -F thread=T_1 -F body=@reply.md",
+    // Text inside a string literal is data: a reply may quote anything.
+    'gh api graphql -f query=\'mutation { addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: "T_1", body: "the mutation { mergePullRequest } of #12 \\" } mergePullRequest {"}) { comment { url } } }\'',
+  ]) {
+    it(`allows ${command}`, () => deepStrictEqual(run(command), null));
+  }
+
+  for (const command of [
+    `gh api graphql -f query='mutation { ${MERGE} }'`,
+    // The name decides, never the alias, and one refused field refuses the call.
+    `gh api graphql -f query='mutation { resolveReviewThread: ${MERGE} }'`,
+    `gh api graphql -f query='mutation { ${RESOLVE} ${MERGE} }'`,
+    `gh api graphql -f query='mutation { ${MERGE} ${RESOLVE} }'`,
+    `gh api graphql -f query='mutation { a: ${RESOLVE} resolveReviewThread: ${MERGE} }'`,
+    // Near-miss names.
+    'gh api graphql -f query=\'mutation { unresolveReviewThread(input: {threadId: "T_1"}) { thread { id } } }\'',
+    'gh api graphql -f query=\'mutation { addPullRequestReviewComment(input: {body: "x"}) { comment { id } } }\'',
+    'gh api graphql -f query=\'mutation { addPullRequestReview(input: {pullRequestId: "P_1", event: APPROVE}) { clientMutationId } }\'',
+    'gh api graphql -f query=\'mutation { deletePullRequestReviewComment(input: {id: "C_1"}) { clientMutationId } }\'',
+    'gh api graphql -f query=\'mutation { resolvereviewthread(input: {threadId: "T_1"}) { thread { id } } }\'',
+    'gh api graphql -f query=\'mutation { resolveReviewThread2(input: {threadId: "T_1"}) { thread { id } } }\'',
+  ]) {
+    it(`blocks ${command}`, () => match(run(command), /are forbidden, except/));
+  }
+
+  for (const [command, reason] of [
+    // Text GitHub would read differently from this hook is refused unread.
+    [
+      `gh api graphql -f query='mutation { resolveReviewThread(input: {threadId: """a"b"""}) { thread { id } } mergePullRequest(input: {commitHeadline: """c"d"""}) { clientMutationId } }'`,
+      /block string/,
+    ],
+    [`gh api graphql -f query='mutation { ${RESOLVE} # done\n }'`, /holds a comment/],
+    [
+      'gh api graphql -f query=\'mutation { resolveReviewThread(input: {threadId: "T_1}) { thread { id } } }\'',
+      /unclosed string/,
+    ],
+    // One operation and nothing else.
+    [`gh api graphql -f query='mutation A { ${RESOLVE} } mutation B { ${MERGE} }'`, /one `mutation/],
+    [`gh api graphql -f query='mutation { ${RESOLVE} } query { viewer { login } }'`, /one `mutation/],
+    [
+      `gh api graphql -f query='mutation { ...F } fragment F on Mutation { ${MERGE} }'`,
+      /one `mutation/,
+    ],
+    [`gh api graphql -f query='mutation { ... on Mutation { ${MERGE} } }'`, /one `mutation/],
+    [`gh api graphql -f query='mutation { ... on Mutation { ${RESOLVE} } }'`, /one `mutation/],
+    [
+      'gh api graphql -f query=\'mutation { resolveReviewThread(input: {threadId: "T_1"}) @skip(if: false) { thread { id } } }\'',
+      /one `mutation/,
+    ],
+    [`gh api graphql -f query='mutation @live { ${RESOLVE} }'`, /one `mutation/],
+    [`gh api graphql -f query='mutation { ${RESOLVE}'`, /one `mutation/],
+    [`gh api graphql -f query='mutation { ${RESOLVE} } }'`, /one `mutation/],
+    [
+      'gh api graphql -f query=\'mutation { resolveReviewThread(input: {threadId: "T_1"}] { thread { id } } }\'',
+      /one `mutation/,
+    ],
+    ["gh api graphql -f query='mutation { }'", /one `mutation/],
+    [`gh api graphql -f query='MUTATION { ${RESOLVE} }'`, /one `mutation/],
+    [`gh api graphql -f query='{ viewer { login } } mutation { ${RESOLVE} }'`, /one `mutation/],
+    // One document, in one field.
+    [
+      `gh api graphql -f query='mutation { ${RESOLVE} }' -f query='mutation { ${MERGE} }'`,
+      /one `-f query=/,
+    ],
+    [`gh api graphql -f query='mutation { ${RESOLVE} }' 'mutation { ${MERGE} }'`, /one `-f query=/],
+    // `$` is where a double-quoted word would let the shell rewrite the text.
+    [
+      'gh api graphql -f query=\'mutation { addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: "T_1", body: "it costs $X"}) { comment { url } } }\'',
+      /string literal holds/,
+    ],
+    [
+      "gh api graphql -f query='mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }'",
+      /supply every variable/,
+    ],
+    [
+      "gh api graphql -f query='mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }' -F other=T_1",
+      /supply every variable/,
+    ],
+    [
+      "gh api graphql -f query='mutation { resolveReviewThread(input: {threadId: $}) { thread { id } } }' -F id=T_1",
+      /supply every variable/,
+    ],
+    [
+      "id=T_1; gh api graphql -f query='mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }' -F id=T_1",
+      /shell variable/,
+    ],
+    [
+      // PowerShell reads `$Id` and `$id` as one variable, so the names are folded.
+      "export id=T_1 && gh api graphql -f query='mutation($Id: ID!) { resolveReviewThread(input: {threadId: $Id}) { thread { id } } }' -F Id=T_1",
+      /shell variable/,
+    ],
+  ]) {
+    it(`blocks ${command}`, () => {
+      match(run(command), /GraphQL mutations/);
+      match(run(command), reason);
+    });
+  }
+
+  it('reads a review-thread mutation the same way from PowerShell', () => {
+    deepStrictEqual(runPowerShell(`gh api graphql -f query='mutation { ${RESOLVE} }'`), null);
+    match(
+      runPowerShell(`gh api graphql -f query='mutation { ${MERGE} }'`),
+      /are forbidden, except/,
+    );
+  });
 
   for (const command of [
     'gh api graphql -F query=@resolve.graphql',

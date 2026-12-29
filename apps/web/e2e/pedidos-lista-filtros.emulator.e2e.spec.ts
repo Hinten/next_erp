@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { ESTADO_FRETE } from '@delfrance/schemas';
+import { ESTADO_FRETE, ORIGEM_INCIDENTE, STATUS_CLAIM, TIPO_INCIDENTE } from '@delfrance/schemas';
 import { db } from '@delfrance/test-fixtures';
 import {
   cleanupPedidoFiltroFixtures,
@@ -251,6 +251,44 @@ test.describe.serial('Pedidos e2e — filtros da lista (Canal + Cliente anônimo
     } finally {
       await a.update({ freteInicial: null });
       await entrada.update({ freteInicial: null });
+    }
+  });
+
+  test('finds the sale and its return by the code on a marketplace return label', async ({
+    page,
+  }) => {
+    const pedidos = db().collection('pedidos');
+    const venda = pedidos.doc(fixtures.comClienteCanalA);
+    const entrada = pedidos.doc(fixtures.entradaComCliente);
+    const incidente = venda.collection('incidentes').doc(`${venda.id}-devolucao`);
+    const origens = (await entrada.get()).get('saidasRelacionadas') ?? [];
+    const codigo = '4' + String(Date.now()).slice(-10);
+    try {
+      await incidente.set({
+        origem: ORIGEM_INCIDENTE.pedidoMercadoLivre,
+        tipo: TIPO_INCIDENTE.devolucao,
+        // Closed, so it does not mark the shared sale as having an open return.
+        claimStatus: STATUS_CLAIM.fechada,
+        codigosDevolucao: [`${codigo}-outro`, codigo],
+      });
+      await entrada.update({ saidasRelacionadas: [venda.id] });
+
+      await page.goto('/pedidos');
+      const saidas = page.getByRole('textbox', { name: 'Buscar pedidos' });
+      await saidas.fill(codigo);
+      await saidas.press('Enter');
+      await expectRowVisible(page, venda.id);
+      await expectRowHidden(page, fixtures.comClienteCanalB);
+      await expectRowHidden(page, entrada.id);
+
+      await page.goto('/pedidos/entradas');
+      const entradas = page.getByRole('textbox', { name: 'Buscar entradas' });
+      await entradas.fill(codigo);
+      await entradas.press('Enter');
+      await expectRowVisible(page, entrada.id);
+    } finally {
+      await incidente.delete();
+      await entrada.update({ saidasRelacionadas: origens });
     }
   });
 

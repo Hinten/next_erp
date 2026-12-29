@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SUPERUSER_MASK } from '@delfrance/schemas';
 import { UPTIN_CONFIRMATION } from '@delfrance/schemas/mercado-livre';
 import { uptinPermissions } from '@/lib/marketplace/importacao/mcpUptin';
 
@@ -124,15 +125,18 @@ describe('POST /migrar-anuncio', () => {
 describe('MCP human send authorization', () => {
   const mcp = { id: '135e0ecf-aa71-435e-b53d-4f391ac2a037', revision: 3 };
   const uid = 'operator';
-  const permissions = String(uptinPermissions);
+  const permissions = String(SUPERUSER_MASK);
   const token = vi.fn(async () => 'fake');
   const mockFetch = vi.fn(async () => Response.json({ id: 42 }));
   beforeEach(() => {
     vi.stubEnv('ERP_MCP_ENABLED', '1');
-    vi.stubEnv('ERP_MCP_UID', uid);
     vi.stubGlobal('fetch', mockFetch);
     h.verifyCaller.mockResolvedValue({ caller: { uid, permissions } });
-    h.verifyIdToken.mockResolvedValue({ uid, auth_time: Math.floor(Date.now() / 1000) });
+    h.verifyIdToken.mockResolvedValue({
+      uid,
+      auth_time: Math.floor(Date.now() / 1000),
+      permissions,
+    });
     h.getUser.mockResolvedValue({ disabled: false, customClaims: { permissions } });
     h.loadContext.mockResolvedValue({
       conta: { ativo: true, user_id: 42 },
@@ -168,7 +172,8 @@ describe('MCP human send authorization', () => {
   });
   it.each([
     'disabled',
-    'owner',
+    'not a superuser login',
+    'superuser removed since the login',
     'claims',
     'revoked',
     'login',
@@ -178,7 +183,18 @@ describe('MCP human send authorization', () => {
     'seller',
   ])('refuses a failed %s check before starting', async (mode) => {
     if (mode === 'disabled') vi.stubEnv('ERP_MCP_ENABLED', '0');
-    if (mode === 'owner') vi.stubEnv('ERP_MCP_UID', 'another');
+    // Both may migrate listings, which is not enough to use the MCP.
+    if (mode === 'not a superuser login')
+      h.verifyIdToken.mockResolvedValue({
+        uid,
+        auth_time: Math.floor(Date.now() / 1000),
+        permissions: String(uptinPermissions),
+      });
+    if (mode === 'superuser removed since the login')
+      h.getUser.mockResolvedValue({
+        disabled: false,
+        customClaims: { permissions: String(uptinPermissions) },
+      });
     if (mode === 'claims')
       h.verifyCaller.mockResolvedValue({
         caller: { uid, permissions: String(PERM.integracao.write) },

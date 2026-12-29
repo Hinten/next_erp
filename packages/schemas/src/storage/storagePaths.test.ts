@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  arquivoObjectName,
   chatArquivoId,
   chatMediaPath,
   derivativeArquivoId,
@@ -249,5 +250,59 @@ describe('firebaseDownloadUrl', () => {
       'https://firebasestorage.googleapis.com/v0/b/demo-erp.appspot.com' +
         '/o/produtos%2Fp1%2Fderivatives%2Fh_200.jpeg?alt=media&token=tok-123',
     );
+  });
+});
+
+describe('arquivoObjectName', () => {
+  const urlOf = (name: string) => firebaseDownloadUrl('demo-erp.appspot.com', name, 'tok');
+  const migrated = { filepath: 'produtos', filename: HASH };
+  const uploaded = { filepath: `produtos/${PID}/originals`, filename: `${HASH}.jpg` };
+
+  it('joins the directory and the filename, or takes a root-level file as it is', () => {
+    const name = `produtos/${PID}/originals/${HASH}.jpg`;
+    expect(arquivoObjectName({ ...uploaded, url: urlOf(name) })).toBe(name);
+    expect(arquivoObjectName({ ...uploaded, url: null })).toBe(name);
+    expect(arquivoObjectName(uploaded)).toBe(name);
+    expect(arquivoObjectName({ filepath: null, filename: 'solto.jpg' })).toBe('solto.jpg');
+    expect(arquivoObjectName({ filepath: ' ', filename: 'solto.jpg' })).toBe('solto.jpg');
+  });
+
+  it('adds the media/ folder of the migrated corpus when the url names it', () => {
+    expect(arquivoObjectName({ ...migrated, url: urlOf(`media/produtos/${HASH}`) })).toBe(
+      `media/produtos/${HASH}`,
+    );
+    // Legacy already had a `media` directory of its own, nested in the same folder.
+    expect(
+      arquivoObjectName({ filepath: 'media', filename: HASH, url: urlOf(`media/media/${HASH}`) }),
+    ).toBe(`media/media/${HASH}`);
+    expect(
+      arquivoObjectName({
+        filepath: 'anexos',
+        filename: 'guia 1.pdf',
+        url: urlOf('media/anexos/guia 1.pdf'),
+      }),
+    ).toBe('media/anexos/guia 1.pdf');
+  });
+
+  it('leaves a new file in the media folder alone', () => {
+    const doc = { filepath: 'media', filename: `${HASH}.png`, url: urlOf(mediaPath(HASH, 'png')) };
+    expect(arquivoObjectName(doc)).toBe(mediaPath(HASH, 'png'));
+  });
+
+  it.each([
+    ['another file', urlOf('media/produtos/outro')],
+    ['a longer name', urlOf(`media/produtos/${HASH}0`)],
+    ['the same name in another folder', urlOf(`media/chat/${HASH}`)],
+    ['a private upload', urlOf(`mcp-staging/u1/${HASH}`)],
+    ['the path in the query only', `https://example.com/x?a=/o/media%2Fprodutos%2F${HASH}`],
+    ['no url at all', 'not a url'],
+  ])('never follows a url that names %s', (_label, url) => {
+    expect(arquivoObjectName({ ...migrated, url })).toBe(`produtos/${HASH}`);
+  });
+
+  it('answers null without a filename', () => {
+    const url = urlOf('media/produtos/x');
+    expect(arquivoObjectName({ filepath: 'produtos', filename: null, url })).toBeNull();
+    expect(arquivoObjectName({ filepath: 'produtos', filename: ' ', url })).toBeNull();
   });
 });

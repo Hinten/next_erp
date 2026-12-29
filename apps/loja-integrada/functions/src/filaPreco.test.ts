@@ -14,6 +14,7 @@ import {
 
 import { __setRelogioDoCacheParaTestes } from '../../lib/lojaIntegrada/core/contaCache';
 import { idDaTarefaPrecoLi } from '../../lib/lojaIntegrada/preco/agendadorPreco';
+import { chaveContagemEnvioPrecoLi } from '../../lib/lojaIntegrada/preco/andamentoPrecoLi';
 import type { ResultadoPrecoLi } from '../../lib/lojaIntegrada/preco/processarPreco';
 import { FakeDb, asDb, grpc } from '../../lib/lojaIntegrada/testing/fakeDb';
 import {
@@ -456,15 +457,71 @@ describe('an operator’s push saves its result, for the /produtos dialog', () =
     await expect(rodar({ data: manual, retryCount: 0, id: 't' })).rejects.toBe(erro);
   });
 
-  it('NEAR-MISS: no other origem is saved, answered or thrown', async () => {
+  describe('a send of "Atualizar preços" is COUNTED, once, at its end', () => {
+    const daAtualizacao = tarefa({
+      origem: ORIGEM_TAREFA_PRECO_LI.atualizacao,
+      tabelaNormalId: TAB_N,
+      tabelaPromocionalId: null,
+    });
+    const RESULTADO = `resultadosPrecoLojaIntegrada/${idDaTarefaPrecoLi(daAtualizacao)}`;
+    const CONTAGEM = `contagensEnvioPrecoLojaIntegrada/${chaveContagemEnvioPrecoLi(daAtualizacao)}`;
+    const contagem = () => {
+      const { atualizadaEmMs: _a, expiraEm: _e, ...resto } = fake.ler(CONTAGEM) ?? {};
+      return resto;
+    };
+
+    it('⭐ a thrown attempt counts nothing, the retry that answers counts 1, a duplicate delivery adds nothing', async () => {
+      const erro = new Error('transitória');
+      proximaExecucao(erro);
+      await expect(rodar({ data: daAtualizacao, retryCount: 0, id: 't' })).rejects.toBe(erro);
+      expect(fake.escritas).toEqual([]);
+
+      proximaExecucao({ kind: 'escrito', seguimento: 'nenhum' });
+      await rodar({ data: daAtualizacao, retryCount: 1, id: 't' });
+      expect(contagem()).toEqual({ contaId: CONTA, enviados: 1 });
+      expect(fake.ler(RESULTADO)).toMatchObject({ situacao: 'enviado', tentativa: 1, ...PRECOS });
+
+      // The same task delivered again: the store shows the price by now.
+      proximaExecucao({ kind: 'refletido' });
+      await rodar({ data: daAtualizacao, retryCount: 0, id: 't' });
+      expect(contagem()).toEqual({ contaId: CONTA, enviados: 1 });
+      expect(fake.ler(RESULTADO)).toMatchObject({ situacao: 'enviado' });
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('the LAST attempt that throws counts 1 failure, and still throws', async () => {
+      const erro = new Error('transitória');
+      proximaExecucao(erro);
+      await expect(rodar({ data: daAtualizacao, retryCount: 2, id: 't' })).rejects.toBe(erro);
+      expect(contagem()).toEqual({ contaId: CONTA, falhas: 1 });
+    });
+
+    it('two variações of one run share the counter; NEAR-MISS: a run of another minute has its own', async () => {
+      const outra = { ...daAtualizacao, produtoId: 'p-fila-preco-2' };
+      const deOutroMinuto = { ...daAtualizacao, janela: daAtualizacao.janela + 1 };
+      for (const data of [daAtualizacao, outra, deOutroMinuto]) {
+        proximaExecucao({ kind: 'escrito', seguimento: 'nenhum' });
+        await rodar({ data, retryCount: 0, id: 't' });
+      }
+      expect(contagem()).toEqual({ contaId: CONTA, enviados: 2 });
+      expect(
+        fake.ler(`contagensEnvioPrecoLojaIntegrada/${chaveContagemEnvioPrecoLi(deOutroMinuto)}`),
+      ).toMatchObject({ enviados: 1 });
+    });
+
+    it('⚠️ a count that cannot be saved is ONE WARNING, and the send is not run again', async () => {
+      fake.falharEscrita(RESULTADO, grpc(14, 'UNAVAILABLE'));
+      proximaExecucao({ kind: 'escrito', seguimento: 'nenhum' });
+      await expect(rodar({ data: daAtualizacao, retryCount: 0, id: 't' })).resolves.toBeUndefined();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(fake.ler(CONTAGEM)).toBeUndefined();
+    });
+  });
+
+  it('NEAR-MISS: no other origem is saved, answered or thrown — a send’s own `deriva` included', async () => {
     for (const data of [
       tarefa({ origem: ORIGEM_TAREFA_PRECO_LI.deriva, geracao: 1 }),
       tarefa({ origem: ORIGEM_TAREFA_PRECO_LI.publicacao, baixar: true }),
-      tarefa({
-        origem: ORIGEM_TAREFA_PRECO_LI.atualizacao,
-        tabelaNormalId: TAB_N,
-        tabelaPromocionalId: null,
-      }),
     ]) {
       expect(tarefaPrecoLiSchema.safeParse(data).success, data.origem).toBe(true);
       proximaExecucao({ kind: 'escrito', seguimento: 'nenhum' });

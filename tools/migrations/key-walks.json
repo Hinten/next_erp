@@ -179,6 +179,11 @@
       "collection": "produtos",
       "scope": "COLLECTION"
     },
+    {
+      "script": "2026-12-variacoes-preco-divergente-audit",
+      "collection": "produtos",
+      "scope": "COLLECTION"
+    },
     { "script": "2026-12-li-pagamento-chave", "collection": "pedidos", "scope": "COLLECTION" },
     {
       "script": "2026-12-li-pagamento-chave",

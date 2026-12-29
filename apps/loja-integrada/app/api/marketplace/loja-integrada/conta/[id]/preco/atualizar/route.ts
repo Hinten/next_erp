@@ -24,7 +24,10 @@
  *  5. the core: a run holding the lease ⇒ 409 `LI_RECONCILE_EM_ANDAMENTO` with its `execucaoId`;
  *     bulk price sends still queued, and no open aviso of the conta asking for this request ⇒ 409
  *     `LI_PRECO_DRENANDO` with the time; otherwise ONE enqueue ⇒ 202. At most five reads in all
- *     (conta, lease, slot, one or two aviso rows), no query, no write.
+ *     (conta, lease, slot, one or two aviso rows), no query;
+ *  6. after a 202's enqueue, ONE write: the request's progress record, which `…/atualizar/status`
+ *     answers from (`preco/andamentoPrecoLi.ts`). Contained: the run is queued whatever becomes of
+ *     it, and its first slice writes the same fields.
  *
  * ⚠️ The read switch `LOJA_INTEGRADA_CHAMADAS` is NOT a gate here, as for the stock reconcile: the
  * run's ERP side still runs with it off. The 202 reports THIS backend's copy (`chamadas`).
@@ -69,6 +72,7 @@ import {
   iniciarAtualizacaoPrecoLi,
   mensagemAtualizacaoPrecoLi,
 } from '@/lib/lojaIntegrada/preco/atualizacaoPrecoLi';
+import { anotarAtualizacaoPrecoLi } from '@/lib/lojaIntegrada/preco/andamentoPrecoLi';
 import { contaDoPrecoLi } from '@/lib/lojaIntegrada/preco/contaDoPrecoLi';
 
 export const dynamic = 'force-dynamic';
@@ -131,6 +135,17 @@ export async function POST(
       break;
   }
   const { execucaoId, atrasDaFila } = r;
+  await anotarAtualizacaoPrecoLi(
+    db,
+    { execucaoId, contaId: id },
+    {},
+    {
+      agoraMs: Date.now(),
+      avisar: (mensagem, campos) => {
+        escritorPadrao('WARNING', mensagem, campos);
+      },
+    },
+  );
   const resposta: RespostaAtualizacaoPrecoLi = respostaAtualizacaoPrecoLiSchema.parse({
     execucaoId,
     modo,

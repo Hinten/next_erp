@@ -449,9 +449,11 @@ describe('/canais/loja-integrada', () => {
     );
     expect(pedidos.textContent).toMatch(/Preço só vai para a Loja Integrada quando alguém pede/);
     expect(pedidos.textContent).toMatch(/“Atualizar preços na loja”, para a conta selecionada/);
-    // The click's answer is a queued run, never an outcome: the copy must not
-    // promise one.
-    expect(pedidos.textContent).toMatch(/a resposta do botão não diz o que mudou na loja/);
+    // The click only queues a run: the copy sends the operator to its progress card, and names the
+    // one action that has it.
+    expect(pedidos.textContent).toMatch(
+      /o andamento de “Atualizar preços na loja” aparece no painel ao lado da lista/,
+    );
     // NEAR MISS — the old sentence, false since price and stock have code here.
     expect(screen.queryByText(/não existem neste canal/)).toBeNull();
     // NEAR MISS — never again "not running" or "nothing syncs": both turn false

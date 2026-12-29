@@ -831,6 +831,20 @@
       ]
     },
     {
+      "collectionGroup": "atualizacoesPrecoLojaIntegrada",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "contaId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "pedidoEmMs",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "importacoesLojaIntegrada",
       "queryScope": "COLLECTION",
       "fields": [
@@ -2739,6 +2753,48 @@
       "queryScope": "COLLECTION_GROUP",
       "fields": [
         {
+          "fieldPath": "resolucao.frete.codRastreio",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "__name__",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "incidentes",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        {
+          "fieldPath": "resolucao.frete.codigoDevolucao",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "__name__",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "incidentes",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        {
+          "fieldPath": "codigosDevolucao",
+          "arrayConfig": "CONTAINS"
+        },
+        {
+          "fieldPath": "__name__",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "incidentes",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        {
           "fieldPath": "__name__",
           "order": "ASCENDING"
         }
@@ -4282,6 +4338,18 @@
     },
     {
       "collectionGroup": "resultadosPrecoLojaIntegrada",
+      "fieldPath": "expiraEm",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "atualizacoesPrecoLojaIntegrada",
+      "fieldPath": "expiraEm",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "contagensEnvioPrecoLojaIntegrada",
       "fieldPath": "expiraEm",
       "ttl": true,
       "indexes": []

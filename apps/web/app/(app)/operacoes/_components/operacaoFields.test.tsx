@@ -120,7 +120,7 @@ describe('operação tipo de débito picker — 03/08 blocked by SEFAZ (1289)', 
       '03 — Débitos de notas fiscais não processadas na apuração — bloqueado pela SEFAZ (1289)',
       '08 — Desenquadramento do Simples Nacional — bloqueado pela SEFAZ (1289)',
     ]);
-    // Near-miss: the other six are offered as before.
+    // Near-miss: the other seven are offered, 09 (recusa parcial) included.
     expect(opcoes.filter((o) => !disabled(o)).map((o) => o.textContent?.slice(0, 2))).toEqual([
       '01',
       '02',
@@ -128,6 +128,7 @@ describe('operação tipo de débito picker — 03/08 blocked by SEFAZ (1289)', 
       '05',
       '06',
       '07',
+      '09',
     ]);
     fireEvent.click(screen.getByRole('option', { name: /^07 — / }));
     expect(onChange).toHaveBeenCalledWith('07');
@@ -176,5 +177,13 @@ describe('operação "Auditar devolução no marketplace" switch', () => {
   it('stays visible on a saída that still holds it, so it can be turned off next to the error', () => {
     renderAuditoria({ tipo: 1, auditar: true });
     expect((screen.getByRole('switch', { name: NOME }) as HTMLInputElement).checked).toBe(true);
+  });
+});
+
+describe('operação código de atividade do Simples Nacional (NT 2026.005)', () => {
+  it('offers the codes the ERP calculates, never the Zona Franca de Manaus ones', () => {
+    const campo = operacaoStaticFields.cAtivSN;
+    expect(campo?.section).toBe('Dados gerais');
+    expect(campo?.options?.map((o) => o.value)).toEqual(['01', '02', '90']);
   });
 });

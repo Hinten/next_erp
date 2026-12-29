@@ -44,6 +44,7 @@ import { MENSAGEM_RASCUNHO_SHOPEE_PENDENTE } from '@/lib/produtos/rascunhoShopee
 interface Capturado {
   schema?: { shape: Record<string, unknown> };
   sections?: string[];
+  excludedFields?: string[];
   transientFields?: string[];
   canEdit?: boolean;
   canDelete?: boolean;
@@ -98,6 +99,7 @@ const h = vi.hoisted(() => ({
   /** One instance each, as in the app: a new one per render would rebuild every memo. */
   vazio: [] as never[],
   storage: {},
+  mcp: false,
   parentChildren: [] as { id: string; data: Record<string, unknown> }[],
   replace: vi.fn(),
   /** The server re-read of a kit's variations, after every write. */
@@ -110,6 +112,10 @@ vi.mock('@delfrance/ui', async (importOriginal) => ({
     h.captured = props;
     return null;
   },
+}));
+vi.mock('@/lib/erp-mcp/enabled', () => ({ ERP_MCP_ENABLED: true }));
+vi.mock('@/lib/erp-mcp/useErpMcp', () => ({
+  useErpMcp: () => ({ allowed: h.mcp, loading: false }),
 }));
 vi.mock('next/navigation', () => ({
   useParams: () => ({ id: 'p1' }),
@@ -335,6 +341,20 @@ describe('produtos/[id]/editar — the Amazon tab (step 9)', () => {
     expect(transientFields).toEqual(expect.arrayContaining(daTela));
     expect(fields?.amazon?.section).toBe(SECTION_AMAZON);
     expect(sections).toContain(SECTION_AMAZON);
+  });
+
+  it('shows the MCP tab only to whoever may use the MCP', () => {
+    montar();
+    expect(capturado().sections).not.toContain('Contexto MCP');
+    expect(capturado().excludedFields).toContain('contextoMcp');
+    h.mcp = true;
+    try {
+      montar();
+      expect(capturado().sections).toContain('Contexto MCP');
+      expect(capturado().excludedFields).not.toContain('contextoMcp');
+    } finally {
+      h.mcp = false;
+    }
   });
 
   it('hands the tab the produto’s family fields and the live children', () => {

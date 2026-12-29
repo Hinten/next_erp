@@ -58,7 +58,38 @@ test.describe.serial('Sign-out', () => {
     await page.waitForURL('**/inicio');
   }
 
+  type Marked = { __openedBeforeSignOut?: boolean };
+
+  /**
+   * Marks the document a tab is showing. The mark lives only as long as that
+   * document does: gone means the tab RELOADED, which a client-side redirect
+   * to /login would not do.
+   */
+  async function markDocument(page: Page): Promise<void> {
+    await page.evaluate(() => {
+      (window as Marked).__openedBeforeSignOut = true;
+    });
+  }
+
+  /**
+   * Waits until the tab shows a document loaded after {@link markDocument}.
+   *
+   * A sign-out reaches /login TWICE: first by a client-side redirect, as soon as
+   * the session ends, and then by the full page load that follows the removal of
+   * the cache and the drafts. Between the two the URL and the form already look
+   * final, but the document is about to be replaced: a `page.evaluate` running
+   * when that happens fails with "Execution context was destroyed", and a field
+   * filled in before it is empty afterwards. So nothing touches a tab after a
+   * sign-out until this has returned.
+   */
+  async function expectReloaded(page: Page): Promise<void> {
+    await page.waitForFunction(() => !('__openedBeforeSignOut' in window), undefined, {
+      timeout: 15_000,
+    });
+  }
+
   async function signOut(page: Page): Promise<void> {
+    await markDocument(page);
     // The account button is named after the signed-in e-mail.
     await page.getByRole('button', { name: email }).click();
     await page.getByRole('menuitem', { name: 'Sair', exact: true }).click();
@@ -99,6 +130,7 @@ test.describe.serial('Sign-out', () => {
 
     await signOut(page);
 
+    await expectReloaded(page);
     await expect(page).toHaveURL(/\/login$/);
     await expect(page.getByRole('button', { name: 'Entrar' })).toBeVisible();
     await expect.poll(() => firestoreCaches(page)).toEqual([]);
@@ -116,18 +148,13 @@ test.describe.serial('Sign-out', () => {
     await signIn(page);
     const second = await context.newPage();
     await expectDepositoListed(second);
-    // Lives only as long as this document does: gone means the tab RELOADED,
-    // which a client-side redirect to /login would not do.
-    await second.evaluate(() => {
-      (window as { __openedBeforeSignOut?: boolean }).__openedBeforeSignOut = true;
-    });
+    await markDocument(second);
 
     await signOut(page);
 
+    await expectReloaded(page);
     await expect(page).toHaveURL(/\/login$/);
-    await second.waitForFunction(() => !('__openedBeforeSignOut' in window), undefined, {
-      timeout: 15_000,
-    });
+    await expectReloaded(second);
     await expect(second).toHaveURL(/\/login/);
 
     await page.getByLabel('E-mail').fill(email);
@@ -171,6 +198,7 @@ test.describe.serial('Sign-out', () => {
 
     // The near-miss: with nothing left to send, the same click asks nothing.
     await signOut(page);
-    await expect(page).toHaveURL(/\/login$/, { timeout: 15_000 });
+    await expectReloaded(page);
+    await expect(page).toHaveURL(/\/login$/);
   });
 });

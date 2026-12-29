@@ -195,6 +195,10 @@ function formaPagamento(metodo: string): { forma: FormaPagamento; descricao: str
       return { forma: FORMA_PAGAMENTO.outros, descricao: 'TikTok Cartão + Saldo' };
     case 'Pix + Saldo do TikTok Shop':
       return { forma: FORMA_PAGAMENTO.outros, descricao: 'TikTok Pix + Saldo' };
+    // Buy now, pay later. Never `credito_loja`: `coberturaDoPedido` subtracts
+    // those payments from the credit of a troca's returned items (owner call).
+    case 'PayLater':
+      return { forma: FORMA_PAGAMENTO.outros, descricao: 'TikTok PayLater' };
     case 'Apple Pay':
     case 'Google Pay':
       return {

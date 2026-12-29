@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { crc32 } from '../src/crc32';
 import {
   baixarRelatorioFeedAmazon,
+  baixarTextoRelatorioAmazon,
   enviarDocumentoFeedAmazon,
   MAX_RELATORIO_FEED_BYTES,
   MAX_RELATORIO_JSON_BYTES,
@@ -821,5 +822,29 @@ describe('★ the deadlines: upload for the PUT, documento for the GET', () => {
     c.abort(new RangeError('cancelado'));
     await pronto;
     expect(estado.valor).toBe(c.signal.reason);
+  });
+});
+
+describe('baixarTextoRelatorioAmazon: the text of a Reports API document', () => {
+  const baixar = (corpo: Uint8Array, compressao: string | null = null) =>
+    baixarTextoRelatorioAmazon(URL_NEUTRA, { fetch: responde(corpo), compressao });
+
+  it('★ UTF-8 when the bytes are UTF-8, windows-1252 when they are not', async () => {
+    expect(await baixar(bytes('devolução'))).toBe('devolução');
+    expect(await baixar(Uint8Array.from([0x64, 0xe7, 0xe3, 0x6f]))).toBe('dção');
+  });
+
+  it('★ gunzips through the same verified path: a broken trailer is refused', async () => {
+    const gz = gzipSync(bytes('a\tb'));
+    expect(await baixar(gz, 'GZIP')).toBe('a\tb');
+    expect(await motivoDe(baixar(comCrc(gz, 0), 'GZIP'))).toBe('gzip-invalido');
+  });
+
+  it('refuses a foreign host before anything is fetched', async () => {
+    const f = responde(bytes('x'));
+    await motivoDe(
+      baixarTextoRelatorioAmazon('https://example.com/x', { fetch: f, compressao: null }),
+    );
+    expect(f).not.toHaveBeenCalled();
   });
 });

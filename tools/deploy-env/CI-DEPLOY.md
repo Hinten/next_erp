@@ -286,11 +286,19 @@ gcloud iam roles update functionsCiDeployer --project=<project-id> --add-permiss
 gcloud projects add-iam-policy-binding <project-id> --member="serviceAccount:github-functions-deployer@<project-id>.iam.gserviceaccount.com" --role=projects/<project-id>/roles/functionsCiDeployer --condition=None --account=<admin>
 ```
 
-Every codebase runs as the default compute service account, so the deployer may
-act as that one:
+Every codebase runs as the default compute service account, except the two
+catalog MCP functions (below), so the deployer may act as that one:
 
 ```powershell
 gcloud iam service-accounts add-iam-policy-binding <project-number>-compute@developer.gserviceaccount.com --role=roles/iam.serviceAccountUser --member="serviceAccount:github-functions-deployer@<project-id>.iam.gserviceaccount.com" --project=<project-id> --account=<admin>
+```
+
+The catalog MCP (`apps/functions/MCP.md`) runs as its own account once
+`ERP_MCP_ML_SERVICE_ACCOUNT` is set. The deployer must be able to act as it before
+that secret exists, or the storage deploy fails:
+
+```powershell
+gcloud iam service-accounts add-iam-policy-binding erp-mcp@<project-id>.iam.gserviceaccount.com --role=roles/iam.serviceAccountUser --member="serviceAccount:github-functions-deployer@<project-id>.iam.gserviceaccount.com" --project=<project-id> --account=<admin>
 ```
 
 No function runs as the App Engine default service account, but the deployer
@@ -333,6 +341,7 @@ later needs no code change.
 | `GCP_DEPLOY_SA`                                                      | `github-functions-deployer@<project-id>.iam.gserviceaccount.com`                                                                                                                                                                                                                    |
 | `FIREBASE_PROJECT_ID`                                                | `<project-id>`                                                                                                                                                                                                                                                                      |
 | `TASKS_INVOKER_SA`                                                   | the comma-separated list you export for hand deploys (App Hosting runtime SA, functions runtime SA)                                                                                                                                                                                 |
+| `ERP_MCP_ML_SERVICE_ACCOUNT`                                         | optional; the runtime account email of the catalog MCP (`apps/functions/MCP.md`). Unset, the MCP is deployed closed                                                                                                                                                                 |
 | `SHOPEE_EGRESS_PROXY_URL`, `SHOPEE_VPC_NETWORK`, `SHOPEE_VPC_SUBNET` | Shopee's static egress (`apps/shopee/EGRESS.md`); leave unset while `SHOPEE_EGRESS` is `off`                                                                                                                                                                                        |
 | `FUNCTIONS_ENV_STORAGE`                                              | content of `apps/functions/.env.deploy.<project-id>`                                                                                                                                                                                                                                |
 | `FUNCTIONS_ENV_NFE`                                                  | content of `apps/nfe/functions/.env.deploy.<project-id>`                                                                                                                                                                                                                            |

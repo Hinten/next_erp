@@ -1,5 +1,7 @@
 export {
   FUSO_FISCAL,
+  PRIMEIRA_COMPETENCIA_CGSN_190,
+  competenciaAApurar,
   competenciaAnterior,
   competenciaDe,
   formatCompetencia,
@@ -8,6 +10,7 @@ export {
   janelaRbt12,
   parseCompetencia,
   proximaCompetencia,
+  valeCgsn190,
   type Competencia,
 } from './competencia';
 export {
@@ -15,11 +18,13 @@ export {
   ANEXO_II,
   TABELAS_SIMPLES,
   TETO_SIMPLES_NACIONAL,
+  tabelaSimples,
   type AnexoSimples,
   type FaixaSimples,
 } from './tabelas';
 export {
   SEM_ALIQUOTA,
+  aliquotaDaRegra,
   aliquotaEfetiva,
   contribuicaoDaNota,
   faixaDoRbt12,
@@ -41,3 +46,30 @@ export {
   type JanelaDeReceita,
   type RegraRbt12,
 } from './inicioAtividade';
+export { C_ATIV_SN, C_ATIV_SN_LABELS, cAtivSNSchema, type CAtivSN } from './cAtivSN';
+export {
+  ALIQUOTA_EFETIVA_ANEXO_I,
+  C_ATIV_SN_CALCULADOS,
+  C_ATIV_SN_DA_FILIAL,
+  MODO_IBS_CBS_SIMPLES,
+  RECUSA_IBS_CBS_SIMPLES,
+  RECUSA_IBS_CBS_SIMPLES_LABELS,
+  RECUSA_ITEM_IBS_CBS_SIMPLES,
+  RECUSA_ITEM_IBS_CBS_SIMPLES_LABELS,
+  aliquotaCabeNoAnexoI,
+  espelharIbsCbsSimples,
+  ibsCbsSimplesDoItem,
+  modoIbsCbsSimples,
+  partilhaIbsCbsAnexoI,
+  resolverIbsCbsSimples,
+  type ConfigIbsCbsSimples,
+  type GTribSNItem,
+  type IbsCbsSimplesDaNota,
+  type IbsCbsSimplesItem,
+  type ModoIbsCbsSimples,
+  type PartilhaIbsCbs,
+  type RecusaIbsCbsSimples,
+  type RecusaItemIbsCbsSimples,
+  type ResultadoIbsCbsSimples,
+  type ResultadoItemIbsCbsSimples,
+} from './ibsCbsNaNota';

@@ -297,6 +297,21 @@ export const incidenteSchema = z
      */
     entregue: z.boolean().nullable().default(null).describe('Reclamação sobre item entregue'),
     /**
+     * Every code the marketplace gave the RETURN of this claim — shipment ids and
+     * tracking codes, normalised by `normalizarRastreio` — so an operator holding
+     * a return label can find the sale. Stamped by the channel importer (Mercado
+     * Livre: `claimDevolucao.ts`), which only ever ADDS codes.
+     *
+     * ⚠️ Not inside `resolucao`: a non-null `resolucao` reads as "resolved" on a
+     * row without `claimStatus`, and the importer overwrites `resolucao.frete`.
+     * Optional without a default, so saving an older incidente adds no key.
+     */
+    codigosDevolucao: z
+      .array(z.string())
+      .nullable()
+      .optional()
+      .describe('Códigos de envio da devolução'),
+    /**
      * ⚠️ `.nullable().optional()`, NOT `.nullable().default(null)` — the repo's
      * documented shape for "server-stamped, the client never writes it", and
      * here it is load-bearing rather than stylistic.

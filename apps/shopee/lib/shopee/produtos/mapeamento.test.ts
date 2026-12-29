@@ -1085,6 +1085,11 @@ describe('dadosLinkVariacao', () => {
     ).toBe(7);
   });
 
+  it('limpa a marca `modeloAusenteEm`: o modelo acabou de ser lido no anúncio', () => {
+    const marcado = { modeloAusenteEm: 1_700_000_000_000 };
+    expect(dadosLinkVariacao(modelo(), caminho, marcado, INTEGRACAO)?.modeloAusenteEm).toBeNull();
+  });
+
   it('dobra `model_status` para os dois valores conhecidos e nada mais', () => {
     expect(
       dadosLinkVariacao(modelo({ model_status: 'MODEL_UNAVAILABLE' }), caminho, null, INTEGRACAO)

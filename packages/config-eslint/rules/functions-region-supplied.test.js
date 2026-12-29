@@ -127,7 +127,8 @@ const KNOWN_BUILDERS = [
   '.github/workflows/ci-shopee.yml',
   '.github/workflows/ci-storage.yml',
   '.github/workflows/deploy-functions-production.yml',
-  '.github/workflows/e2e-emulator.yml',
+  // Not e2e-emulator.yml: since it shards through the engine below it only
+  // delegates, and it builds no functions bundle of its own.
   '.github/workflows/e2e-reusable.yml',
 ];
 

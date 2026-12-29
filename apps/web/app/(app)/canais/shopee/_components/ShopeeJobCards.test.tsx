@@ -254,9 +254,24 @@ describe('EnvioPrecoShopeeJobCard', () => {
 
     expect(
       await screen.findByText(
-        '7 / 30 enviados · 2 pulados · 0 falhas · 2 pausas · 1 espera pela cota diária',
+        '7 preços enviados · 2 pulados · 0 falhas · 2 pausas · 1 espera pela cota diária',
       ),
     ).not.toBeNull();
+  });
+
+  it('⭐ a run still planning never shows its planned listings as the total of its sent prices', async () => {
+    h.clientRef.current = shopeeClientFalso({
+      priceSyncStatus: vi.fn(async () => envioPreco({ planejados: 60, enviados: 180 })),
+    });
+    renderCartao(
+      <EnvioPrecoShopeeJobCard conta={CONTA} jobId="job-p" reatado={false} onDismiss={vi.fn()} />,
+    );
+
+    expect(await screen.findByText(/^180 preços enviados · /)).not.toBeNull();
+    expect(
+      screen.getByText('Um preço por variação · 60 anúncios planejados até agora'),
+    ).not.toBeNull();
+    expect(screen.queryByText(/180 \/ 60/)).toBeNull();
   });
 
   it('⭐ a PARKED run says when it resumes, in São Paulo time — never a bare spinner', async () => {
@@ -286,7 +301,7 @@ describe('EnvioPrecoShopeeJobCard', () => {
     const { unmount } = renderCartao(
       <EnvioPrecoShopeeJobCard conta={CONTA} jobId="job-p" reatado={false} onDismiss={vi.fn()} />,
     );
-    await screen.findByText(/7 \/ 30 enviados/);
+    await screen.findByText(/7 preços enviados/);
     expect(screen.queryByRole('button', { name: 'Baixar CSV' })).toBeNull();
     unmount();
 
@@ -359,7 +374,7 @@ describe('EnvioPrecoShopeeJobCard', () => {
     renderCartao(
       <EnvioPrecoShopeeJobCard conta={CONTA} jobId="job-p" reatado={false} onDismiss={vi.fn()} />,
     );
-    await screen.findByText(/7 \/ 30 enviados/);
+    await screen.findByText(/7 preços enviados/);
 
     fireEvent.click(screen.getByLabelText('Dispensar Atualização de preços de Loja Shopee'));
     await act(async () => {

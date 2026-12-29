@@ -15,10 +15,13 @@ import {
   CODIGO_RASCUNHO_SHOPEE,
   ESTADO_ANUNCIO_SHOPEE,
   INTEGRACAO_TIPO,
+  MOTIVO_RECRIACAO_SHOPEE,
+  PRECO_NA_RECRIACAO_SHOPEE,
   PUBLICACAO_EM_CURSO_SHOPEE_TTL_MS,
   TETO_ROTA_SHOPEE_MS,
   TIPO_ACAO_SUGERIDA_PUBLICACAO_SHOPEE,
   respostaItemIncertoShopeeSchema,
+  respostaRecriarVariacoesShopeeSchema,
 } from '@delfrance/schemas';
 
 import {
@@ -29,6 +32,10 @@ import {
 } from '@/lib/shopee/anuncios/errosPublicacao';
 import { CriacaoDeAnuncioIncertaError } from '@/lib/shopee/anuncios/criacaoIncerta';
 import { RecusaDeRascunhoShopeeError } from '@/lib/shopee/anuncios/rascunho';
+import {
+  RecriacaoNaoConfirmadaError,
+  type ResumoDaRecriacao,
+} from '@/lib/shopee/anuncios/recriarVariacoes';
 import {
   MSG_CONFIRMAR_CRIACAO_INCERTA_INVALIDO,
   MSG_CONFIRMAR_SEGUNDO_ANUNCIO_INVALIDO,
@@ -320,6 +327,71 @@ afterEach(() => {
   limparTaxonomiaShopee();
   __setShopeeTaxonomiaClockForTests();
   vi.restoreAllMocks();
+});
+
+describe('recriar as variações do anúncio', () => {
+  const ASSINATURA = 'a1'.repeat(32);
+
+  it('sem confirmação ⇒ 409 com o envelope ÚNICO (respostaRecriarVariacoesShopeeSchema), nunca o 422 de recusa', async () => {
+    const resumo: ResumoDaRecriacao = {
+      assinatura: ASSINATURA,
+      tiersAntes: ['Tamanho'],
+      tiersDepois: ['Tamanho', 'Cor'],
+      pausaDuranteATroca: true,
+      maxQuedaPct: 50,
+      variacoes: [
+        {
+          produtoId: FILHO,
+          antes: { nome: 'P', preco: 49.9, estoque: 10 },
+          depois: { nome: 'P / Verde', preco: 45, estoque: 0 },
+          preco: PRECO_NA_RECRIACAO_SHOPEE.autorizar,
+        },
+      ],
+    };
+    h.publicar.mockRejectedValue(
+      new RecriacaoNaoConfirmadaError({
+        produtoId: PRODUTO,
+        itemId: ITEM_ID,
+        motivo: MOTIVO_RECRIACAO_SHOPEE.confirmar,
+        resumo,
+      }),
+    );
+    semearProduto(db);
+    semearLink(db);
+
+    const res = await POST(req(corpoValido({ linkDocId: LINK }), AUTORIZADO));
+    expect(res.status).toBe(409);
+    const { error, ...corpo } = (await res.json()) as Record<string, unknown>;
+    expect(error).toContain('Nenhuma variação foi alterada');
+    // `toEqual` sobre o que o envelope LÊ: nenhum campo a mais, nenhum a menos.
+    expect(respostaRecriarVariacoesShopeeSchema.parse(corpo)).toEqual(corpo);
+    expect(corpo).toEqual({ code: 'SHOPEE_RECRIAR_VARIACOES', motivo: 'confirmar', ...resumo });
+  });
+
+  it('a assinatura e a permissão do corpo chegam ao publicador, com o limite do envio de preços', async () => {
+    h.publicar.mockResolvedValue(resultadoDouble());
+    semearProduto(db);
+    semearLink(db);
+    vi.stubEnv('SHOPEE_PRECO_MAX_QUEDA_PCT', '30');
+
+    await POST(
+      req(
+        corpoValido({ linkDocId: LINK, confirmarRecriarVariacoes: ASSINATURA, baixarPreco: true }),
+        AUTORIZADO,
+      ),
+    );
+    await POST(req(corpoValido({ linkDocId: LINK }), AUTORIZADO));
+    vi.unstubAllEnvs();
+
+    const recriacao = (n: number) =>
+      (h.publicar.mock.calls[n]?.[0] as PublicarAnuncioDeps | undefined)?.recriacao;
+    expect(recriacao(0)).toMatchObject({
+      assinatura: ASSINATURA,
+      baixarPreco: true,
+      limites: { maxQuedaPct: 30 },
+    });
+    expect(recriacao(1)).toMatchObject({ assinatura: null, baixarPreco: false });
+  });
 });
 
 describe('autenticação e corpo', () => {
@@ -1738,7 +1810,11 @@ describe('#1911 — publicar um RASCUNHO pela rota', () => {
   it('a rota mapeia os 409 por instanceof ANTES do isShopeeError (texto da fonte) — o da trava do rascunho e o da reserva do kit (#1912)', () => {
     const fonte = readFileSync(fileURLToPath(new URL('./route.ts', import.meta.url)), 'utf8');
     const shopee = fonte.indexOf('if (isShopeeError(err))');
-    for (const classe of ['ConflitoDeRascunhoShopeeError', 'ConflitoDeCriacaoDeKitShopeeError']) {
+    for (const classe of [
+      'ConflitoDeRascunhoShopeeError',
+      'ConflitoDeCriacaoDeKitShopeeError',
+      'RecriacaoNaoConfirmadaError',
+    ]) {
       const conflito = fonte.indexOf(`err instanceof ${classe}`);
       expect(conflito, classe).toBeGreaterThan(0);
       expect(conflito, classe).toBeLessThan(shopee);

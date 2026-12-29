@@ -1374,6 +1374,7 @@ async function lerPreparoDoKit(
     modelo: resolucao.modelo,
     existente: resolucao.existente,
     vinculoDeOutraFamilia: resolucao.vinculoDeOutraFamilia,
+    semPar: resolucao.semPar,
     link: resolucao.link,
     estoque: null,
   }));

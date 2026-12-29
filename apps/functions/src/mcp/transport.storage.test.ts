@@ -14,7 +14,6 @@ it('uses OAuth S256 through HTTP, including metadata, a bad verifier, tool disco
   const uid = randomUUID();
   const issuer = 'https://mcp.test';
   const redirectUri = 'http://127.0.0.1:1337/callback';
-  vi.stubEnv('ERP_MCP_UID', uid);
   vi.stubEnv('ERP_MCP_ML_SERVICE_ACCOUNT', 'mcp@demo-erp.iam.gserviceaccount.com');
   vi.stubEnv('ERP_MCP_ENABLED', '1');
   vi.stubEnv('ERP_MCP_ISSUER', issuer);
@@ -147,6 +146,29 @@ it('uses OAuth S256 through HTTP, including metadata, a bad verifier, tool disco
     expect(names).toContain('buscar_produtos');
     expect(names).not.toContain('propor_produto');
     expect(names).not.toContain('retirar_proposta');
+    // The login lost the superuser mask: refused when the request opens.
+    account.mockResolvedValueOnce({
+      uid,
+      disabled: false,
+      tokensValidAfterTime: new Date(0).toUTCString(),
+      customClaims: { permissions: String((1n << 64n) - 1n) },
+    } as unknown as UserRecord);
+    expect((await list()).status).toBe(401);
+    // The option was removed mid-session. Opening may use the answer of up to 60
+    // seconds ago, the tool never does.
+    await usuarioCollection.docRef(db, {}, uid).update({ isSuperUser: false });
+    expect((await list()).status).toBe(200);
+    const call = await list({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'buscar_produtos', arguments: { termo: 'Camiseta' } },
+    });
+    expect(await call.json()).toMatchObject({
+      result: { isError: true, content: [{ text: 'Acesso ao MCP indisponível ou revogado.' }] },
+    });
+    await usuarioCollection.docRef(db, {}, uid).update({ isSuperUser: true });
+    // The switch and the revocation are read on every request.
     await mcpRecords.control.docRef(db, {}, 'settings').update({ enabled: false });
     expect((await list()).status).toBe(401);
   } finally {

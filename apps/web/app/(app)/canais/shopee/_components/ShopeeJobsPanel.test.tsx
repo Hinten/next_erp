@@ -159,7 +159,7 @@ describe('ShopeeJobsPanel', () => {
     renderPainel({});
 
     expect(await screen.findByText(/40 encontrados/)).not.toBeNull();
-    expect(await screen.findByText(/7 \/ 30 enviados/)).not.toBeNull();
+    expect(await screen.findByText(/7 preços enviados/)).not.toBeNull();
     expect(c.massImportStatus).toHaveBeenCalledWith({
       integracaoId: 'int-1',
       jobId: 'job-guardado',
@@ -368,11 +368,11 @@ describe('ShopeeJobsPanel', () => {
       const quota =
         'A cota de chamadas da Shopee está esgotada até 15/10 00:00 — tente depois disso.';
       const { c, ledger } = renderComLedger({ flow: 'precos' });
-      expect(await screen.findByText(/7 \/ 30 enviados/)).not.toBeNull();
+      expect(await screen.findByText(/7 preços enviados/)).not.toBeNull();
 
       await falharORestart(ledger, { flow: 'precos', color: 'yellow', message: quota });
 
-      expect(screen.getByText(/7 \/ 30 enviados/)).not.toBeNull();
+      expect(screen.getByText(/7 preços enviados/)).not.toBeNull();
       expect(c.priceSyncStatus).toHaveBeenCalledWith({ integracaoId: 'int-1', jobId: 'job-i' });
       await waitFor(() => {
         expect(guardados()).toEqual([{ flow: 'precos', conta: CONTA_A, jobId: 'job-i' }]);
@@ -482,7 +482,7 @@ describe('ShopeeJobsPanel', () => {
     await waitFor(() => {
       expect(guardados()).toEqual([{ flow: 'precos', conta: CONTA_A, jobId: 'job-de-outro' }]);
     });
-    expect(screen.getAllByText(/7 \/ 30 enviados/)).toHaveLength(1);
+    expect(screen.getAllByText(/7 preços enviados/)).toHaveLength(1);
   });
 
   it('collapses to a badge carrying the card count', async () => {
