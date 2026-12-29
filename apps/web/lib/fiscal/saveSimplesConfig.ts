@@ -143,8 +143,8 @@ function mudouRemotamente(
  * The document a first-time configuration creates.
  *
  * ⚠️ Every runner-owned field starts `null` / `[]`, never a guess. An invented
- * `aliquotaEfetiva` would be published to emission as though it had been
- * apurada, and a wrong rate that LOOKS apurada is worse than an absent one.
+ * `aliquotaEfetiva` would be shown as though it had been apurada, and a wrong
+ * rate that LOOKS apurada is worse than an absent one.
  */
 function documentoInicial(args: SaveSimplesConfigArgs, agora: number): SimplesNacionalConfig {
   return {

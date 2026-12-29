@@ -7,6 +7,7 @@ import {
   C_ATIV_SN,
   RECUSA_IBS_CBS_SIMPLES,
   simplesNacionalConfigSchema,
+  type ApuracaoEstado,
   type SimplesNacionalConfig,
 } from '@delfrance/schemas';
 
@@ -73,9 +74,15 @@ describe('descreverEstado', () => {
     expect(d?.cor).toBe('green');
   });
 
+  it('no state says the calculated rate goes on the notas: only the informed one does', () => {
+    for (const estado of Object.values(APURACAO_ESTADO)) {
+      expect(descreverEstado(estado, 1)?.detalhe).not.toMatch(/aplicada|emiss|continua valendo/);
+    }
+  });
+
   // ⚠️ The load-bearing one. `incompleta` must not read as a neutral badge:
-  // the number on screen is known to be untrustworthy and the OLD rate is
-  // still the one being applied.
+  // the number on screen is known to be untrustworthy and the rate shown is
+  // still the OLD one.
   describe('incompleta — a warning, not information', () => {
     it('is red, not a neutral colour', () => {
       expect(descreverEstado(APURACAO_ESTADO.incompleta, 3)?.cor).toBe('red');
@@ -98,9 +105,9 @@ describe('descreverEstado', () => {
       );
     });
 
-    it('says the previous rate still applies', () => {
+    it('says the rate shown is still the previous one', () => {
       expect(descreverEstado(APURACAO_ESTADO.incompleta, 1)?.detalhe).toMatch(
-        /anterior continua valendo/,
+        /continua sendo a anterior/,
       );
     });
 
@@ -210,7 +217,7 @@ describe('SimplesNacionalPanel — the three query states stay distinct', () => 
     return waitFor(() => {
       expect(screen.getByText(/simples nacional ainda não configurado/i)).toBeTruthy();
       expect(screen.getByRole('button', { name: /criar configuração/i })).toBeTruthy();
-      expect(screen.queryByText(/alíquota vigente/i)).toBeNull();
+      expect(screen.queryByText(/apuração do mês publicada/i)).toBeNull();
       expect(screen.queryByText(/apuração incompleta/i)).toBeNull();
     });
   });
@@ -252,7 +259,7 @@ describe('SimplesNacionalPanel — the three query states stay distinct', () => 
       expect(screen.getByRole('button', { name: /^salvar$/i })).toBeTruthy();
     });
     expect(screen.queryByText(/ainda não configurado/i)).toBeNull();
-    expect(screen.getByText(/alíquota vigente/i)).toBeTruthy();
+    expect(screen.getByText(/apuração do mês publicada/i)).toBeTruthy();
     expect(screen.getByText('2026-08')).toBeTruthy();
   });
 });
@@ -272,6 +279,7 @@ describe('situacaoIbsCbs — what the settings mean for the NF-e', () => {
         rbt12: 1_000_000,
         ...over,
       },
+      apuracao: null,
       emitirReformaTributaria: false,
       mesAtual: '2027-03',
       ...resto,
@@ -304,6 +312,43 @@ describe('situacaoIbsCbs — what the settings mean for the NF-e', () => {
     const velha = situacao({}, { mesAtual: '2027-04' });
     expect(velha).toMatchObject({ recusas: [], avisos: [expect.stringContaining('é de 2027-03')] });
     expect(situacao({ competenciaAliquotaDeclarada: null })?.avisos).toHaveLength(1);
+  });
+
+  describe('against what the monthly job calculated', () => {
+    const publicada = {
+      estadoApuracao: APURACAO_ESTADO.vigente,
+      competencia: '2027-03',
+      aliquotaEfetiva: 0.0912,
+    };
+    const avisosCom = (
+      apuracao: Partial<typeof publicada> | { estadoApuracao: ApuracaoEstado },
+      over: Parameters<typeof situacao>[0] = {},
+    ) => situacao(over, { apuracao: { ...publicada, ...apuracao } })?.avisos;
+
+    it('warns when both are of the same month and differ, naming the one the nota states', () => {
+      expect(avisosCom({})).toEqual([
+        expect.stringMatching(/2027-03 é 9,1200%, e a informada é 8,4500%.*leva a informada/),
+      ]);
+      // The smallest difference that can be typed.
+      expect(avisosCom({ aliquotaEfetiva: 0.084501 })).toHaveLength(1);
+    });
+
+    it('is quiet when they are the same at the precision the field holds', () => {
+      expect(avisosCom({ aliquotaEfetiva: 0.0845 })).toEqual([]);
+      expect(avisosCom({ aliquotaEfetiva: 0.08450000004 })).toEqual([]);
+    });
+
+    it('does not compare another month, nor a rate that was not published', () => {
+      expect(avisosCom({ competencia: '2027-02' })).toEqual([]);
+      expect(avisosCom({ estadoApuracao: APURACAO_ESTADO.aguardandoAutorizacao })).toEqual([]);
+      expect(avisosCom({}, { aliquotaDeclarada: null })).toEqual([]);
+    });
+
+    it('an incomplete revenue cannot rule band 6 out', () => {
+      expect(avisosCom({ estadoApuracao: APURACAO_ESTADO.incompleta })).toEqual([
+        expect.stringContaining('não passou de R$ 3.600.000,00'),
+      ]);
+    });
   });
 
   it('near-miss: exactly R$ 3.600.000 is still band 5', () => {
@@ -345,6 +390,21 @@ describe('SimplesNacionalPanel — IBS/CBS on the NF-e', () => {
       enviarIbsCbsNaNfe: true,
       ultimaModificacao: Date.now(),
     });
+  });
+
+  it('shows the difference from the calculated rate, read from the stored document', async () => {
+    const { chave } = await abrir({
+      aliquotaDeclarada: 0.0845,
+      competenciaAliquotaDeclarada: '2027-03',
+      estadoApuracao: APURACAO_ESTADO.vigente,
+      competencia: '2027-03',
+      aliquotaEfetiva: 0.0912,
+    });
+    expect(screen.queryByText(/confira antes de emitir/i)).toBeNull();
+    fireEvent.click(chave);
+    expect(screen.getByText(/a informada é 8,4500%/)).toBeTruthy();
+    // It warns; the nota still goes out.
+    expect(salvar().disabled).toBe(false);
   });
 
   it('cannot be saved in a state that would stop every nota', async () => {

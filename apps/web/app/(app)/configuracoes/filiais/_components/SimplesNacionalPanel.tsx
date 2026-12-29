@@ -7,7 +7,8 @@
  * Three parts, and the split of the first two is the point:
  *
  *   1. **What the operator sets** — anexo, the alíquota the accountant
- *      informed, and whether the monthly runner may PUBLISH what it computes.
+ *      informed (the only one the NF-e states), and whether the monthly runner
+ *      may PUBLISH what it computes, which is there to check that one.
  *   2. **What the runner computed** — RBT12, faixa, alíquota efetiva,
  *      competência and the two note counters. Read-only here: the runner is
  *      their single writer, which is what keeps sibling filiais of one CNPJ
@@ -21,7 +22,7 @@
  *
  * ⚠️ The panel's real job is making `estadoApuracao` legible. `incompleta` is
  * not a neutral badge — it means the RBT12 could not be read in full, so the
- * previous rate still stands. Firestore's `sum()` skips a document missing the
+ * rate shown is still the previous one. Firestore's `sum()` skips a document missing the
  * summed field in SILENCE, so an unreadable note would otherwise shrink revenue,
  * lower the faixa and under-declare the tax with every job reporting success.
  * Saying so on screen is the human half of that guard.
@@ -124,7 +125,10 @@ export function campoParaAliquota(percentual: number | null): number | null {
  *
  * ⚠️ `incompleta` is a WARNING, not information. It is the one state where the
  * number on screen is known to be untrustworthy, and the operator has to
- * understand that the previous rate is still the one being applied.
+ * understand that the rate shown is still the previous one.
+ *
+ * None of these texts may say the calculated rate goes on the NF-e: it does not
+ * (`resolverIbsCbsSimples` reads only `aliquotaDeclarada`).
  */
 export function descreverEstado(
   estado: ApuracaoEstado | null,
@@ -134,8 +138,8 @@ export function descreverEstado(
     case APURACAO_ESTADO.vigente:
       return {
         cor: 'green',
-        titulo: 'Alíquota vigente',
-        detalhe: 'A apuração do mês foi publicada e é a alíquota aplicada às emissões.',
+        titulo: 'Apuração do mês publicada',
+        detalhe: 'Use a alíquota calculada para conferir a informada pela contabilidade.',
       };
     case APURACAO_ESTADO.incompleta:
       return {
@@ -143,8 +147,8 @@ export function descreverEstado(
         titulo: 'Apuração incompleta — a alíquota NÃO foi atualizada',
         detalhe:
           `${notasIlegiveis ?? 0} nota(s) da janela de 12 meses não puderam ser lidas, então a ` +
-          'RBT12 está incompleta e uma receita menor daria uma faixa menor. A alíquota anterior ' +
-          'continua valendo até que essas notas sejam recuperadas.',
+          'RBT12 está incompleta e uma receita menor daria uma faixa menor. A alíquota calculada ' +
+          'continua sendo a anterior até que essas notas sejam recuperadas.',
       };
     case APURACAO_ESTADO.aguardandoAutorizacao:
       return {
@@ -152,7 +156,7 @@ export function descreverEstado(
         titulo: 'Calculada, aguardando autorização',
         detalhe:
           'A apuração rodou e está registrada, mas o recálculo automático está desligado — ' +
-          'ligue-o abaixo para que ela passe a ser a alíquota aplicada.',
+          'ligue-o abaixo para que a alíquota calculada seja atualizada aqui.',
       };
     case APURACAO_ESTADO.foraDoRegime:
       return {
@@ -182,11 +186,16 @@ export interface SituacaoIbsCbs {
 /** What the current values mean for the NF-e, or `null` with the switch off. */
 export function situacaoIbsCbs(args: {
   config: ConfigIbsCbsSimples & { competenciaAliquotaDeclarada: string | null };
+  /** What the monthly runner stored; `null` = no document yet. */
+  apuracao: Pick<
+    SimplesNacionalConfig,
+    'estadoApuracao' | 'competencia' | 'aliquotaEfetiva'
+  > | null;
   emitirReformaTributaria: boolean;
   /** `YYYY-MM` of today. */
   mesAtual: string;
 }): SituacaoIbsCbs | null {
-  const { config, emitirReformaTributaria, mesAtual } = args;
+  const { config, apuracao, emitirReformaTributaria, mesAtual } = args;
   const r = resolverIbsCbsSimples({
     config,
     emitirReformaTributaria,
@@ -201,6 +210,23 @@ export function situacaoIbsCbs(args: {
   } else if (mes !== mesAtual) {
     avisos.push(
       `A alíquota informada é de ${mes} e estamos em ${mesAtual}. As notas continuam saindo com ela até você informar a deste mês.`,
+    );
+  }
+  // Only a published apuração has its own rate and month; in the other states
+  // the stored rate is still an older one.
+  const calculada =
+    apuracao?.estadoApuracao === APURACAO_ESTADO.vigente && apuracao.competencia === mes
+      ? aliquotaParaCampo(apuracao.aliquotaEfetiva)
+      : null;
+  const informada = aliquotaParaCampo(config.aliquotaDeclarada);
+  if (calculada != null && informada != null && calculada !== informada) {
+    avisos.push(
+      `A alíquota calculada para ${mes} é ${percentual4(calculada)}, e a informada é ${percentual4(informada)}. A nota leva a informada: confira com a contabilidade.`,
+    );
+  }
+  if (apuracao?.estadoApuracao === APURACAO_ESTADO.incompleta) {
+    avisos.push(
+      'A receita de 12 meses calculada está incompleta e pode ser maior: confirme com a contabilidade que ela não passou de R$ 3.600.000,00.',
     );
   }
   return {
@@ -284,6 +310,7 @@ export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
       competenciaAliquotaDeclarada: competenciaValue,
       rbt12: base?.rbt12 ?? null,
     },
+    apuracao: base,
     emitirReformaTributaria: nfeCfgQuery.data?.emitirReformaTributaria ?? false,
     mesAtual,
   });
@@ -386,6 +413,10 @@ export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
 
       <Stack gap="xs">
         <Title order={5}>Apuração</Title>
+        <Text size="xs" c="dimmed">
+          Valores calculados pelo sistema, só para conferência. A NF-e leva sempre a alíquota
+          informada pela contabilidade, abaixo.
+        </Text>
         <Group gap="lg">
           <Text size="sm" c="dimmed">
             RBT12:{' '}
@@ -458,7 +489,7 @@ export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
         */}
         <DecimalInput
           label="Alíquota informada pela contabilidade (%)"
-          description="Vai na NF-e quando o envio do IBS/CBS está ligado. Também é usada quando ainda não há 12 meses de histórico apurável, e para conferir o valor calculado."
+          description="É a que vai na NF-e quando o envio do IBS/CBS está ligado. A calculada acima serve para conferir esta."
           value={aliquotaValue}
           onChange={setAliquota}
           disabled={!canWrite}
@@ -480,7 +511,7 @@ export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
         />
         <Switch
           label="Recalcular automaticamente"
-          description="Autoriza a apuração mensal a publicar a alíquota que calcular. Desligado, ela apura e registra, mas não altera a alíquota aplicada."
+          description="Autoriza a apuração mensal a atualizar a alíquota calculada acima. Desligado, ela apura e registra, mas não a atualiza. Não muda a alíquota que vai na NF-e."
           checked={recalculoValue}
           onChange={(e) => setRecalculo(e.currentTarget.checked)}
           disabled={!canWrite}
@@ -497,7 +528,7 @@ export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
         </Text>
         <Switch
           label="Enviar IBS/CBS do Simples na NF-e"
-          description="Ligue só em 2027 e confira a primeira nota. Devoluções copiam os valores da nota de venda."
+          description="Ligue só em 2027 e confira a primeira nota. Devoluções copiam os valores da nota de venda, mesmo depois de desligar."
           checked={enviarIbsCbsValue}
           onChange={(e) => setEnviarIbsCbs(e.currentTarget.checked)}
           disabled={!canWrite}

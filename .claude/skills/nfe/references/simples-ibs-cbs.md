@@ -73,7 +73,8 @@ Both screens exist: the filial's **Simples Nacional** tab and the operação's "
 gerais". The tab judges the values with the emission's own rule
 (`situacaoIbsCbs` → `resolverIbsCbsSimples`) and does not save a state that would
 stop every sale; a rate from another month only warns, because the PGDAS-D prevails
-over the nota (art. 38-A §2-A). `saveSimplesConfig` judges the merged document again
+over the nota (art. 38-A §2-A). For the same reason a published apuração that
+disagrees with the informed rate of the same month only warns. `saveSimplesConfig` judges the merged document again
 inside its transaction, and `saveNfeConfig` does not turn the Reforma Tributária on
 while this switch is on.
 

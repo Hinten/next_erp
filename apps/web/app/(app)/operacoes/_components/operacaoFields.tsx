@@ -411,7 +411,7 @@ export const operacaoStaticFields: Record<string, FieldConfig> = {
     hint:
       'Só para filial do Simples que envia IBS/CBS na NF-e (NT 2026.005). Vazio usa o código da ' +
       'filial. Use 90 numa operação não tributável (remessa, brinde). Numa entrada que não é ' +
-      'devolução é obrigatório: normalmente 90.',
+      'devolução, o 90 é obrigatório.',
     options: C_ATIV_SN_CALCULADOS.map((codigo) => ({
       value: codigo,
       label: `${codigo} — ${C_ATIV_SN_LABELS[codigo]}`,
