@@ -465,9 +465,9 @@ describe('two variations with one combination', () => {
   describe('a value the type still asks a part of', () => {
     const PARTES = { value: texto, medida: texto, sistema: texto };
     /** `tamanho` has parts, and the type has these rules about them. */
-    const comRegras = (regras: Objeto, atributo = 'tamanho'): Objeto => {
+    const comRegras = (regras: Objeto, atributo = 'tamanho', daLista: Objeto = {}): Objeto => {
       const { items } = lista(PARTES);
-      const partido = { type: 'array', items: { ...items, ...regras } };
+      const partido = { ...daLista, type: 'array', items: { ...items, ...regras } };
       return { ...ESQUEMA, properties: { ...ESQUEMA.properties, [atributo]: partido } };
     };
     const VALOR = comRegras({ required: ['value'] });
@@ -494,12 +494,7 @@ describe('two variations with one combination', () => {
       // One row is finished, and the other is not.
       expect(lidas(VALOR, { tamanho: [{ value: 'P' }, { sistema: 'BR' }] })).toEqual([]);
       // What is missing is one more item: of the axis, or of a list inside it.
-      const doisItens = comRegras({});
-      const { tamanho } = doisItens.properties as Record<string, Objeto>;
-      const comDois = {
-        ...doisItens,
-        properties: { ...ESQUEMA.properties, tamanho: { ...tamanho, minItems: 2 } },
-      };
+      const comDois = comRegras({}, 'tamanho', { minItems: 2 });
       expect(lidas(comDois, { tamanho: [{ value: 'P' }] })).toEqual([]);
       expect(lidas(comDois, { tamanho: [{ value: 'P' }, { value: 'M' }] })).toEqual(REPETIDAS);
       const notas = comRegras({
@@ -530,6 +525,12 @@ describe('two variations with one combination', () => {
       const comNota = comRegras({ properties: { ...PARTES, nota } });
       const outraLingua = [{ value: 'a' }, { sistema: 'US', ...EN }];
       expect(lidas(comNota, { tamanho: [{ value: 'P', nota: outraLingua }] })).toEqual(REPETIDAS);
+      // What only warns asks for nothing: Amazon MAY want one more.
+      const talvez = { minUniqueItems: 2, selectors: ['sistema'] };
+      expect(lidas(comRegras({}, 'tamanho', talvez), inteiro)).toEqual(REPETIDAS);
+      expect(lidas(comRegras({}, 'codigo', talvez), { codigo: [{ value: '1' }] })).toEqual(
+        REPETIDAS,
+      );
       // There, and refused.
       const curto = comRegras({ properties: { ...PARTES, value: { ...texto, maxLength: 1 } } });
       expect(lidas(curto, { tamanho: [{ value: 'PP' }] })).toEqual(REPETIDAS);

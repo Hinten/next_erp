@@ -139,7 +139,10 @@ function aPreencher(
   atributos: ReadonlySet<string>,
 ): readonly CaminhoFichaAmazon[] {
   const { avaliacao, conferidos, projecao } = ficha;
-  const erros = avaliacao.erros.filter(({ caminho }) => atributos.has(String(caminho[0])));
+  // A warning only says what Amazon may ask for.
+  const erros = avaliacao.erros.filter(
+    ({ caminho, nivel }) => nivel === N.erro && atributos.has(String(caminho[0])),
+  );
   if (erros.length === 0) return [];
   return problemasLocaisAmazon({
     ...{ chave, projecao, ficha: { valores: conferidos, ilegiveis: [] } },
