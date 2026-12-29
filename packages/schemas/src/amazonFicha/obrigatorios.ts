@@ -35,12 +35,22 @@ export interface AvaliacaoFichaAmazon extends ResultadoFichaAmazon {
   readonly obrigatorios: ReadonlyMap<string, ObrigatorioAmazon>;
 }
 
-/** The whole answer about a draft, from ONE walk. Never throws. */
+/**
+ * The whole answer about a draft, from ONE walk. Never throws. `desconhecidos`: the attributes whose
+ * value is not known yet. Nothing is said about them, nor by a condition that depends on them. In the
+ * browser, `pendentesDoEnvioAmazon`; on the server, none.
+ */
 export function avaliarFichaAmazon(
   esquema: Readonly<Record<string, unknown>>,
   valores: Readonly<Record<string, unknown>>,
+  desconhecidos?: ReadonlySet<string>,
 ): AvaliacaoFichaAmazon {
-  const { obrigatorios: causas, ...resultado } = percorrerFichaAmazon(esquema, valores);
+  const { obrigatorios: causas, ...resultado } = percorrerFichaAmazon(
+    esquema,
+    valores,
+    true,
+    desconhecidos,
+  );
   const obrigatorios = new Map<string, ObrigatorioAmazon>();
   for (const [nome, porCausaDe] of causas) {
     const sempre = porCausaDe.length === 0;

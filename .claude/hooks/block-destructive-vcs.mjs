@@ -6,7 +6,8 @@
 // prefixes. This hook is the order-independent backstop for force-pushes,
 // history rewriting, destructive branch operations, direct mutation of
 // `main` and `production`, PR merges, workflow dispatches, secret
-// and variable changes, and writes made through `gh api`.
+// and variable changes, and writes made through `gh api`. The one exception
+// is answering and resolving a pull request review thread.
 //
 // It guards against accidents and against the command shapes an agent types
 // by habit. It is not a sandbox: the branch rulesets on GitHub are the control
@@ -960,7 +961,124 @@ function parseGhApi(args) {
   return parsed;
 }
 
-function dangerousGhApi(args) {
+// The only GraphQL writes an agent may make (repository owner's decision):
+// answering a pull request review thread and resolving one. Neither has a
+// `gh pr` command, so `gh api graphql` is the one way to do them.
+const GH_ALLOWED_MUTATIONS = new Set(['addPullRequestReviewThreadReply', 'resolveReviewThread']);
+const GRAPHQL_MUTATION_REFUSED =
+  'GraphQL mutations through `gh api graphql` are forbidden, except answering a pull request review thread (`addPullRequestReviewThreadReply`) and resolving one (`resolveReviewThread`).';
+const GRAPHQL_MUTATION_UNCHECKED =
+  'GraphQL mutations through `gh api graphql` are checked field by field, and this one cannot be: ';
+const GRAPHQL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const GRAPHQL_CLOSERS = new Map([
+  ['(', ')'],
+  ['{', '}'],
+  ['[', ']'],
+]);
+
+/**
+ * Null when the call is one mutation whose every root field is in
+ * GH_ALLOWED_MUTATIONS, else the reason it is refused.
+ *
+ * The text is read as GitHub reads it or not at all: one `query` field and no
+ * loose word, one operation, no fragment, no directive and no comment outside
+ * the argument lists and selection sets, which are skipped as balanced groups.
+ * A root field is judged by its name, never by its alias.
+ *
+ * This file sees a word after the shell removed its quotes, so it cannot tell
+ * `'… $id …'` from `"… $id …"`, which the shell fills in. So a `$` inside a
+ * string literal is refused, every `$name` must be a variable the call
+ * supplies with `-f` or `-F`, and it must not be a variable this command line
+ * itself sets. A block string is refused too: its quotes pair differently
+ * from the single-line strings blanked here, so text after one could hide.
+ */
+function reviewThreadMutationRefusal(queries, positionals, fields, variables) {
+  const unchecked = (why) => GRAPHQL_MUTATION_UNCHECKED + why;
+  if (queries.length !== 1 || positionals.length !== 1) {
+    return unchecked('pass the whole document as one `-f query=…` value.');
+  }
+  const [query] = queries;
+  if (query.includes('"""')) {
+    return unchecked('it holds a block string; pass the text as a variable (`-f body=…`).');
+  }
+  const blanked = query.replace(/"(?:[^"\\\n]|\\.)*"/g, '""');
+  if (blanked.split('$').length !== query.split('$').length) {
+    return unchecked(
+      'a string literal holds `$`; pass that text as a variable (`-f body=…`) and name it in the query.',
+    );
+  }
+  const tokens =
+    blanked
+      .replaceAll(',', ' ')
+      .match(/""|\.\.\.|[A-Za-z_][A-Za-z0-9_]*|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\S/g) ?? [];
+  const known = (token) =>
+    token === '""' ||
+    token === '...' ||
+    GRAPHQL_NAME.test(token) ||
+    /^-?\d/.test(token) ||
+    '{}()[]:!$=@'.includes(token);
+  if (!tokens.every(known)) {
+    return unchecked('it holds a comment, an unclosed string or a character GraphQL does not use.');
+  }
+
+  let at = 0;
+  const name = () => (GRAPHQL_NAME.test(tokens[at] ?? '') ? tokens[at++] : null);
+  /** Step over the group opened at `at`; false when its brackets do not pair up. */
+  const skipGroup = () => {
+    const closers = [];
+    do {
+      const token = tokens[at++];
+      if (token === undefined) return false;
+      if (GRAPHQL_CLOSERS.has(token)) closers.push(GRAPHQL_CLOSERS.get(token));
+      else if (token === ')' || token === '}' || token === ']') {
+        if (closers.pop() !== token) return false;
+      }
+    } while (closers.length > 0);
+    return true;
+  };
+
+  const shape = unchecked('write it as one `mutation { … }` operation and nothing else.');
+  if (tokens[at++] !== 'mutation') return shape;
+  name();
+  if (tokens[at] === '(' && !skipGroup()) return shape;
+  if (tokens[at++] !== '{') return shape;
+  let rootFields = 0;
+  while (tokens[at] !== '}') {
+    const first = name();
+    if (first === null) return shape;
+    let field = first;
+    if (tokens[at] === ':') {
+      at++;
+      field = name();
+      if (field === null) return shape;
+    }
+    if (!GH_ALLOWED_MUTATIONS.has(field)) return GRAPHQL_MUTATION_REFUSED;
+    if (tokens[at] === '(' && !skipGroup()) return shape;
+    if (tokens[at] === '{' && !skipGroup()) return shape;
+    rootFields++;
+  }
+  at++;
+  if (rootFields === 0 || at !== tokens.length) return shape;
+
+  const supplied = new Set(
+    fields.map((field) => field.split('=')[0]).filter((key) => key !== 'query'),
+  );
+  for (let index = 0; index < tokens.length; index++) {
+    if (tokens[index] !== '$') continue;
+    const variable = tokens[index + 1] ?? '';
+    if (!GRAPHQL_NAME.test(variable) || !supplied.has(variable)) {
+      return unchecked(`supply every variable with \`-f\` or \`-F\` (\`$${variable}\` is not).`);
+    }
+    if (variables.has(variable.toLowerCase())) {
+      return unchecked(
+        `\`$${variable}\` is also a shell variable this command line sets; give the GraphQL variable another name.`,
+      );
+    }
+  }
+  return null;
+}
+
+function dangerousGhApi(args, variables) {
   const { help, methods, fields, inputs, positionals } = parseGhApi(args);
   if (help) return null;
 
@@ -991,7 +1109,7 @@ function dangerousGhApi(args) {
       .replace(/"(?:[^"\\\n]|\\.)*"/g, '""')
       .replace(/#[^\n]*/g, '');
     if (/\bmutation\b/i.test(text)) {
-      return 'GraphQL mutations through `gh api graphql` are forbidden; agents may only run read-only queries.';
+      return reviewThreadMutationRefusal(queries, positionals, fields, variables);
     }
     return null;
   }
@@ -1005,9 +1123,9 @@ function dangerousGhApi(args) {
   return null;
 }
 
-function dangerousGh(words) {
+function dangerousGh(words, variables) {
   const args = words.slice(skipOptions(words, 1, GH_GLOBAL_VALUE_FLAGS));
-  if (args[0] === 'api') return dangerousGhApi(args.slice(1));
+  if (args[0] === 'api') return dangerousGhApi(args.slice(1), variables);
 
   // The command path, wherever its flags sit: `gh pr -R o/r merge 1` is `pr merge`.
   const [group, action] = withoutFlagValues(args, GH_GLOBAL_VALUE_FLAGS).filter(
@@ -1093,7 +1211,7 @@ function dangerousCommand(command, context, dialect) {
       const reason = dangerousGit(words, context);
       if (reason) return reason;
     } else if (executable === 'gh') {
-      const reason = dangerousGh(words);
+      const reason = dangerousGh(words, context.variables);
       if (reason) return reason;
     }
   }
