@@ -30,9 +30,8 @@ export interface LojaIntegradaTabProps {
  * The produto editor's **Loja Integrada** tab (master plan step 11, edit screen only): one listing
  * card per ACTIVE store. Nothing is read until the tab is first opened.
  *
- * Every click acts at once, in the store or on the links, and none waits for the produto's save. So
- * the tab registers no flush and is not a persistent section: hidden, its cards stop polling, and
- * they read again when it shows.
+ * No click waits for the produto's save, so the tab registers no flush and is not a persistent
+ * section: hidden, its cards stop polling, and they read again when it shows.
  */
 export function LojaIntegradaTab({ produtoId, ...resto }: LojaIntegradaTabProps) {
   return (
