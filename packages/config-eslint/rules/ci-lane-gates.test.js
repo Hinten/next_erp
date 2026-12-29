@@ -130,6 +130,11 @@ const LANES = {
       { id: 'emulator-2', check: 'emulator-2 / e2e', class: 'required' },
       { id: 'emulator-3', check: 'emulator-3 / e2e', class: 'required' },
       { id: 'emulator-4', check: 'emulator-4 / e2e', class: 'required' },
+      // The fifth part of the same partition: theme-readability.emulator, carved
+      // out with `grep` (the shards carry the same value as `grep_invert`). It is
+      // 4 tests and a fifth of the lane's test time, so in a count-balanced shard
+      // it made that job 9.9 min against 4.2 for the others. Assertion 5e.
+      { id: 'emulator-theme', check: 'emulator-theme / e2e', class: 'required' },
       // apps/whatsapp's `*.firestore.test.ts` (vitest.firestore.config.ts), on a
       // Firestore emulator of its own. This lane is their only runner.
       {
@@ -1373,6 +1378,147 @@ describe('CI lanes always report', () => {
       shardedLanes,
       'a lane declares `shard:` but produced no shard jobs — detection and parsing disagree.',
     ).toEqual(declaresShard);
+  });
+
+  // ------------------------------------------------------------------
+  // 5e. A `grep` carve-out and the jobs it is cut from are a PARTITION.
+  // ------------------------------------------------------------------
+  it('a grep carve-out is excluded from every sibling job by the identical pattern', () => {
+    // WHY THIS EXISTS. `--shard` balances by test COUNT, so one spec that is a
+    // fifth of a lane's test time makes its shard the lane's wall clock
+    // (e2e-emulator: 9.9 min against 4.2, run 52583602002). The fix is a job that
+    // runs ONLY that spec (`grep: R`) while every other job of the same selection
+    // excludes it (`grep_invert: R`). With the SAME R the two halves are a
+    // partition whatever R matches. With two different values, or a sibling that
+    // forgot `grep_invert`, a spec runs twice — or, the silent one, in NO job
+    // while every job reports green.
+    const value = (block, key) => {
+      const hit = new RegExp(`^\\s+${key}\\s*:\\s*(.+?)\\s*$`, 'm').exec(stripComments(block));
+      return hit ? hit[1].replace(/^['"]|['"]$/g, '') : undefined;
+    };
+    const specFiles = findByPathspec(':(glob)apps/web/e2e/**/*.spec.ts').map((p) =>
+      p.split('/').pop(),
+    );
+    expect(
+      specFiles.length,
+      'Found no e2e spec files — the pathspec has rotted and (d) below would compare against nothing.',
+    ).toBeGreaterThan(10);
+
+    const carvedLanes = [];
+    for (const [file, lane] of Object.entries(LANES)) {
+      const jobs = jobBlocks(read(file));
+      const ids = Object.keys(jobs);
+      const carved = ids.filter((id) => value(jobs[id], 'grep') !== undefined);
+      const inverted = ids.filter((id) => value(jobs[id], 'grep_invert') !== undefined);
+      if (carved.length === 0 && inverted.length === 0) continue;
+      carvedLanes.push(file);
+
+      // (a) ONE pattern, on both sides. Two patterns are two partitions.
+      const patterns = [
+        ...new Set([
+          ...carved.map((id) => value(jobs[id], 'grep')),
+          ...inverted.map((id) => value(jobs[id], 'grep_invert')),
+        ]),
+      ];
+      expect(
+        patterns,
+        [
+          `${file} uses more than one \`grep\`/\`grep_invert\` pattern: ${patterns.join(' | ')}.`,
+          '',
+          'The carve-out job and the jobs it is cut from must name the IDENTICAL',
+          'pattern. Anything else and a spec runs twice, or in no job at all.',
+        ].join('\n'),
+      ).toHaveLength(1);
+
+      // (b) Exactly one job runs the carved part, and it is nothing but that:
+      //     no `shard:` (a shard of 4 tests drops three of them) and no
+      //     `grep_invert` (which would cancel its own selection).
+      expect(carved, `${file} must have exactly one \`grep:\` job, found: ${carved}`).toHaveLength(
+        1,
+      );
+      const [only] = carved;
+      expect(
+        ['shard', 'grep_invert'].filter((key) => value(jobs[only], key) !== undefined),
+        `${file} → \`${only}\` carries \`grep:\` together with a key that reshapes its selection.`,
+      ).toEqual([]);
+
+      // (c) ⭐ EVERY other job handed the same `projects:` excludes the pattern.
+      //     This is the half that fails silently: a sibling without
+      //     `grep_invert` is harmless (the spec runs twice), but a carve-out
+      //     whose siblings exclude a DIFFERENT set is how a spec runs nowhere —
+      //     and (a) only sees that if every sibling declares one at all.
+      const selection = value(jobs[only], 'projects');
+      expect(selection, `${file} → \`${only}\` declares no \`projects:\``).toBeDefined();
+      const siblings = ids.filter((id) => id !== only && value(jobs[id], 'projects') === selection);
+      expect(
+        siblings.length,
+        `${file} → \`${only}\` carves a pattern out of \`${selection}\`, but no other job runs that selection: the rest of it runs NOWHERE.`,
+      ).toBeGreaterThan(0);
+      expect(
+        siblings.filter((id) => value(jobs[id], 'grep_invert') !== patterns[0]),
+        `${file}: these jobs run \`${selection}\` without \`grep_invert: ${patterns[0]}\`, so they do not complement \`${only}\`.`,
+      ).toEqual([]);
+      expect(
+        inverted.filter((id) => !siblings.includes(id)),
+        `${file}: these jobs carry \`grep_invert\` but run a different \`projects:\` than \`${only}\`, so nothing runs what they exclude.`,
+      ).toEqual([]);
+
+      // (d) Anti-vacuity for the pattern: it must name a spec that exists.
+      //     Playwright matches it against "<project> <file> <describe…> <title>";
+      //     a run that matches nothing fails ("No tests found"), but only once
+      //     it runs — this says so at review time, and catches a renamed spec.
+      const pattern = new RegExp(patterns[0]);
+      expect(
+        specFiles.filter((name) => pattern.test(name)),
+        `${file}: \`grep: ${patterns[0]}\` matches no spec file under apps/web/e2e — was the spec renamed?`,
+      ).not.toEqual([]);
+
+      // (e) The carve-out job is isolated and certified like any shard: its own
+      //     numeric `run_slot` and `slug`, and a row in the gate.
+      const slots = [only, ...siblings].map((id) => value(jobs[id], 'run_slot'));
+      const slugs = [only, ...siblings].map((id) => value(jobs[id], 'slug'));
+      expect(
+        slots.filter((v) => !/^\d+$/.test(v ?? '')),
+        `${file}: a job of the carved partition has a missing or non-numeric \`run_slot:\`.`,
+      ).toEqual([]);
+      expect(new Set(slots).size, `${file} reuses a \`run_slot:\`: ${slots.join(', ')}`).toBe(
+        slots.length,
+      );
+      expect(new Set(slugs).size, `${file} reuses a \`slug:\`: ${slugs.join(', ')}`).toBe(
+        slugs.length,
+      );
+      expect(
+        lane.jobs.some((j) => j.id === only),
+        `${file} → \`${only}\` is not certified by the gate (missing from LANES).`,
+      ).toBe(true);
+    }
+
+    // (f) The engine must hand each input to the flag of the SAME name. Swap
+    //     them and the carve-out job runs everything BUT its spec while the
+    //     siblings still exclude it: the spec runs nowhere, all jobs green.
+    const engine = stripComments(read('.github/workflows/e2e-reusable.yml'));
+    for (const line of [
+      'E2E_GREP: ${{ inputs.grep }}',
+      'E2E_GREP_INVERT: ${{ inputs.grep_invert }}',
+      'if [ -n "$E2E_GREP" ]; then args+=("--grep=$E2E_GREP"); fi',
+      'if [ -n "$E2E_GREP_INVERT" ]; then args+=("--grep-invert=$E2E_GREP_INVERT"); fi',
+    ]) {
+      expect(
+        engine.includes(line),
+        `e2e-reusable.yml no longer contains \`${line}\` — a \`grep\`/\`grep_invert\` input is dropped or crossed.`,
+      ).toBe(true);
+    }
+
+    // (g) Anti-vacuity for the loop, as in 5d (f).
+    expect(
+      carvedLanes,
+      [
+        'No lane declares a `grep:` carve-out, so 5e asserted nothing.',
+        '',
+        'Either the carve-out was removed on purpose — then delete this assertion —',
+        'or the `grep:` detection stopped matching and this block is vacuous.',
+      ].join('\n'),
+    ).not.toEqual([]);
   });
 
   // ------------------------------------------------------------------

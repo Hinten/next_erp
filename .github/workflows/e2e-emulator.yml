@@ -18,7 +18,9 @@ name: E2E — Emulator (callables + triggers)
 # measured 2026-12-29 over 8 runs, 13.4-22.4 min, of which 10.7-18.8 min was the
 # Playwright step. Its 264 tests already saturated the runner's 4 vCPUs (total
 # test time / 4 workers = the step's wall clock), so more workers could not
-# help; only more runners can. `--shard` balances by test COUNT, not duration.
+# help; only more runners can. `--shard` balances by test COUNT, not duration,
+# so the one spec that is a fifth of the test time (theme-readability) has a
+# job of its own, `emulator-theme`, and the shards exclude it.
 #
 # The WhatsApp Firestore suite (Vitest, Firestore emulator only) is a job of its
 # own, off the Playwright critical path. It needs neither a browser nor a build.
@@ -143,13 +145,14 @@ jobs:
             echo "::warning title=E2E scope (emulator)::the scope script is missing from this PR's head commit — running the suite (fail safe). Merge main into the branch."
           fi
 
-  # ⚠️ The four `emulator-N` jobs are a PARTITION of one suite (`--shard=i/4`),
-  # not four suites: each must be handed the IDENTICAL `projects:` and its own
-  # numerator, or specs run in NO job while every job reports green.
-  # ci-lane-gates.test.js (5d) asserts the numerators are exactly 1..N, the
-  # selection is identical, and `slug`/`run_slot` are distinct.
+  # ⚠️ The four `emulator-N` jobs and `emulator-theme` are a PARTITION of one
+  # suite, not five suites. The shards (`--shard=i/4`) must each be handed the
+  # IDENTICAL `projects:` and `grep_invert:` and its own numerator, or specs run
+  # in NO job while every job reports green. ci-lane-gates.test.js (5d) asserts
+  # the numerators are exactly 1..N, the selection is identical, and
+  # `slug`/`run_slot` are distinct; (5e) asserts the `grep` carve-out below.
   #
-  # `projects: emulator` and `--shard` are all the PR head has to understand.
+  # `projects: emulator`, `--shard` and `--grep` are CLI flags any PR head understands.
   # ⚠️ Do NOT split this lane by adding a Playwright project: this YAML comes from
   # the merge ref while playwright.config.ts comes from the PR head, so a project
   # name newer than the branch fails ("Project(s) not found") on every older PR.
@@ -167,6 +170,7 @@ jobs:
       # two jobs uploading `playwright-report-emulator` would collide.
       slug: emulator-1
       shard: 1/4
+      grep_invert: theme-readability.emulator.e2e.spec.ts
       # ⚠️ Must be digits, and must differ per job. The jobs of one workflow run
       # share GITHUB_RUN_ID, GITHUB_WORKFLOW and GITHUB_REF, so the slot is what
       # separates their fixture keys. Separate emulators already isolate the
@@ -182,6 +186,7 @@ jobs:
       projects: emulator
       slug: emulator-2
       shard: 2/4
+      grep_invert: theme-readability.emulator.e2e.spec.ts
       run_slot: '2'
       emulator: true
 
@@ -193,6 +198,7 @@ jobs:
       projects: emulator
       slug: emulator-3
       shard: 3/4
+      grep_invert: theme-readability.emulator.e2e.spec.ts
       run_slot: '3'
       emulator: true
 
@@ -204,7 +210,30 @@ jobs:
       projects: emulator
       slug: emulator-4
       shard: 4/4
+      grep_invert: theme-readability.emulator.e2e.spec.ts
       run_slot: '4'
+      emulator: true
+
+  # The one spec carved OUT of the shards: 4 tests, 20-25 % of the lane's test
+  # time. `--shard` balances by test COUNT, so in the count-balanced tail shard
+  # it made that job 9.9 min while shards 1 and 2 took 4.2 (run 52583602002).
+  # Here its four tests get the four workers to themselves.
+  #
+  # ⚠️ `grep` here and `grep_invert` on EVERY shard must be the IDENTICAL value:
+  # that is what makes the five jobs a partition whatever the regex matches.
+  # ci-lane-gates.test.js (5e) asserts it, and that the regex names a spec that
+  # exists. It is matched against the file path, so renaming the spec means
+  # changing this value in the same PR. Until an older branch merges that, its
+  # `emulator-theme` job fails with "No tests found" (red, never a silent pass).
+  emulator-theme:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.run_e2e == 'true' }}
+    uses: ./.github/workflows/e2e-reusable.yml
+    with:
+      projects: emulator
+      slug: emulator-theme
+      grep: theme-readability.emulator.e2e.spec.ts
+      run_slot: '5'
       emulator: true
 
   # The WhatsApp backend's real-transaction and migration tests
@@ -372,7 +401,7 @@ jobs:
   # report on. Do not add one.
   gate:
     name: E2E gate (emulator)
-    needs: [changes, emulator-1, emulator-2, emulator-3, emulator-4, whatsapp-firestore]
+    needs: [changes, emulator-1, emulator-2, emulator-3, emulator-4, emulator-theme, whatsapp-firestore]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -402,6 +431,7 @@ jobs:
           RESULT_SHARD_2: ${{ needs.emulator-2.result }}
           RESULT_SHARD_3: ${{ needs.emulator-3.result }}
           RESULT_SHARD_4: ${{ needs.emulator-4.result }}
+          RESULT_THEME: ${{ needs.emulator-theme.result }}
           RESULT_WHATSAPP: ${{ needs.whatsapp-firestore.result }}
 
           # --- the manifest. One row per certified job:
@@ -411,10 +441,10 @@ jobs:
           #     reusable-workflow call publishes as "<caller job id> / <called job
           #     id>", hence `emulator-N / e2e`.
           #
-          #     ⚠️ ALL rows are `required`, and all must stay. The four shards are a
-          #     PARTITION of one suite (`--shard=i/4`): certifying three of them
-          #     would report a lane where a quarter of the specs never ran, which
-          #     is the exact failure this gate exists to make impossible. This lane
+          #     ⚠️ ALL rows are `required`, and all must stay. The four shards and
+          #     `emulator-theme` are a PARTITION of one suite: certifying only
+          #     some of them would report a lane where part of the specs never
+          #     ran, which is the exact failure this gate exists to make impossible. This lane
           #     reads no secret, so it has no fork guard and nothing may skip a job
           #     once the scope job said run.
           JOBS: |
@@ -422,6 +452,7 @@ jobs:
             RESULT_SHARD_2|required|emulator-2 / e2e
             RESULT_SHARD_3|required|emulator-3 / e2e
             RESULT_SHARD_4|required|emulator-4 / e2e
+            RESULT_THEME|required|emulator-theme / e2e
             RESULT_WHATSAPP|required|WhatsApp Firestore suite (emulator)
         run: |
           set -uo pipefail

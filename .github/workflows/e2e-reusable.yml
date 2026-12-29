@@ -42,6 +42,25 @@ on:
         required: false
         default: ''
         type: string
+      grep:
+        description: >-
+          Playwright `--grep`, to give ONE job a carved-out part of the
+          selection (a spec too heavy for a count-balanced shard). The regex is
+          matched against "<project> <file path> <describe…> <title>", so a spec
+          file name works. ⚠️ Only ever as half of a pair: the caller's other
+          jobs MUST pass the IDENTICAL value as `grep_invert`, which makes the
+          two halves a partition whatever the regex matches. A regex that
+          matches nothing fails the run ("No tests found"), it does not pass.
+        required: false
+        default: ''
+        type: string
+      grep_invert:
+        description: >-
+          Playwright `--grep-invert`: the other half of a `grep` carve-out.
+          Applied BEFORE `--shard`, so the shards partition what is left.
+        required: false
+        default: ''
+        type: string
       run_slot:
         description: >-
           Digits identifying this job among a sharded caller's jobs, exported as
@@ -241,12 +260,16 @@ jobs:
           E2E_USE_EMULATOR: ${{ inputs.emulator }}
           E2E_PROJECTS: ${{ inputs.projects }}
           E2E_SHARD: ${{ inputs.shard }}
+          E2E_GREP: ${{ inputs.grep }}
+          E2E_GREP_INVERT: ${{ inputs.grep_invert }}
           PLAYWRIGHT_WEB_CMD: pnpm exec next start --port 3000
         run: |
           read -r -a projects <<< "$E2E_PROJECTS"
           args=()
           for project in "${projects[@]}"; do args+=("--project=$project"); done
           if [ -n "$E2E_SHARD" ]; then args+=("--shard=$E2E_SHARD"); fi
+          if [ -n "$E2E_GREP" ]; then args+=("--grep=$E2E_GREP"); fi
+          if [ -n "$E2E_GREP_INVERT" ]; then args+=("--grep-invert=$E2E_GREP_INVERT"); fi
           if [ "$E2E_USE_EMULATOR" = "true" ]; then
             printf -v command '%q ' pnpm --filter @delfrance/web exec playwright test "${args[@]}"
             firebase emulators:exec --config firebase.e2e.json --project demo-erp \
