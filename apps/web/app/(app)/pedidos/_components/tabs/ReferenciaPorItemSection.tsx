@@ -249,8 +249,8 @@ export function ReferenciaPorItemSection({
       </Group>
       <Text size="sm" c="dimmed">
         O item da nota original a que cada item se refere. Obrigatório em toda devolução, com ou sem
-        a Reforma Tributária; nas notas de crédito/débito, só é emitido com a Reforma Tributária
-        ativa na filial.
+        a Reforma Tributária, e nas notas de recusa parcial (crédito 06 e débito 09); nas demais
+        notas de débito, só é emitido com a Reforma Tributária ativa na filial.
       </Text>
       {linhas.length === 0 && (
         <Text size="sm" c="dimmed">

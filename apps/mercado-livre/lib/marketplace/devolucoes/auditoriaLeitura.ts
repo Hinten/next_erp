@@ -178,17 +178,17 @@ export function ehLimiteDeChamadas(err: unknown): err is MercadoLivreHttpError {
 }
 
 /** One check's reads: the retry policy and what is left of its pause budget. */
-interface SessaoLeitura {
+export interface SessaoLeitura {
   readonly politica: PoliticaRepeticao;
   esperaRestanteMs: number;
 }
 
-function novaSessao(politica: PoliticaRepeticao): SessaoLeitura {
+export function novaSessao(politica: PoliticaRepeticao): SessaoLeitura {
   return { politica, esperaRestanteMs: politica.orcamentoEsperaMs };
 }
 
 /** Run `fn`, retrying while ML rate-limits it, within the session's budget. */
-async function comRepeticao<T>(fn: () => Promise<T>, sessao: SessaoLeitura): Promise<T> {
+export async function comRepeticao<T>(fn: () => Promise<T>, sessao: SessaoLeitura): Promise<T> {
   for (let n = 0; ; n += 1) {
     try {
       return await fn();
@@ -236,6 +236,8 @@ function idNumerico(raw: string): number | null {
 /** Every ML order of the origin, and the ones this devolução is about. */
 interface PedidosDaAuditoria extends EscopoDaDevolucao {
   readonly daVenda: ReadonlySet<string>;
+  /** From the mirror, and not guessed from `numero`. */
+  readonly confirmados: boolean;
 }
 
 /**
@@ -257,11 +259,17 @@ async function lerPedidosDaAuditoria(
     return {
       ...escopoDaDevolucao(pedidos, alvo),
       daVenda: new Set(pedidos.map((p) => p.orderId)),
+      confirmados: true,
     };
   }
   const numero = alvo.numeroPedido;
   const orderIds = numero !== null && idNumerico(numero) !== null ? [numero] : [];
-  return { orderIds, escopo: ESCOPO_AUDITORIA_DEVOLUCAO.venda, daVenda: new Set(orderIds) };
+  return {
+    orderIds,
+    escopo: ESCOPO_AUDITORIA_DEVOLUCAO.venda,
+    daVenda: new Set(orderIds),
+    confirmados: false,
+  };
 }
 
 /**
@@ -435,6 +443,7 @@ export async function lerEntradaAuditoriaMl(
       : lidas.completas;
   return {
     orderIds,
+    pedidosConfirmados: pedidos.confirmados,
     escopo: pedidos.escopo,
     claims: auditadas,
     claimsCompletas: completas,

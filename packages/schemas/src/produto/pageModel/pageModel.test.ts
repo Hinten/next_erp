@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { impostoProdutoSchema } from '../../impostoProduto';
 import { CRT, CSOSN, CST_PIS_COFINS, ORIGEM } from '../../imposto/tribute';
-import { produtoPageBaseSchema, produtoPageIssues, produtoPageSchema } from './pageModel';
+import {
+  produtoPageBaseSchema,
+  produtoPageIssues,
+  produtoPageSchema,
+  variacoesComComposicao,
+} from './pageModel';
 
 const baseProduto = { nome: 'Camiseta' };
 
@@ -220,6 +225,75 @@ describe('produtoPageIssues — a tax config the NF-e engine would reject (#1655
 
   it('does not flag an unvisited Impostos tab (impostos null — seeded lazily)', () => {
     expect(produtoPageIssues({ impostos: null })).toEqual([]);
+  });
+});
+
+describe('every real variation of a kit has its own components', () => {
+  const receita = { c1: { quantidade: 1 } };
+  const membro = (tamanho: string, componentesKit: Record<string, unknown> | null) => ({
+    sku: 'KIT-' + tamanho,
+    nome: 'Kit ' + tamanho,
+    componentesKit,
+  });
+  const kit = (
+    membros: Parameters<typeof variacoesComComposicao>[0],
+    ehKit = true,
+    componentesKit: Record<string, { quantidade: number }> | null = receita,
+  ) =>
+    produtoPageIssues({ ehKit, componentesKit, variacoesDoKit: variacoesComComposicao(membros) });
+  const mensagem = (nomes: string) => [
+    {
+      path: 'componentesKit',
+      message:
+        'Preencha os componentes de todas as variações do kit. Sem componentes: ' + nomes + '.',
+    },
+  ];
+
+  it('accepts a kit whose variations all have components, whatever they are', () => {
+    expect(kit([membro('P', receita), membro('M', { outro: { quantidade: 9 } })])).toEqual([]);
+  });
+
+  it('names only the variations that are missing, and reads {} as none', () => {
+    expect(kit([membro('P', receita), membro('M', null), membro('G', {})])).toEqual(
+      mensagem('KIT-M – Kit M, KIT-G – Kit G'),
+    );
+  });
+
+  it('flags every variation when only the parent was filled', () => {
+    expect(kit([membro('P', null), membro('M', null)])).toEqual(
+      mensagem('KIT-P – Kit P, KIT-M – Kit M'),
+    );
+  });
+
+  it('names ten and counts the rest', () => {
+    const doze = Array.from({ length: 12 }, (_, i) => ({ sku: 'V' + i, componentesKit: null }));
+    const [issue] = kit(doze);
+    expect(issue?.message).toContain('V9 e mais 2.');
+    expect(issue?.message).not.toContain('V10');
+    expect(kit(doze.slice(0, 10))[0]?.message).toMatch(/V9\.$/);
+  });
+
+  it('exempts the hidden sole member and a variation staged for deletion', () => {
+    expect(kit([{ ...membro('un', null), membroImplicito: true }])).toEqual([]);
+    expect(kit([membro('P', receita), { ...membro('M', null), excluida: true }])).toEqual([]);
+  });
+
+  it('NEAR-MISS: one real variation still needs a recipe', () => {
+    expect(kit([membro('P', null)])).toHaveLength(1);
+  });
+
+  it('does not apply to a produto that is not a kit, nor when the family was not supplied', () => {
+    expect(kit([membro('P', null)], false)).toEqual([]);
+    expect(produtoPageIssues({ ehKit: true, componentesKit: receita })).toEqual([]);
+    expect(
+      produtoPageIssues({ ehKit: true, componentesKit: receita, variacoesDoKit: null }),
+    ).toEqual([]);
+  });
+
+  it('a parent without components gets its own message only', () => {
+    expect(kit([membro('P', null)], true, {})).toEqual([
+      { path: 'componentesKit', message: 'Um kit precisa de ao menos um componente.' },
+    ]);
   });
 });
 

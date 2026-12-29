@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   parseRead: vi.fn(),
   merge: vi.fn(),
   createTokenDuravelStore: vi.fn(),
+  discardRejected: vi.fn(),
   getCachedAccessToken: vi.fn(),
   invalidateCachedAccessToken: vi.fn(),
   exchangeCode: vi.fn(),
@@ -72,7 +73,11 @@ beforeEach(() => {
   // The conta cache is module-scope and every test here uses the id `int-1`,
   // so without this the first test's absent-document entry serves the rest.
   __resetAllReadCaches();
-  h.createTokenDuravelStore.mockReturnValue({ save: vi.fn() });
+  h.createTokenDuravelStore.mockReturnValue({
+    save: vi.fn(),
+    discardRejected: h.discardRejected,
+  });
+  h.discardRejected.mockResolvedValue(false);
   h.getCachedAccessToken.mockResolvedValue('AT');
   vi.stubEnv('MERCADO_LIVRE_CLIENT_ID', 'cid');
   vi.stubEnv('MERCADO_LIVRE_CLIENT_SECRET', 'csecret');
@@ -179,11 +184,69 @@ describe('loadMercadoLivreContext', () => {
     // The live getter checks the cache and expiry again for each operation.
     expect(await getAccessToken()).toBe('AT');
     expect(h.getCachedAccessToken).toHaveBeenCalledTimes(2);
-    invalidateAccessToken('AT');
+    await invalidateAccessToken('AT');
     expect(h.invalidateCachedAccessToken).toHaveBeenCalledWith(
       ['project', 'default', 'cid', 'int-1'],
       'AT',
     );
+  });
+
+  describe('invalidateAccessToken (ML refused the token)', () => {
+    const SCOPE = ['project', 'default', 'cid', 'int-1'];
+
+    async function refusedToken() {
+      h.docRefGet.mockResolvedValue({ exists: true, data: () => ({}) });
+      h.parseRead.mockReturnValue({ tipo: 1, user_id: 7 });
+      const ctx = await loadMercadoLivreContext(db, 'int-1');
+      return ctx.resolveChannelContext(1_000);
+    }
+
+    it('discards the stored credential too, and says so without the token', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      h.discardRejected.mockResolvedValue(true);
+      const channelCtx = await refusedToken();
+
+      await channelCtx.invalidateAccessToken('AT-refused');
+
+      expect(h.discardRejected).toHaveBeenCalledExactlyOnceWith('AT-refused', expect.any(Number));
+      // Evicted on BOTH sides of the discard: a caller that re-read the stored
+      // token in between must not keep it in memory.
+      expect(h.invalidateCachedAccessToken.mock.calls).toEqual([
+        [SCOPE, 'AT-refused'],
+        [SCOPE, 'AT-refused'],
+      ]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0]?.[1]).toEqual({ integracaoId: 'int-1' });
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('AT-refused');
+      warn.mockRestore();
+    });
+
+    it('stays silent when the stored credential is no longer that token', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const channelCtx = await refusedToken();
+
+      await channelCtx.invalidateAccessToken('AT-old');
+
+      expect(h.invalidateCachedAccessToken).toHaveBeenCalledTimes(1);
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+
+    it("does not replace ML's 401 with a Firestore failure, but lets a bug through", async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const channelCtx = await refusedToken();
+
+      h.discardRejected.mockRejectedValueOnce(
+        Object.assign(new Error('unavailable'), { code: 14 }),
+      );
+      await expect(channelCtx.invalidateAccessToken('AT')).resolves.toBeUndefined();
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      const bug = new TypeError('bug');
+      h.discardRejected.mockRejectedValueOnce(bug);
+      await expect(channelCtx.invalidateAccessToken('AT')).rejects.toBe(bug);
+      warn.mockRestore();
+    });
   });
 
   it('exchangeAndPersist denormalizes user_id onto the integração doc', async () => {

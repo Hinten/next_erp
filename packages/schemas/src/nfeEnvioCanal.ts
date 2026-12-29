@@ -45,7 +45,7 @@
  * endpoint. This predicate is about channels, not about emission, and must be
  * editable without that cost.
  */
-import { ESTADO_NFE } from './nfe';
+import { CHAVE_NFE_REGEX, ESTADO_NFE } from './nfe';
 
 /* --------------------------------- tpAmb ------------------------------------ */
 
@@ -57,6 +57,20 @@ const TPAMB_REGEX = /<tpAmb>\s*([12])\s*<\/tpAmb>/;
 export function extractTpAmb(xml: string): '1' | '2' | null {
   const m = TPAMB_REGEX.exec(xml);
   return m == null ? null : (m[1] as '1' | '2');
+}
+
+/* ---------------------------- chave de acesso ------------------------------- */
+
+// The emitter's own `infNFe@Id`: `NFe` + the chave. Anchored on the ATTRIBUTE,
+// so an `<NFref><refNFe>` (the chave of a REFERENCED note) can never be read in
+// its place. The capture is only the 44-character envelope; the format is
+// `CHAVE_NFE_REGEX`, which admits the alphanumeric CNPJ body (NT 2026.004).
+const CHAVE_ID_REGEX = /<infNFe\b[^>]*\bId="NFe([0-9A-Z]{44})"/;
+
+/** The note's own chave de acesso, read from `infNFe@Id`; null when absent or malformed. */
+export function extractChaveNfeProc(xml: string): string | null {
+  const chave = CHAVE_ID_REGEX.exec(xml)?.[1] ?? null;
+  return chave != null && CHAVE_NFE_REGEX.test(chave) ? chave : null;
 }
 
 /* ------------------------------ level dispatch ------------------------------ */

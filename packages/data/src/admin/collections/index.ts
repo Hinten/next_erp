@@ -38,6 +38,7 @@ export {
   relatorioBalancoCollection,
 } from './balancoCollection';
 export { historicoEstoqueCollection } from './historicoEstoqueCollection';
+export { fotoReferenciaCollection } from './fotoReferenciaCollection';
 export { historicoModificacaoCollection } from './historicoModificacaoCollection';
 export { historicoModificacaoPedidoCollection } from './historicoModificacaoPedidoCollection';
 export { tabelaDeMedidasCollection } from './tabelaDeMedidasCollection';
@@ -84,6 +85,7 @@ export {
   revisaoFiscalImportacaoLiCollection,
 } from './importacaoLojaIntegradaCollection';
 export { pedidoManualLojaIntegradaCollection } from './pedidoManualLojaIntegradaCollection';
+export { resultadoPrecoLojaIntegradaCollection } from './resultadoPrecoLojaIntegradaCollection';
 export { pedidoCollection } from './pedidoCollection';
 export {
   COMPRA_ETIQUETA_DOC_ID,

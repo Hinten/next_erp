@@ -29,3 +29,11 @@ Repeat with a full year before rollout. Empty results can lack Explain output.
 The Enterprise emulator tests exercise the real callable and its query. Only
 staging Explain can establish index selection and billed scan volume. Production
 deployment follows the coordinated Functions-first release in ADR 0013.
+
+## Best sellers
+
+The best-selling-products ranking is not a callable. The web runs it in the
+browser and the catalog MCP runs it in `src/mcp/salesRanking.ts`. Both use the
+query, period and kit rules of `packages/schemas/src/relatorios`; the Admin SDK
+side is `@delfrance/data/admin/relatorios`. Change a rule there, never in one
+caller. See [the MCP guide](../../MCP.md#best-sellers).

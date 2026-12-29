@@ -10,6 +10,21 @@ name: Claude Code Review
 # Copilot quota, and this lane bills your Claude subscription via
 # CLAUDE_CODE_OAUTH_TOKEN, so asking for a review stays a deliberate act.
 #
+# ⚠️ Who may ask, and for which branch — both are load-bearing. `issue_comment`
+# runs THIS file from the default branch, with the repository's own token and
+# secrets, for a comment written by anyone; and the `review` job then installs
+# and runs the pull request's code. So the lane starts only when BOTH hold:
+#
+#   1. the comment's author is the owner, a member or a collaborator
+#      (`author_association`, tested in `gate`'s `if:` before any runner starts);
+#   2. the pull request's branch lives in this repository (`same_repo`), and the
+#      job checks out the exact commit `gate` resolved (`head_sha`).
+#
+# A pull request from a fork is answered with how to bring it in instead.
+# `comment-triggered-lanes.test.js` fails when either condition, the pinned
+# commit, or the read-only dependency cache below goes missing — removing any
+# of them fails nothing else.
+#
 # ⚠️ The `!` prefix is load-bearing — do not "tidy" this into `@reviewbot`.
 # In a GitHub comment `@word` is a USER MENTION: github.com/ReviewBot is a real
 # account, so `@reviewbot` rendered as a link to that stranger's profile and
@@ -46,15 +61,25 @@ jobs:
     # `issue_comment` fires for issues too, so the pull_request key is what
     # narrows it to PRs. `startsWith` (not `contains`) mirrors the rule
     # Anthropic's managed Code Review uses: the command leads the comment.
+    #
+    # The last line is condition 1 from the header. It lives in the `if:` rather
+    # than in a step so that a stranger's comment starts no runner at all.
     if: >-
       github.event.issue.pull_request &&
       github.event.issue.state == 'open' &&
-      startsWith(github.event.comment.body, '!reviewbot')
+      startsWith(github.event.comment.body, '!reviewbot') &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # `write` only to answer a request this job refuses. Nothing from the pull
+    # request is checked out or run here.
+    permissions:
+      pull-requests: write
     outputs:
       match: ${{ steps.req.outputs.match }}
       effort: ${{ steps.req.outputs.effort }}
+      same_repo: ${{ steps.head.outputs.same_repo }}
+      head_sha: ${{ steps.head.outputs.head_sha }}
     steps:
       # The comment body is untrusted input, so it is read from the environment
       # rather than interpolated into the script with `${{ }}` — that would be a
@@ -82,9 +107,75 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "match=$match effort=${effort:-medium}"
 
+      # Condition 2 from the header. The pull request is read through the API
+      # with values taken from the environment, and the answer is the exact
+      # commit `review` will check out — not `refs/pull/N/head`, which is
+      # resolved again at checkout time and can have moved by then.
+      #
+      # Every doubt refuses: an API error, a deleted source repository and a
+      # malformed SHA all leave `same_repo` false, so `review` is skipped. The
+      # step itself never fails — a red `gate` would trip `report-token-expired`.
+      - name: Resolve the pull request head
+        id: head
+        if: steps.req.outputs.match == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.issue.number }}
+        run: |
+          set -uo pipefail
+          same_repo=false
+          head_sha=
+          fork=false
+          if info=$(gh api "repos/$REPO/pulls/$PR" --jq '[(.head.repo.full_name // ""), (.head.sha // "")] | @tsv'); then
+            head_repo=${info%%$'\t'*}
+            sha=${info#*$'\t'}
+            if [[ "$head_repo" == "$REPO" && "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+              same_repo=true
+              head_sha=$sha
+            else
+              fork=true
+            fi
+          else
+            echo "::warning::Could not read pull request #$PR, so the review does not start."
+          fi
+          {
+            echo "same_repo=$same_repo"
+            echo "head_sha=$head_sha"
+            echo "fork=$fork"
+          } >> "$GITHUB_OUTPUT"
+          echo "same_repo=$same_repo fork=$fork head_sha=$head_sha"
+
+      # The same remedy the domain lanes print for a fork pull request.
+      # `continue-on-error`: a comment that cannot be posted must not turn the
+      # refusal into a failed job.
+      - name: Explain why a fork pull request is not reviewed in place
+        if: steps.head.outputs.fork == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.issue.number }}
+        run: |
+          {
+            echo "ℹ️ **\`!reviewbot\` runs only on branches of \`$REPO\` itself.**"
+            echo
+            echo "This pull request's branch lives in another repository. A maintainer who"
+            echo "has read the diff can bring it in and ask for the review there:"
+            echo
+            echo '```bash'
+            echo "gh pr checkout $PR && git push origin HEAD:fix/pr-$PR-verify"
+            echo '```'
+            echo
+            echo "Then open a pull request from \`fix/pr-$PR-verify\` and comment \`!reviewbot\` on it."
+          } > "$RUNNER_TEMP/comment.md"
+          gh pr comment "$PR" --repo "$REPO" --body-file "$RUNNER_TEMP/comment.md"
+
   review:
     needs: gate
-    if: needs.gate.outputs.match == 'true'
+    # Both conditions and nothing else. An `if:` with no status function keeps
+    # the implicit `success()`, so a failed `gate` skips this job too.
+    if: needs.gate.outputs.match == 'true' && needs.gate.outputs.same_repo == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -96,19 +187,24 @@ jobs:
     env:
       # FUNCTIONS_REGION is in turbo.json's `globalEnv`, so it participates in
       # every task hash. Set to ci.yml's value so a scoped `turbo run` the
-      # reviewer fires can hit the restored cache rather than miss on a hash
-      # mismatch.
+      # reviewer fires hashes its tasks the way CI does.
       FUNCTIONS_REGION: us-central1
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
       # An issue_comment event carries no PR ref, so a bare checkout would hand
       # Claude the default branch and it would review main. `fetch-depth: 0` is
       # what gives `git diff <base>...HEAD` a merge base to work from.
+      #
+      # The ref is the commit `gate` resolved, on a branch of this repository.
+      # `persist-credentials: false` keeps the job token out of `.git/config`
+      # while `pnpm install` runs the pull request's install scripts. The
+      # action sets up its own credential for the review afterwards.
       - name: Checkout the pull request head
         uses: actions/checkout@v6
         with:
-          ref: refs/pull/${{ github.event.issue.number }}/head
+          ref: ${{ needs.gate.outputs.head_sha }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v6
@@ -129,24 +225,25 @@ jobs:
 
       # Shares ci.yml's `pnpm-store-` key namespace so this lane starts warm off
       # the cache every merge to the default branch refreshes.
-      - name: Cache pnpm store
-        uses: actions/cache@v5
+      #
+      # ⚠️ `cache/restore`, never `actions/cache`: this lane READS the shared
+      # store and must never write it — it has just installed a pull request's
+      # code, and every lane restores that store. GitHub already refuses a
+      # save from an `issue_comment` run into the default branch's scope, so
+      # a save step here only fails with a warning; a `cache-mode: write`
+      # would lift that refusal, and the backstop test rejects one.
+      # ci.yml refreshes the store on each merge.
+      - name: Restore pnpm store
+        uses: actions/cache/restore@v5
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: |
             pnpm-store-${{ runner.os }}-
 
-      # Turborepo 2.x keeps its local cache in `.turbo/cache`. A stale entry is
-      # harmless — turbo keys entries by content hash, so a miss just rebuilds.
-      - name: Cache turbo task outputs
-        uses: actions/cache@v5
-        with:
-          path: .turbo
-          key: turbo-review-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.event.issue.number }}
-          restore-keys: |
-            turbo-review-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
-            turbo-review-${{ runner.os }}-
+      # No `.turbo` cache step. The one that used to sit here never saved: an
+      # `issue_comment` run may not write the default branch's cache scope, and
+      # nothing else writes this prefix, so every restore missed.
 
       # `node_modules` is what a scratch verification needs — a `node -e` that
       # imports a real module, a targeted vitest run. There is deliberately no

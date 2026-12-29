@@ -115,7 +115,7 @@ function pararSeAplicacaoRecusada(err: unknown): void {
 }
 
 /** A short, payload-free description of a contained error. */
-function descreverErro(err: Error): string {
+export function descreverErro(err: Error): string {
   const status =
     'status' in err && typeof err.status === 'number' ? ` (HTTP ${String(err.status)})` : '';
   return `${err.name}${status}: ${err.message.slice(0, 200)}`;
@@ -133,7 +133,7 @@ interface ContaMl {
   readonly userId: number | null;
 }
 
-async function listarContasMl(db: Firestore): Promise<ContaMl[]> {
+export async function listarContasMl(db: Firestore): Promise<ContaMl[]> {
   const snap = await integracaoCollection
     .ref(db, {})
     .where('tipo', '==', INTEGRACAO_TIPO.mercadoLivre)

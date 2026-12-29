@@ -23,8 +23,9 @@ import type {
  * apps/mercado-livre proxy route, which resolves the account + shipment from
  * the pedido server-side) and sends it to the print agent — PDF and ZPL2 both.
  *
- * The one recoverable reject is ML's `invoice_pending` (the shipment hasn't
- * received the NF-e yet). Legacy self-heal, modernized: (re)send the pedido's
+ * The one recoverable reject is `ML_INVOICE_PENDING` (the shipment hasn't
+ * received the NF-e yet). When ML already has it, the route answers
+ * `ML_ETIQUETA_EM_PROCESSAMENTO`, which is shown as is and never re-sends. Legacy self-heal, modernized: (re)send the pedido's
  * latest approved production sale NF-e via `enviar-nfe` (202 = ENQUEUED — the
  * upload runs in an async task), give ML 15s to process it, then retry the
  * fetch exactly ONCE. Never loop.

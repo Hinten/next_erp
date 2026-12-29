@@ -1,14 +1,15 @@
 import type { Firestore } from 'firebase/firestore';
 import { and, descending, equal, equalAny, execute, field } from 'firebase/firestore/pipelines';
 import { z } from 'zod';
-import { dataCivilNoFuso, microsDeDataHoraNoFuso, somarDiasCivis } from '@delfrance/core/datetime';
-import { estadoPedidoSchema, FUSO_FISCAL, type EstadoPedido } from '@delfrance/schemas';
+import { currentMonthDates, estadoPedidoSchema, type EstadoPedido } from '@delfrance/schemas';
 import { porBucket, porEstado } from './aggregations';
 import {
   pedidoReportAccounts,
   pedidoReportTimestamp,
   type PedidoReportDateRange,
 } from './pedidoReportPredicates';
+
+export { reportDateRange as salesReportDateRange } from '@delfrance/schemas';
 
 export type SalesMovement = 'saidas' | 'entradas' | 'todos';
 
@@ -32,18 +33,8 @@ const reportOrder = z.object({
 });
 
 export function defaultSalesReportDates(now = Date.now()): [string, string] {
-  const today = dataCivilNoFuso(now, FUSO_FISCAL);
-  return [today.slice(0, 7) + '-01', today];
-}
-
-export function salesReportDateRange(start: string, end: string): PedidoReportDateRange | null {
-  const nextDay = somarDiasCivis(end, 1);
-  if (!nextDay || start > end) return null;
-  const startUs = microsDeDataHoraNoFuso(start + 'T00:00:00', FUSO_FISCAL);
-  const endExclusiveUs = microsDeDataHoraNoFuso(nextDay + 'T00:00:00', FUSO_FISCAL);
-  return startUs !== null && endExclusiveUs !== null && startUs < endExclusiveUs
-    ? { startUs, endExclusiveUs }
-    : null;
+  const { start, end } = currentMonthDates(now);
+  return [start, end];
 }
 
 export function buildSalesReportPipeline(db: Firestore, filters: SalesReportFilters) {

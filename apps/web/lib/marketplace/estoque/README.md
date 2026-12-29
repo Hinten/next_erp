@@ -112,10 +112,14 @@ delete the assertion.
 ## Loja Integrada (master plan step 12)
 
 `providers/lojaIntegrada.ts` has its `PROVIDERS` row ahead of the channel's caps
-flip (step 22), so it is **unreachable** until then: the caps answer
-`canal-nao-implementado` first, and `registriesAlinhadas.test.ts` pins that one
-(action, tipo) pair as one of its named exceptions. Three things differ from
-Mercado Livre and Shopee:
+flip (step 22): the caps still answer `canal-nao-implementado`, and
+`registriesAlinhadas.test.ts` pins that one (action, tipo) pair as one of its
+named exceptions. It is nonetheless **reachable**:
+`ESTOQUE_LIBERADO_ANTES_DO_FLIP` in `registry.ts` (the owner's decision,
+2026-12-23) opens this registry's verdict (`suporteEstoqueDoCanal`) for it, and the
+channel's step-22 flip deletes the entry. The backend's
+own valve (`LOJA_INTEGRADA_MODO_ESTOQUE` on App Hosting) still refuses the request
+when it is `off`. Three things differ from Mercado Livre and Shopee:
 
 - **It queues, it does not send.** A queued child is `enfileirado`, never
   `enviado`; the channel's send run decides later.
@@ -135,9 +139,11 @@ The slices, the failure ladder and the row mapping live in
 
 ## Amazon (master plan step 12)
 
-`providers/amazon.ts` is registered rows-first too, so it is **unreachable**
-until the channel's own step-22 caps flip: `registriesAlinhadas.test.ts` pins
-(estoque, Amazon) as another named exception. Once reachable:
+`providers/amazon.ts` is registered rows-first too, and its caps row still says
+`implementado: false` (`registriesAlinhadas.test.ts` pins (estoque, Amazon) as
+another named exception). It is nonetheless **reachable**, through the same
+`ESTOQUE_LIBERADO_ANTES_DO_FLIP` list as Loja Integrada (the owner's decision,
+2026-12-23), and its step-22 flip deletes the entry.
 
 - **It queues, it does not send.** The route enqueues one task per SKU of the
   conta, and each task reads Amazon's live quantity and writes only a
@@ -146,7 +152,7 @@ until the channel's own step-22 caps flip: `registriesAlinhadas.test.ts` pins
 - **ONE request with the whole selection, never sliced.** The `/produtos` cap
   equals the route's produto cap (`limitesSelecaoAmazon.test.ts`, next to the
   produtos actions, keeps it there). The route's other bound — more than
-  `LIMIAR_FEED_ESTOQUE_AMAZON` (30) SKUs — refuses the request WHOLE with
+  `MAX_ANUNCIOS_ENVIO_ESTOQUE_MANUAL_AMAZON` (100) SKUs — refuses it WHOLE with
   nothing queued, because above it the stock belongs to the automatic sync.
   That refusal is `nao-tentado` rows carrying the backend's own sentence, which
   names the counts; slicing would send exactly the per-SKU patches the bound

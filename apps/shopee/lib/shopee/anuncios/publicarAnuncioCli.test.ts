@@ -36,7 +36,12 @@ import {
   type ShopeeLogisticsChannel,
 } from '@delfrance/integrations-shopee';
 
-import { CODIGO_RASCUNHO_SHOPEE, ESTADO_ANUNCIO_SHOPEE, fotoSchema } from '@delfrance/schemas';
+import {
+  CODIGO_RASCUNHO_SHOPEE,
+  ESTADO_ANUNCIO_SHOPEE,
+  MOTIVO_RECRIACAO_SHOPEE,
+  fotoSchema,
+} from '@delfrance/schemas';
 
 import type { PlanoKit } from '../kits/planoKit';
 import type { ContextoKitPreparado } from '../kits/prepararKit';
@@ -73,6 +78,7 @@ import {
   LINHA_DA_BUSCA_POR_SKU_NO_ENSAIO,
   descreverConflitoDeRascunho,
   descreverErroPublicacao,
+  ehRecriacaoNaoConfirmada,
   descreverRecusaPublicacao,
   ehConflitoDeRascunho,
   lerArgsPublicar,
@@ -89,6 +95,7 @@ import {
   type ContextoDoEnsaio,
   type OpcoesDoKitCli,
 } from './publicarAnuncioCli';
+import { RecriacaoNaoConfirmadaError } from './recriarVariacoes';
 import { ConflitoDeRascunhoShopeeError } from './reservaRascunho';
 import { lerArgsReverificar } from './reverificarAnuncioCli';
 import type { ResultadoPublicacao } from './publicarAnuncio';
@@ -436,6 +443,7 @@ function resultado(over: Partial<ResultadoPublicacao> = {}): ResultadoPublicacao
       semFilho: [{ model_id: MODEL_ID + 1, model_sku: null }],
       desaparecidos: [],
       ignorados: 0,
+      chamadasDeEstoque: 0,
       avisos: ['partial success'],
       passos: [],
     },
@@ -2387,6 +2395,31 @@ describe('o anúncio SEMELHANTE (#1911, D15, K2-2) — a NOSSA frase mora na CLI
     expect(
       descreverRecusaPublicacao(recusa(MOTIVO_PROBLEMA_PUBLICACAO.desconhecido)).join('\n'),
     ).not.toContain(FRASE_ANUNCIO_SEMELHANTE);
+  });
+});
+
+describe('descreverErroPublicacao — a recriação que espera confirmação', () => {
+  it('diz o que mudaria e manda confirmar no ERP; o script não acrescenta o aviso de "talvez criado"', () => {
+    const linhas = descreverErroPublicacao(
+      new RecriacaoNaoConfirmadaError({
+        produtoId: 'p-1',
+        itemId: 2500139861,
+        motivo: MOTIVO_RECRIACAO_SHOPEE.confirmar,
+        resumo: {
+          assinatura: 'a1'.repeat(32),
+          tiersAntes: ['Tamanho'],
+          tiersDepois: ['Tamanho', 'Cor'],
+          pausaDuranteATroca: false,
+          maxQuedaPct: 50,
+          variacoes: [],
+        },
+      }),
+    ).join('\n');
+    expect(linhas).toContain('Tamanho → Tamanho × Cor');
+    expect(linhas).toContain('Nenhuma variação foi alterada');
+    expect(linhas).toContain('aba Shopee do produto');
+    expect(FONTE_SCRIPT).toContain('!ehRecriacaoNaoConfirmada(err)');
+    expect(ehRecriacaoNaoConfirmada(new Error('outro'))).toBe(false);
   });
 });
 

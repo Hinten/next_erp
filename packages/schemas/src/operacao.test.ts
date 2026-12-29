@@ -5,8 +5,11 @@ import {
   IND_PRES_OPERACAO_LABELS,
   TIPO_NFE,
   TIPO_NFE_LABELS,
+  TP_NF_DEBITO,
+  TP_NF_DEBITO_LABELS,
   operacaoMeta,
   operacaoSchema,
+  tpNFDebitoSchema,
 } from './operacao';
 
 const MINIMAL = {
@@ -176,6 +179,14 @@ describe('Operacao enums and labels', () => {
     for (const v of [1, 2, 3, 4] as const) {
       expect(FIN_NFE_OPERACAO_LABELS[v]).toBeDefined();
     }
+  });
+
+  it('TP_NF_DEBITO names and labels every tipo de débito, up to 09', () => {
+    expect(Object.values(TP_NF_DEBITO)).toEqual([...tpNFDebitoSchema.options]);
+    expect(Object.keys(TP_NF_DEBITO_LABELS).sort()).toEqual([...tpNFDebitoSchema.options]);
+    expect(tpNFDebitoSchema.safeParse('09').success).toBe(true);
+    // Near-miss: the next value the NT has not created.
+    expect(tpNFDebitoSchema.safeParse('10').success).toBe(false);
   });
 
   it('IND_PRES_OPERACAO_LABELS covers every value', () => {

@@ -342,8 +342,10 @@ describe('every App Hosting manifest has well-formed env entries', () => {
   const manifests = findManifests();
 
   it('discovers the manifests', () => {
-    // Anti-vacuity anchor: nine backends carry an `apphosting.yaml` today (#2264
-    // folded apps/integrations into callables and apps/legal into apps/web). If
+    // Anti-vacuity anchor: eight backends carry an `apphosting.yaml` today, plus
+    // shopee's `apphosting.production.yaml` — nine manifests (#2264 folded
+    // apps/integrations into callables and apps/legal into apps/web; the
+    // mercado-pago backend became the `mercadoPagoApi` function). If
     // the pathspec silently stopped matching, the scan below would pass over
     // nothing. Lower this only when a backend is deleted, never to make it pass.
     expect(
@@ -363,6 +365,23 @@ describe('every App Hosting manifest has well-formed env entries', () => {
     expect(total, 'Fewer env entries than expected — is the scanner reading them?').toBeGreaterThan(
       10,
     );
+  });
+
+  it('gives the web build the heap its type check needs, at BUILD only', () => {
+    // `next build` type-checks apps/web in one process that needs more than the
+    // ~2 GB default heap of App Hosting's build machine. CI runners have a larger
+    // default, so without this row every check here stays green and only the
+    // rollout dies ("JavaScript heap out of memory").
+    const source = read('apps/web/apphosting.yaml').replace(/\r\n/g, '\n');
+    const row = scanEnv(source).entries.find((e) => e.fields.variable === 'NODE_OPTIONS');
+    const heap = /^--max-old-space-size=(\d+)$/.exec(row?.fields.value ?? '');
+    expect(Number(heap?.[1] ?? 0)).toBeGreaterThanOrEqual(3072);
+    // RUNTIME would give a 512 MiB instance a 4 GB heap ceiling. The scanner does
+    // not read `availability`, so take the row's own lines.
+    const lines = source.split('\n').slice(row.line - 1);
+    const next = lines.findIndex((l, i) => i > 0 && /^\s*- variable:/.test(l));
+    const body = lines.slice(0, next === -1 ? undefined : next).join('\n');
+    expect(body).toMatch(/availability:\s*\n\s*- BUILD\s*$/);
   });
 
   it('gives every entry a variable and a non-empty value or secret', () => {

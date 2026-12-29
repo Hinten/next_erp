@@ -4,9 +4,14 @@ import type { ComponentesKit } from '../collection/embedded/kit';
 import { KIT_PESO_BRUTO_FALLBACK_KG } from './precoCalculo';
 import type { ProdutoParaDimensoes } from './dimensoesKit';
 import {
+  ajustadoPeloPiso,
+  aplicarPiso,
   computeRecalculoRow,
   pesoEfetivoOuRecusa,
+  precoComPiso,
+  temTabelaDePiso,
   type KitResolucaoComDimensoes,
+  type PrecoAlteracao,
   type ProdutoPrecoRow,
 } from './precoEmMassa';
 
@@ -233,5 +238,75 @@ describe('computeRecalculoRow — the weight band reads the computed kit weight 
     );
     expect(linha.precoNovo).toBeNull();
     expect(linha.erro).toBe('Peso do kit não calculado (naoCarregado: c) - KIT-2 - Kit');
+  });
+});
+
+describe('floor table (tabela de piso)', () => {
+  const alteracao = (over: Partial<PrecoAlteracao> = {}): PrecoAlteracao => ({
+    produtoId: 'p1',
+    sku: 'SKU1',
+    nome: 'Produto 1',
+    custo: 10,
+    precoAtual: 20,
+    precoNovo: 25,
+    erro: null,
+    precos: { alvo: { valor: 20 }, piso: { valor: 30 } },
+    ...over,
+  });
+
+  it.each([
+    ['above the calculated price', 30, 30],
+    ['one centavo above', 25.01, 25.01],
+    ['equal', 25, 25],
+    ['one centavo below', 24.99, 25],
+    ['well below', 10, 25],
+  ])('uses the higher price when the floor is %s', (_caso, piso, esperado) => {
+    expect(precoComPiso(25, { piso: { valor: piso } }, 'piso')).toEqual({
+      valor: esperado,
+      precoPiso: piso,
+    });
+  });
+
+  it.each([
+    ['no precos map', null],
+    ['no entry in the floor table', { outra: { valor: 99 } }],
+    ['a zero price', { piso: { valor: 0 } }],
+    ['a string price', { piso: { valor: '99' } }],
+    ['a bare number entry', { piso: 99 }],
+  ])('keeps the calculated price with %s', (_caso, precos) => {
+    expect(precoComPiso(25, precos, 'piso')).toEqual({ valor: 25, precoPiso: null });
+  });
+
+  it('raises a row to the floor and keeps the calculated price beside it', () => {
+    const out = aplicarPiso(alteracao(), 'piso');
+    expect(out).toMatchObject({ precoNovo: 30, precoCalculado: 25, precoPiso: 30, precoAtual: 20 });
+    expect(ajustadoPeloPiso(out)).toBe(true);
+    expect(temTabelaDePiso([out])).toBe(true);
+  });
+
+  it('records a missing floor price as null and does not count the row as raised', () => {
+    const out = aplicarPiso(alteracao({ precos: null }), 'piso');
+    expect(out).toMatchObject({ precoNovo: 25, precoCalculado: 25, precoPiso: null });
+    expect(ajustadoPeloPiso(out)).toBe(false);
+    expect(temTabelaDePiso([out])).toBe(true);
+  });
+
+  it('does not count a floor equal to the calculated price as raised', () => {
+    const out = aplicarPiso(alteracao({ precos: { piso: { valor: 25 } } }), 'piso');
+    expect(ajustadoPeloPiso(out)).toBe(false);
+  });
+
+  it('never invents a price: an error row stays the same even with a floor price', () => {
+    const comErro = alteracao({ precoNovo: null, erro: 'Produto sem custo' });
+    expect(aplicarPiso(comErro, 'piso')).toBe(comErro);
+    const semPreco = alteracao({ precoNovo: null, foraDosLimites: true });
+    expect(aplicarPiso(semPreco, 'piso')).toBe(semPreco);
+  });
+
+  it('returns the row untouched when no floor table was chosen', () => {
+    const original = alteracao();
+    expect(aplicarPiso(original, null)).toBe(original);
+    expect(ajustadoPeloPiso(original)).toBe(false);
+    expect(temTabelaDePiso([original])).toBe(false);
   });
 });

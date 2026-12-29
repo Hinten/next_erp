@@ -204,6 +204,7 @@ export async function lerPreparo(
     // every row of the conta, exactly as before step 19. Only the kit arm
     // scopes it to its own listing (R-u, S2C-01).
     null,
+    pai.link?.id ?? null,
   );
 
   const filhos: PreparoFilhoShopee[] = [];
@@ -214,6 +215,7 @@ export async function lerPreparo(
       modelo: resolucao.modelo,
       existente: resolucao.existente,
       vinculoDeOutraFamilia: resolucao.vinculoDeOutraFamilia,
+      semPar: resolucao.semPar,
       link: resolucao.link,
       estoque: await lerLinhaDeEstoque(db, filhoId, deps.depositoOuterRef),
     });

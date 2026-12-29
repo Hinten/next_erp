@@ -159,12 +159,20 @@ generated `package.json` (`scripts/prepare-deploy.mjs`) carries **only the three
 `dependencies` — no devDependencies, no `workspace:*`, no build script** — so the
 cloud install resolves cleanly and runs no build.
 
-⚠️ **No lockfile reaches the cloud**, so that install resolves each spec fresh.
-`firebase-admin` and `firebase-functions` are therefore pinned **exact** in
-`apps/functions/package.json` (not `^` ranges): a range installs whatever is newest
-at deploy time, which is a version no CI lane ever tested — `firebase-functions@7.3.2`
-moved `express` 4→5 in a _patch_ release exactly that way. Bump them together with
-`pnpm-workspace.yaml`'s catalog and the other seven artifact manifests;
+⚠️ **The artifact carries a committed lockfile**
+(`tools/deploy-env/locks/storage/package-lock.json`), which `prepare-deploy.mjs`
+copies in, so the cloud `npm ci` installs that exact tree instead of resolving one
+at deploy time. After any change to `dependencies` in `apps/functions/package.json`,
+run `pnpm functions:lock` and commit the refreshed lockfile: `prepare-deploy.mjs`
+refuses to build the artifact when the two disagree. See
+`tools/deploy-env/CI-DEPLOY.md` → "Locked dependencies".
+
+`firebase-admin` and `firebase-functions` stay pinned **exact** in
+`apps/functions/package.json` (not `^` ranges). The lockfile is generated from those
+specs, so a range would let a refresh move an SDK to a version no CI lane ever
+tested — `firebase-functions@7.3.2` moved `express` 4→5 in a _patch_ release, which
+reached production that way when the artifact had no lockfile. Bump them together
+with `pnpm-workspace.yaml`'s catalog and the other eight artifact manifests;
 `packages/config-eslint/rules/runtime-deps-pinned.test.js` fails on any drift.
 
 `prepare-deploy.mjs` also junctions the workspace's `node_modules` into
@@ -201,6 +209,27 @@ Once step 5 passes, close **#137**. The same lane will later ship the deletion-
 lifecycle functions (#136 / #95) — see ADR 0010, the produto deletion lifecycle
 ADR added in PR #170 (`apps/docs/src/content/docs/adr/0010-produto-deletion-lifecycle.md`;
 it lands with that PR, so the path resolves once both merge to main).
+
+## ⚠️ First deploy of a newly retried trigger — by hand
+
+firebase-tools asks for confirmation the first time a live function gains
+`retry: true`, and a non-interactive deploy without `--force` aborts. So the CI
+production deploy **fails for this whole codebase** until the function is retried in
+the project. Deploy that one function by hand, from the commit to be released,
+**BEFORE the push to `production`**, with no CI deploy running:
+
+```bash
+firebase deploy --only functions:storage:onProdutoChanged \
+  --config firebase.functions.deploy.json --project <project-id>
+```
+
+Answer `y` to "will newly be retried in case of failure". Do **not** pass `--force`:
+it also skips every other confirmation. Check it with `gcloud functions describe
+onProdutoChanged --region <FUNCTIONS_REGION> --project <project-id>
+--format="value(eventTrigger.retryPolicy,serviceConfig.availableMemory)"`: expect
+`RETRY_POLICY_RETRY` and `512Mi`. The push then deploys normally.
+
+Rolling back: revert the commit and push. Turning retry off needs no confirmation.
 
 ## `onProdutoPrecoCustoChanged` (price/custo history + child propagation)
 

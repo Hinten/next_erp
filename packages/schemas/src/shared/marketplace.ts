@@ -319,7 +319,7 @@ export const MARKETPLACE_TIPO_CAPS: Record<MarketplaceTipo, MarketplaceCapabilit
     assinaWebhook: 'sim',
     publicarAnuncio: 'sim', // api v2.product.add_item / update_item
     importarAnuncio: 'sim', // get_item_list → get_item_base_info (50) → get_model_list (1/item)
-    variacoes: 'sim', // ≤2 tiers, ≤50 models; standardise_tier_variation (guide 219, init_tier_variation)
+    variacoes: 'sim', // ≤2 tiers, ≤100 models (50 per call; guide 219 still says 50 per item); init_tier_variation
     categoriasEAtributos: 'sim', // get_category / get_attribute_tree / get_brand_list / get_item_limit
     // READ + ATTACH only: get_size_chart_list/detail + size_chart_info on
     // add/update_item — the template's size_chart_id, else the tabela's first

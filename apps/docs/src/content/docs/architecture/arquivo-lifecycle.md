@@ -29,6 +29,7 @@ page is the **map** to verify nothing falls through the cracks.
 | `onArquivoDeleted` | `onDocumentDeleted('arquivos/{id}')` | Free the object + cascade derivatives when a doc is deleted |
 | `onProdutoMediaChanged` / `onTabMediMediaChanged` | owner updates | **Eagerly mark** owner media removed from a document (clear on re-add) |
 | `onMensagemDeleted` | `onDocumentDeleted('chat/{conversaId}/mensagem/{mensagemId}')` | Mark governed mensagem media; never delete a possibly shared arquivo directly |
+| `onFotoReferenciaDeleted` | `onDocumentDeleted('produtos/{produtoId}/fotosReferencia/{arquivoId}')` | Mark the file of a deleted reference photo |
 | `reconcileArquivoOrphans` | `onSchedule` (48h) | Reap marked, phantom and globally unreferenced arquivos |
 
 ## Storage layout & doc model
@@ -190,6 +191,28 @@ touches a doc only when it exists, is genuine owner media (its `filepath` parses
 governed owner root), and the write actually changes the mark. `onTabMediMediaChanged`
 applies the same rule to size-chart photos.
 
+### Reference photos (`produtos/{id}/fotosReferencia/{arquivoId}`)
+
+A photo can leave the gallery without being deleted: its refs move to the produto's
+`fotosReferencia` subcollection ("Fotos de referência"), under a document whose **id is
+the arquivo id**. No Storage object is copied or moved. The gallery edit still marks the
+arquivo, and the sweep then finds the reference and clears the mark.
+
+An AI agent archives through the MCP's `organizar_fotos`, applied when an operator approves
+it; an operator archives, restores and deletes on the produto's Fotos tab, applied when the
+produto is saved. Both commit the gallery and the reference in one transaction. Restoring
+keeps the reference, so the file stays protected until a person deletes the reference.
+
+Every owner-media delete is decided by `reconcileOwnerArquivoCandidate`, which reads the
+arquivo, the owner's gallery and the reference document in **one transaction**. Archiving
+and restoring move a ref between those two places, so separate reads could miss it on both
+sides. Deleting a reference marks its file through `onFotoReferenciaDeleted`; the sweep
+keeps the file if the photo is back in the gallery. Only produto photos have references:
+size charts do not.
+
+⚠️ Never roll the functions back to a version without this check while references exist:
+the older sweep deletes their files. Pause `reconcileArquivoOrphans` first.
+
 Deleting a mensagem follows the same mark-first principle. `onMensagemDeleted`
 extracts the six supported fields (`anexoStorage`, `audio.audio`, `image.image`,
 `video.video`, `sticker.sticker`, `genericDocument.genericDocument`), accepts both
@@ -261,7 +284,8 @@ Two independent scheduled functions:
     is entirely in the query, backed by the composite index
     `arquivos(uploadState, criadoEm)`.
   - **`sweepUnreferencedArquivos`** — round-robin pages `arquivos` by document id,
-    applies age/scope in code, then checks only the relevant owner documents or performs
+    applies age/scope in code, then checks only the relevant owner documents (plus the
+    `fotosReferencia` docs of the photos those galleries no longer list) or performs
     bounded-concurrency collection-group queries per mensagem-media candidate. The
     canonical lookup is an OR over all six fields and both ref encodings; the second
     lookup covers pending-contact `mensagens.arquivoId`. Both are limited to one result.
@@ -308,6 +332,7 @@ with the same content-addressed id exists again (a re-upload recreated it).
 | Resize fails / partial derivatives | ✅ | `reconcileProductImages` retries; `processProductOriginal` writes only the missing variants |
 | Resize trigger fires twice (race) | ✅ | idempotent — second run sees the derivatives exist and only stamps `done` |
 | Photo edited out of a produto | ✅ | **eagerly** marked by `onProdutoMediaChanged` → `sweepMarkedForDeletion` deletes after short grace (re-verified); `sweepUnreferencedArquivos` is the 48h backstop |
+| Photo moved to `fotosReferencia` | ✅ kept | the sweep finds the reference in its delete transaction and clears the mark; the file is freed only after the reference is deleted |
 | Photo removed then re-added before the sweep | ✅ | the re-add clears `markedForDeletionAt`; even if that unmark is missed, the sweep re-verifies the produto reference and clears instead of deleting |
 | Bulk/partial save accidentally drops `fotos` | ✅ guarded | only *marks* (reversible) — the grace window + owner re-verify prevent an instant destructive delete |
 | Explicit arquivo delete (app/admin) | ✅ | `onArquivoDeleted` frees object + cascades derivatives |

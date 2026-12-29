@@ -1053,8 +1053,8 @@ export type MlShipmentSla = z.infer<typeof mlShipmentSlaSchema>;
 /**
  * `POST/GET /shipments/{shipmentId}/invoice_data` — the saved invoice record
  * (JSON) ML keeps for a shipment after the NF-e XML upload (Step 12, #739).
- * Tolerant: only the identifiers + `status` the caller keys on are typed; every
- * other field ML sends (`invoice_number`, `fiscal_key`…) rides through
+ * Tolerant: only the identifiers, `status` and `fiscal_key` the callers key on
+ * are typed; every other field ML sends (`invoice_number`…) rides through
  * `.passthrough()` untyped.
  */
 export const mlShipmentInvoiceSchema = z
@@ -1062,6 +1062,12 @@ export const mlShipmentInvoiceSchema = z
     id: wireInt().nullable().optional(),
     shipment_id: wireInt().nullable().optional(),
     status: z.string().nullable().optional(),
+    /**
+     * The note's chave. ML's own examples print it both quoted and as a bare
+     * 44-digit JSON number, which no JS number holds exactly, so only the
+     * STRING form can be compared.
+     */
+    fiscal_key: z.union([z.string(), z.number()]).nullable().optional(),
   })
   .passthrough();
 export type MlShipmentInvoice = z.infer<typeof mlShipmentInvoiceSchema>;
@@ -1642,6 +1648,11 @@ export const mlClaimSchema = z
     /** See {@link mlClaimCoverageSchema} — unconfirmed for MLB, so tolerant to the point of `null`. */
     coverages: z.array(mlClaimCoverageSchema).nullable().default(null).catch(null),
     /**
+     * What else hangs off the claim. `return` means it has a return to read with
+     * `getClaimReturns`. `null` = ML did not say, which is not "no return".
+     */
+    related_entities: z.array(z.string()).nullable().default(null).catch(null),
+    /**
      * Whether the claim was opened on an item that had already been DELIVERED
      * (#1322). Nullable because ML omits it on some claim types, and "unknown"
      * must stay distinguishable from `false` — the consumer treats only an
@@ -1836,6 +1847,17 @@ export type MlClaimReturnOrder = z.infer<typeof mlClaimReturnOrderSchema>;
 export const mlClaimReturnShipmentSchema = z
   .object({
     shipment_id: wireInt().nullable().default(null),
+    /**
+     * The carrier's code. ML's reference shows it `null` in both of its examples,
+     * so the label may carry only {@link shipment_id}. A drifted value, or a number
+     * too big to be exact, degrades to `null`: it is a search key, never a reason to
+     * fail the return, and codes are never removed once stored.
+     */
+    tracking_number: z
+      .union([z.string(), wireInt().transform(String)])
+      .nullable()
+      .default(null)
+      .catch(null),
     status: z.string().nullable().default(null),
     /** `return` · `return_from_triage` … */
     type: z.string().nullable().default(null),

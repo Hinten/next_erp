@@ -217,6 +217,20 @@ const TABELA: readonly Linha[] = [
     motivo: 'opcoes-demais',
   },
   {
+    rotulo: 'variações demais — o código do teto de modelos do anúncio',
+    code: 'error_model_count_over_limit',
+    message: 'The count of model is too large. Should be under 20 (50 for TW)',
+    campo: 'model_list',
+    motivo: 'opcoes-demais',
+  },
+  {
+    rotulo: 'variações demais — a frase das combinações num error_param genérico',
+    code: 'error_param',
+    message: 'Count of 2-level variations combinations should be under 50.',
+    campo: 'model_list',
+    motivo: 'opcoes-demais',
+  },
+  {
     rotulo: 'bloqueio por promoção',
     code: 'error_cannt_edit_name_in_promotion',
     message: 'can not edit name while the item is in a promotion',

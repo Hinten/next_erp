@@ -812,8 +812,8 @@ export function VariationManager({
     // not leave two different documents.
     //
     // ⛔ The gap that made this concrete: a variation created by this flush's own
-    // create branch carries the schema defaults `ehKit: false`, `componentesKit:
-    // null`, `publicado: false`. Promote it on a KIT parent and the produto's
+    // create branch carries the kit flags but `componentesKit: null` and the schema
+    // default `publicado: false`. Promote it on a KIT parent and the produto's
     // sellable unit is a non-kit with no composition — which
     // `calcularAlteracoesEstoque` reads as a line that moves NOTHING.
     //
@@ -972,6 +972,15 @@ export function VariationManager({
           // edited independent map wins only when propagation is off.
           precos: precosIndependentes !== undefined ? precosIndependentes : parentPrecos,
           codPai: liveParent('codPai'),
+          // A variation of a kit is a kit from its first write. The status sync in
+          // `onAfterSave` runs only when the parent's switch FLIPS, so a variation
+          // added to an existing kit would otherwise stay `ehKit: false` and move
+          // its own stock when sold.
+          ehKit: liveParent('ehKit') === true,
+          ehKitVirtual: ehKitVirtualEfetivo({
+            ehKit: liveParent('ehKit'),
+            ehKitVirtual: liveParent('ehKitVirtual'),
+          }),
           pesoLiquidoKg: liveParent('pesoLiquidoKg'),
           pesoBrutoKg: liveParent('pesoBrutoKg'),
           alturaCm: liveParent('alturaCm'),

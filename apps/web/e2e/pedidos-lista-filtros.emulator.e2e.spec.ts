@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { ESTADO_FRETE, ORIGEM_INCIDENTE, STATUS_CLAIM, TIPO_INCIDENTE } from '@delfrance/schemas';
 import { db } from '@delfrance/test-fixtures';
 import {
   cleanupPedidoFiltroFixtures,
@@ -214,12 +215,19 @@ test.describe.serial('Pedidos e2e — filtros da lista (Canal + Cliente anônimo
     const retorno = `${a.id}-retorno`;
     try {
       // Only the package list has the code, as on a Shopee order with two packages.
-      await a.update({ freteInicial: { rastreiosPacotes: [`${a.id}-outro`, pacote] } });
-      await entrada.update({ freteInicial: { codRastreio: retorno } });
+      await a.update({
+        freteInicial: {
+          estado: ESTADO_FRETE.iniciado,
+          rastreiosPacotes: [`${a.id}-outro`, pacote],
+        },
+      });
+      await entrada.update({
+        freteInicial: { estado: ESTADO_FRETE.iniciado, codRastreio: retorno },
+      });
 
       await page.goto('/pedidos');
-      const busca = page.getByRole('search', { name: 'Rastreio do pedido' });
-      const campo = busca.getByRole('textbox', { name: 'Rastreio do pedido' });
+      const busca = page.getByRole('search', { name: 'Buscar pedidos' });
+      const campo = busca.getByRole('textbox', { name: 'Buscar pedidos' });
       await campo.fill(pacote);
       await campo.press('Enter');
       await expectRowVisible(page, a.id);
@@ -230,20 +238,115 @@ test.describe.serial('Pedidos e2e — filtros da lista (Canal + Cliente anônimo
       // The code of a return is not a sale.
       await campo.fill(retorno);
       await campo.press('Enter');
-      await expect(page.getByText(/Nenhum pedido com este rastreio/)).toBeVisible();
+      await expect(page.getByText(/Nenhuma saída encontrada/)).toBeVisible();
       await busca.getByRole('button', { name: 'Limpar busca' }).click();
       await expect.poll(() => new URL(page.url()).searchParams.has('q')).toBe(false);
 
       await page.goto('/pedidos/entradas');
-      const devolucao = page.getByRole('search', { name: 'Referência da devolução' });
-      await devolucao.getByLabel('Buscar por').selectOption({ label: 'Rastreio' });
-      const codigo = devolucao.getByRole('textbox', { name: 'Rastreio da venda ou da devolução' });
+      const devolucao = page.getByRole('search', { name: 'Buscar entradas' });
+      const codigo = devolucao.getByRole('textbox', { name: 'Buscar entradas' });
       await codigo.fill(retorno);
       await codigo.press('Enter');
       await expectRowVisible(page, entrada.id);
     } finally {
       await a.update({ freteInicial: null });
       await entrada.update({ freteInicial: null });
+    }
+  });
+
+  test('finds the sale and its return by the code on a marketplace return label', async ({
+    page,
+  }) => {
+    const pedidos = db().collection('pedidos');
+    const venda = pedidos.doc(fixtures.comClienteCanalA);
+    const entrada = pedidos.doc(fixtures.entradaComCliente);
+    const incidente = venda.collection('incidentes').doc(`${venda.id}-devolucao`);
+    const origens = (await entrada.get()).get('saidasRelacionadas') ?? [];
+    const codigo = '4' + String(Date.now()).slice(-10);
+    try {
+      await incidente.set({
+        origem: ORIGEM_INCIDENTE.pedidoMercadoLivre,
+        tipo: TIPO_INCIDENTE.devolucao,
+        // Closed, so it does not mark the shared sale as having an open return.
+        claimStatus: STATUS_CLAIM.fechada,
+        codigosDevolucao: [`${codigo}-outro`, codigo],
+      });
+      await entrada.update({ saidasRelacionadas: [venda.id] });
+
+      await page.goto('/pedidos');
+      const saidas = page.getByRole('textbox', { name: 'Buscar pedidos' });
+      await saidas.fill(codigo);
+      await saidas.press('Enter');
+      await expectRowVisible(page, venda.id);
+      await expectRowHidden(page, fixtures.comClienteCanalB);
+      await expectRowHidden(page, entrada.id);
+
+      await page.goto('/pedidos/entradas');
+      const entradas = page.getByRole('textbox', { name: 'Buscar entradas' });
+      await entradas.fill(codigo);
+      await entradas.press('Enter');
+      await expectRowVisible(page, entrada.id);
+    } finally {
+      await incidente.delete();
+      await entrada.update({ saidasRelacionadas: origens });
+    }
+  });
+
+  test('labels exact collisions and searches number prefixes within each direction', async ({
+    page,
+  }) => {
+    const pedidos = db().collection('pedidos');
+    const a = pedidos.doc(fixtures.comClienteCanalA);
+    const b = pedidos.doc(fixtures.comClienteCanalB);
+    const entrada = pedidos.doc(fixtures.entradaComCliente);
+    const numero = '2000' + String(Date.now()).slice(-12);
+    const origens = (await entrada.get()).get('saidasRelacionadas') ?? [];
+    try {
+      const batch = db().batch();
+      batch.update(a, { numero });
+      batch.update(b, { freteInicial: { estado: ESTADO_FRETE.iniciado, externalId: numero } });
+      batch.update(entrada, {
+        freteInicial: { estado: ESTADO_FRETE.iniciado, externalId: numero },
+        saidasRelacionadas: [a.id],
+      });
+      await batch.commit();
+
+      await page.goto('/pedidos');
+      const saidas = page.getByRole('textbox', { name: 'Buscar pedidos' });
+      await saidas.fill(numero);
+      await saidas.press('Enter');
+      const pedido = page.getByRole('row').filter({
+        has: page.getByText(numero, { exact: true }),
+      });
+      const envio = page.getByRole('row').filter({
+        has: page.getByText(b.id, { exact: true }),
+      });
+      await expect(pedido.getByText('Número do pedido', { exact: true })).toBeVisible();
+      await expect(envio.getByText('ID do envio', { exact: true })).toBeVisible();
+      await expectRowHidden(page, entrada.id);
+      await saidas.fill(numero.slice(0, -3));
+      await saidas.press('Enter');
+      await expect(pedido).toBeVisible();
+      await expectRowHidden(page, b.id);
+
+      await page.goto('/pedidos/entradas');
+      const entradas = page.getByRole('textbox', { name: 'Buscar entradas' });
+      await entradas.fill(numero.slice(0, -3));
+      await entradas.press('Enter');
+      await expectRowVisible(page, entrada.id);
+      await expect(pedido).toHaveCount(0);
+      await entradas.fill(entrada.id.slice(0, -1));
+      await entradas.press('Enter');
+      await expect
+        .poll(() => new URL(page.url()).searchParams.get('q'))
+        .toBe('busca:' + entrada.id.slice(0, -1));
+      await expectRowVisible(page, entrada.id);
+    } finally {
+      const batch = db().batch();
+      batch.update(a, { numero: a.id });
+      batch.update(b, { freteInicial: null });
+      batch.update(entrada, { freteInicial: null, saidasRelacionadas: origens });
+      await batch.commit();
     }
   });
 

@@ -8,12 +8,15 @@ import { usePathname } from 'next/navigation';
 import { PERM, hasPerm } from '@delfrance/auth';
 import { useTenant } from '@/lib/auth';
 import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
+import { useErpMcp } from '@/lib/erp-mcp/useErpMcp';
 import { REPORT_LINKS } from '@/lib/reports/access';
 
 interface NavLeaf {
   href: Route;
   label: string;
   perm?: bigint;
+  /** Shown only to whoever may use the catalog MCP (`useErpMcp`). */
+  mcp?: true;
 }
 
 interface NavGroup {
@@ -66,6 +69,7 @@ const NAV: NavEntry[] = [
               href: '/produtos/revisoes',
               label: 'Revisões do catálogo',
               perm: PERM.produto.write,
+              mcp: true,
             } as const,
           ]
         : []),
@@ -179,6 +183,7 @@ export function activeHrefFor(pathname: string | null): string | null {
 
 export function SidebarNav() {
   const { claims, loading } = useTenant();
+  const { allowed: showMcp } = useErpMcp();
   const pathname = usePathname();
   const activeHref = activeHrefFor(pathname);
   const [search, setSearch] = useState('');
@@ -190,8 +195,10 @@ export function SidebarNav() {
 
   const filtered = useMemo(() => {
     const available = NAV.flatMap<NavEntry>((entry) => {
-      if (!isGroup(entry) || !entry.hideInaccessibleChildren) return [entry];
-      const children = entry.children.filter((child) => permitted(child.perm));
+      if (!isGroup(entry)) return [entry];
+      const visible = entry.children.filter((child) => !child.mcp || showMcp);
+      if (!entry.hideInaccessibleChildren) return [{ ...entry, children: visible }];
+      const children = visible.filter((child) => permitted(child.perm));
       return children.length > 0 ? [{ ...entry, children }] : [];
     });
     const needle = search.trim().toLocaleLowerCase();
@@ -213,7 +220,7 @@ export function SidebarNav() {
       }
     }
     return out;
-  }, [permitted, search]);
+  }, [permitted, search, showMcp]);
 
   if (loading) {
     return (

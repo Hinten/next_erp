@@ -14,7 +14,7 @@
  * retries this run), the price allowed to go down (`baixar`: a first price lowers nothing the buyer
  * saw) and the stock plan's zero option set (a variation the ERP never stocked goes to the store
  * with zero). The price run's change guard still judges it: a store that has no price yet takes the
- * first one, and one whose price or promotion is too far from the ERP's keeps it
+ * first one, and one whose price or promotion this send would lower too far keeps it
  * (`variacao-suspeita`).
  *
  * The run's answer ({@link desfechoDoPrecoLi}, {@link desfechoDoEstoqueLi}): shown or written ⇒ the

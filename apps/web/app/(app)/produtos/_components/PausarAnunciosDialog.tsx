@@ -46,6 +46,7 @@ export function PausarAnunciosDialog({ opened, alvos, onClose }: PausarAnunciosD
       rotuloAcao="Pausar anúncios"
       testIdPrefix="pausar-anuncio-row-"
       totalAlvos={alvos.length}
+      integracoesPorId={byId}
       avisos={
         <AvisoCanaisNaoSuportados
           acao="anuncioStatus"
@@ -80,7 +81,7 @@ export function PausarAnunciosDialog({ opened, alvos, onClose }: PausarAnunciosD
       rotuloSucesso={{ singular: 'Pausado', plural: 'Pausados' }}
       detalheLinha={(row) =>
         row.membros && row.membros.total > 1
-          ? `${String(row.membros.aplicados)}/${String(row.membros.total)} variações`
+          ? ` · ${String(row.membros.aplicados)}/${String(row.membros.total)} variações`
           : null
       }
       executar={(_opcao, signal, onProgress) =>

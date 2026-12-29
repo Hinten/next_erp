@@ -68,6 +68,10 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   deletes directly because one arquivo may be shared across messages or conversations;
   the scheduled sweep performs the global recheck. This also makes the conversa cascade
   naturally mark every referenced attachment as it removes the mensagem subtree.
+- **`onFotoReferenciaDeleted`** (`produtos/{id}/fotosReferencia/{arquivoId}`) — marks the
+  file of a deleted reference photo. ⚠️ That doc's id IS the arquivo id: both sweeps delete
+  owner media only through `reconcileOwnerArquivoCandidate`, which reads the gallery and
+  the reference in one transaction. Never delete an owner arquivo around it.
 - **`reconcileArquivoOrphans`** (`onSchedule`, every 48h) — orphan cleanup, **three**
   bounded passes (ADR 0010 Phase 2), all **oldest-first** and excluding the grace
   window **in the query**. **Marked sweep** (`sweepMarkedForDeletion`, runs first —
@@ -242,6 +246,11 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   `ALL_DOMAINS` does not register (`variacoesml` is the one the emulator suite
   pins), so a registry walk orphans them silently. Verify live with
   `scripts/check-delete-cost.mjs`.
+- **`onProdutoChanged` is `retry: true`** (and 512 MiB): an instance killed for memory
+  drops every event it holds, with no error anywhere, and variations silently kept old
+  prices. So each step must survive a repeated, late (up to `LIMITE_DE_REENTREGA_MS`)
+  or out-of-order delivery: write from the STORED state, never from `event.after`.
+  The price copy reads parent + children in the transaction that writes them.
 - **`onProdutoChanged`'s kit sweep** (`reapontarKitsQueReferenciam`,
   `src/produtos/onProdutoChanged.ts`) — repoints inbound KIT REFERENCES when a produto's `filhoUnicoId` moves (#1398):
   one `componentesKitKeys array-contains` query per moved id, then a rule-7
@@ -308,6 +317,10 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   emulator suite covers the write/idempotency and the resolver is unit-tested.
   No self-retrigger (the write lands in a subcollection). Targets the named
   `default` database (gotcha #8).
+  It also opens and closes the `entregaComProblema` avisos
+  (`pedidos/avisoEntregaComProblema.ts`): a Melhor Envio freight entering or leaving
+  `falhaNaEntrega` / `suspenso`. Here and not in `apps/melhor-envio` because an
+  operator's own edit has to close the row too.
 - **`onPagamentoChanged`** / **`onIncidenteChanged`**
   (`onDocumentWrittenWithAuthContext`, both built from
   `makeModificationHistoryTrigger`) — the two covered subcollections of the
@@ -633,15 +646,22 @@ deploy config or `prepare-deploy.mjs`.
    @google-cloud/firestore / sharp) — no `devDependencies`, no `workspace:*`, no
    build script. esbuild already bundled data/schemas, so the cloud needs
    nothing else. This is why `source` is a generated folder, not `apps/functions`.
-   ⚠️ **That artifact carries no lockfile**, so the cloud install resolves each
-   spec fresh and a `^` range installs whatever is newest *at deploy time* — a
-   version no CI lane ever tested. `firebase-admin` + `firebase-functions` are
-   therefore pinned **exact** (`14.7.0` / `7.4.1`); `firebase-functions@7.3.2`
-   moved `express` 4→5 in a **patch** release, which under the old `^7.3.0` ran
-   Express 5 in production against CI on Express 4. Bump them together with
+   ⚠️ **That artifact carries a committed lockfile**
+   (`tools/deploy-env/locks/storage/package-lock.json`, copied in by
+   `copyDeployLock`), so the cloud `npm ci` installs that exact tree. It used to
+   carry none: the install resolved each spec fresh and a `^` range installed
+   whatever was newest *at deploy time* — `firebase-functions@7.3.2` moved
+   `express` 4→5 in a **patch** release, which under the old `^7.3.0` ran
+   Express 5 in production against CI on Express 4. `firebase-admin` +
+   `firebase-functions` stay pinned **exact** (`14.7.0` / `7.4.1`), because the
+   lockfile is generated from these specs. Bump them together with
    `pnpm-workspace.yaml`'s catalog and the eight nested artifact manifests —
    `packages/config-eslint/rules/runtime-deps-pinned.test.js` fails on drift.
-   (`@google-cloud/firestore` and `sharp` still float; a known carve-out.)
+   **Any change to `dependencies` needs `pnpm functions:lock`** and the refreshed
+   lockfile in the same commit, or `prepare-deploy.mjs` refuses to build the
+   artifact (`tools/deploy-env/CI-DEPLOY.md` → "Locked dependencies").
+   (`@google-cloud/firestore` and `sharp` keep `^` ranges; the lockfile holds
+   them, and they move only on a refresh.)
    ⚠️ Since `firebase-functions@7.4.1` a function that declares no `secrets:`
    deploys with its secret bindings **cleared** (upstream #1968: the omitted
    option is the SDK's `RESET_VALUE`, JSON `null`). Bind a secret only through

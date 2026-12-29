@@ -4,11 +4,14 @@ import {
   contaIdFromRef,
   idFromRefOrNull,
   linhasDevolvidas,
+  type CanalAuditoriaDevolucao,
   type LinhaDevolvida,
+  type PedidoConsultaDevolucao,
 } from '@delfrance/schemas';
 import {
   devolucaoFoiCancelada,
   devolucaoVale,
+  estadoInicialDevolucaoIntegral,
   idsVinculados,
   type AuditoriaDaDevolucao,
 } from './devolucao';
@@ -57,12 +60,25 @@ export interface ParAuditoria {
   itens: LinhaDevolvida[];
 }
 
+/**
+ * A sale nobody created a devolução for, whose channel can still be asked: the return
+ * or claim may exist on the marketplace alone. Its answer is shown, never stored.
+ */
+export interface AlvoConsultaDevolucao extends PedidoConsultaDevolucao {
+  canal: CanalAuditoriaDevolucao;
+  origemNumero: string | null;
+  /** May the operator create the integral devolução from it now? */
+  podeCriarDevolucao: boolean;
+}
+
 export interface AuditoriasLocalizadas {
   /** The pairs the channel can audit. */
   candidatas: ReadonlyArray<ParAuditoria & { alvo: AlvoAuditoriaExistente }>;
   /** The linked pairs it cannot — shown, so a skipped devolução is never silent. */
   recusadas: ReadonlyArray<ParAuditoria & { recusa: RecusaAuditoria }>;
-  /** Set only when there is no pair at all. */
+  /** Set instead of `recusa` when a sale with no pair can be asked about directly. */
+  consulta: AlvoConsultaDevolucao | null;
+  /** Set only when there is no pair at all, and nothing to ask either. */
   recusa: RecusaAuditoria | null;
 }
 
@@ -126,8 +142,39 @@ async function devolucoesDe(
 const semPar = (recusa: RecusaAuditoria): AuditoriasLocalizadas => ({
   candidatas: [],
   recusadas: [],
+  consulta: null,
   recusa,
 });
+
+/** The conta that sold `origem` and its audited channel (`null`: not audited). */
+async function contaDaVenda(port: Pick<PedidoDevolucaoDataPort, 'getIntegracao'>, origem: Doc) {
+  const integracaoId = contaIdFromRef(origem.integracaoPedidoOuterRef);
+  const conta = integracaoId === null ? null : await port.getIntegracao(integracaoId);
+  if (integracaoId === null || conta === null) return null;
+  return { integracaoId, tipo: conta.tipo, canal: canalAuditoriaDaIntegracao(conta.tipo) };
+}
+
+/** A sale with no devolução: ask its marketplace, or say there is nothing to audit. */
+async function semDevolucao(
+  port: Pick<PedidoDevolucaoDataPort, 'getIntegracao'>,
+  pedidoId: string,
+  venda: Doc,
+): Promise<AuditoriasLocalizadas> {
+  const conta = await contaDaVenda(port, venda);
+  if (conta === null || conta.canal === null) return semPar({ motivo: 'semDevolucao' });
+  return {
+    candidatas: [],
+    recusadas: [],
+    recusa: null,
+    consulta: {
+      canal: conta.canal,
+      integracaoId: conta.integracaoId,
+      pedidoOrigemId: pedidoId,
+      origemNumero: texto(venda.numero),
+      podeCriarDevolucao: estadoInicialDevolucaoIntegral(venda) !== null,
+    },
+  };
+}
 
 /**
  * Find the audits of `pedidoId` — a sale (its devoluções) or an entrada (its
@@ -153,7 +200,7 @@ export async function localizarAuditoriasDevolucao(
     await Promise.all(ids.map(async (id) => ({ id, doc: await ler(id) })))
   ).filter((v): v is { id: string; doc: Doc } => v.doc !== null);
   if (vinculados.length === 0) {
-    return semPar({ motivo: ehEntrada ? 'semOrigem' : 'semDevolucao' });
+    return ehEntrada ? semPar({ motivo: 'semOrigem' }) : semDevolucao(port, pedidoId, pedido);
   }
 
   const pares = ehEntrada
@@ -168,7 +215,7 @@ export async function localizarAuditoriasDevolucao(
     const ehTroca = vinculados.some(
       ({ doc }) => doc.ehSaida === false && idsVinculados(doc.saidasRelacionadas).length > 0,
     );
-    return semPar({ motivo: ehTroca ? 'pedidoDeTroca' : 'semDevolucao' });
+    return ehTroca ? semPar({ motivo: 'pedidoDeTroca' }) : semDevolucao(port, pedidoId, pedido);
   }
 
   const candidatas: Array<ParAuditoria & { alvo: AlvoAuditoriaExistente }> = [];
@@ -185,7 +232,7 @@ export async function localizarAuditoriasDevolucao(
     if ('motivo' in lido) recusadas.push({ ...par, recusa: lido });
     else candidatas.push({ ...par, alvo: lido });
   }
-  return { candidatas, recusadas, recusa: null };
+  return { candidatas, recusadas, consulta: null, recusa: null };
 }
 
 /**
@@ -201,10 +248,9 @@ async function decidirPar(
   if (devolucaoFoiCancelada(entrada.doc, origem.doc)) return { motivo: 'devolucaoCancelada' };
   // The ORIGIN's conta, never the entrada's own (an operator field): it is the
   // one the backend compares against.
-  const integracaoId = contaIdFromRef(origem.doc.integracaoPedidoOuterRef);
-  const conta = integracaoId === null ? null : await port.getIntegracao(integracaoId);
-  if (integracaoId === null || conta === null) return { motivo: 'canalNaoAuditado' };
-  const canal = canalAuditoriaDaIntegracao(conta.tipo);
+  const conta = await contaDaVenda(port, origem.doc);
+  if (conta === null) return { motivo: 'canalNaoAuditado' };
+  const { canal, integracaoId } = conta;
   if (canal === null) {
     return { motivo: conta.tipo === INTEGRACAO_TIPO.amazon ? 'amazon' : 'canalNaoAuditado' };
   }

@@ -1,16 +1,20 @@
 'use client';
 
 import { useEffect, useMemo, useState, type RefObject } from 'react';
-import { Button, Divider, Group, Modal, Paper, Stack, Text } from '@mantine/core';
+import { Alert, Badge, Button, Divider, Group, Modal, Paper, Stack, Text } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { FirebaseError } from 'firebase/app';
 import { getDocFromServer, type Firestore } from 'firebase/firestore';
 import { useFormContext } from 'react-hook-form';
 import {
   generateKitForVariacoes,
+  mensagemVariacoesSemComposicao,
   resolveStagedKitVariacoes,
+  variacoesComComposicao,
+  variacoesSemComposicao,
   type ComponentesKit,
   type GrupoComId,
+  type VariacaoComComposicao,
 } from '@delfrance/schemas';
 import { buildQuery, whereEqual } from '@delfrance/data';
 import { useSnapshot } from '@delfrance/data/hooks';
@@ -34,6 +38,14 @@ export type KitVariacoesFlush = (
   action?: 'save' | 'discard' | 'confirm-non-kit',
 ) => Promise<void>;
 
+/** What the page's `validate` needs to judge the family before the save. */
+export interface ComposicaoDasVariacoes {
+  /** `falhou`: the saved recipes could not be read. `carregando` also covers «Gerar Variações». */
+  estado: 'pronto' | 'carregando' | 'falhou';
+  /** The real variations, each with the recipe this save would leave on it. */
+  variacoes: VariacaoComComposicao[];
+}
+
 export interface KitVariacoesManagerProps {
   /** Edit mode only — variation children exist only after the parent is saved. */
   produtoId: string;
@@ -50,6 +62,8 @@ export interface KitVariacoesManagerProps {
   resetRevisionRef: RefObject<number>;
   /** Registered with the page; invoked in `onAfterSave` (after the children flush). */
   flushRef: RefObject<KitVariacoesFlush | null>;
+  /** Kept current for the page's `validate`, which runs before anything is written. */
+  composicaoRef?: RefObject<ComposicaoDasVariacoes | null>;
   /**
    * Publishes whether a per-variation composition is STAGED — held here, not
    * yet written onto its child by the flush. Same shape and timing as
@@ -93,6 +107,7 @@ export function KitVariacoesManager({
   disabled,
   resetRevisionRef,
   flushRef,
+  composicaoRef,
   onDirtyChange,
 }: KitVariacoesManagerProps) {
   const form = useFormContext();
@@ -128,6 +143,46 @@ export function KitVariacoesManager({
   const saving = form?.formState.isSubmitting === true;
   const recipesReady =
     !childrenSnap.loading && !childrenSnap.error && childrenSnap.fromCache !== true;
+
+  // The recipe each live row will have after the save: the staged one, else the saved.
+  const composicao = useMemo<ComposicaoDasVariacoes & { faltando: Set<string> }>(() => {
+    const variacoes = visibleRows.map((row) => {
+      const draft = staged[row.key];
+      const saved = row.id && resetBaseline === null ? savedKitById[row.id] : null;
+      return {
+        key: row.key,
+        variacao: variacoesComComposicao([
+          { ...row, componentesKit: stripKitForSave(draft ? draft.value : saved) },
+        ])[0]!,
+      };
+    });
+    return {
+      estado: childrenSnap.error ? 'falhou' : recipesReady && !gerando ? 'pronto' : 'carregando',
+      variacoes: variacoes.map((v) => v.variacao),
+      faltando: new Set(
+        variacoes.filter((v) => variacoesSemComposicao([v.variacao]).length > 0).map((v) => v.key),
+      ),
+    };
+  }, [visibleRows, staged, resetBaseline, savedKitById, childrenSnap.error, recipesReady, gerando]);
+  useEffect(() => {
+    if (!composicaoRef) return;
+    composicaoRef.current = composicao;
+    return () => {
+      composicaoRef.current = null;
+    };
+  }, [composicaoRef, composicao]);
+
+  // A refused save leaves its message on the field. Once every variation has
+  // components, re-check it, or the tab keeps an error that is already fixed.
+  // Declared after the ref's effect: the re-check reads that ref.
+  const erroNoKit = form?.formState.errors.componentesKit !== undefined;
+  const completo = composicao.estado === 'pronto' && composicao.faltando.size === 0;
+  // ⚠️ Depend on `trigger`, never on `form`: `form` changes with every `formState`,
+  // which `trigger` publishes, so an error with another cause would loop for ever.
+  const trigger = form?.trigger;
+  useEffect(() => {
+    if (completo && erroNoKit) void trigger?.('componentesKit');
+  }, [completo, erroNoKit, trigger]);
 
   // Report the staged state to the page (`onDirtyChange`). Above the early
   // `return null` below, so a grid hidden by «É kit» off still reports. No
@@ -309,6 +364,7 @@ export function KitVariacoesManager({
 
   if (!ehKit) return null;
   const busy = disabled || saving || gerando || !recipesReady;
+  const faltando = composicao.estado === 'pronto' ? composicao.faltando : new Set<string>();
 
   return (
     <Stack gap="sm">
@@ -349,6 +405,13 @@ export function KitVariacoesManager({
           </Group>
         </Stack>
       </Modal>
+      {faltando.size > 0 && (
+        <Alert color="orange" title="Variações sem componentes">
+          {mensagemVariacoesSemComposicao(variacoesSemComposicao(composicao.variacoes))}
+          {!disabled &&
+            ' Clique em «Gerar Variações», confira o resultado e ajuste cada variação, se preciso.'}
+        </Alert>
+      )}
       {visibleRows.length > 0 && <Divider label="Componentes por variação" labelPosition="left" />}
 
       {visibleRows.map((row, index) => {
@@ -362,9 +425,16 @@ export function KitVariacoesManager({
             radius="sm"
             bg={index % 2 === 1 ? 'var(--mantine-color-default-hover)' : undefined}
           >
-            <Text fw={500} size="sm" mb="xs">
-              {(row.sku || 'Sem SKU') + ' - ' + (row.nome || 'Sem nome')}
-            </Text>
+            <Group gap="xs" mb="xs">
+              <Text fw={500} size="sm">
+                {(row.sku || 'Sem SKU') + ' - ' + (row.nome || 'Sem nome')}
+              </Text>
+              {faltando.has(row.key) && (
+                <Badge size="sm" color="orange" variant="light">
+                  Sem componentes
+                </Badge>
+              )}
+            </Group>
             <KitManager
               produtoId={row.id}
               db={db}

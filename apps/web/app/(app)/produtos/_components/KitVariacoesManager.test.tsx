@@ -1,13 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { FormProvider, useForm } from 'react-hook-form';
+import {
+  FormProvider,
+  useForm,
+  type FieldValues,
+  type Resolver,
+  type ResolverResult,
+} from 'react-hook-form';
 import type { Firestore } from 'firebase/firestore';
 import { varianteFakePath, type ComponentesKit } from '@delfrance/schemas';
 import { AfterSaveBlockedError } from '@delfrance/ui';
 import type { ChildKitEdit } from '@/lib/produtos/kitChildren';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import type { VariationRow } from './VariationManager';
-import type { KitVariacoesFlush } from './KitVariacoesManager';
+import type { ComposicaoDasVariacoes, KitVariacoesFlush } from './KitVariacoesManager';
 
 const h = vi.hoisted(() => ({
   /** Every `saveChildrenComponentesKit` call, so a second save can be asserted absent. */
@@ -20,6 +26,7 @@ const h = vi.hoisted(() => ({
     data: (): { ehKit: boolean } | undefined => ({ ehKit: false }),
   })),
   toasts: [] as string[],
+  snap: {} as { loading?: boolean; error?: Error; fromCache?: boolean },
   rows: [] as unknown[],
   /** Every value the grid reported through `onDirtyChange`, in order (KNOWN #9 round 3). */
   relatos: [] as boolean[],
@@ -31,7 +38,7 @@ vi.mock('@delfrance/data', () => ({
 }));
 
 vi.mock('@delfrance/data/hooks', () => ({
-  useSnapshot: () => ({ data: h.children, loading: false, error: undefined }),
+  useSnapshot: () => ({ data: h.children, loading: false, error: undefined, ...h.snap }),
 }));
 
 vi.mock('firebase/firestore', async (importOriginal) => ({
@@ -124,10 +131,13 @@ function rows(): VariationRow[] {
       ];
 }
 
-function renderManager() {
+/** `resolver`: the page's save validation, run by the "Salvar" button and by a re-check. */
+function renderManager(resolver?: Resolver) {
   const flushRef: { current: KitVariacoesFlush | null } = { current: null };
+  const composicaoRef: { current: ComposicaoDasVariacoes | null } = { current: null };
   function Host() {
-    const form = useForm({
+    const form = useForm<FieldValues>({
+      resolver,
       defaultValues: {
         ehKit: true,
         componentesKit: {
@@ -150,12 +160,19 @@ function renderManager() {
         >
           Use replacement
         </button>
+        <button type="button" onClick={() => void form.handleSubmit(() => {})()}>
+          Salvar
+        </button>
+        <output data-testid="kit-error">
+          {String(form.formState.errors.componentesKit?.message ?? '')}
+        </output>
         <KitVariacoesManager
           produtoId="p1"
           db={db}
           grupos={[]}
           rows={rows()}
           flushRef={flushRef}
+          composicaoRef={composicaoRef}
           resetRevisionRef={h.resetRevisionRef}
           onDirtyChange={relatar}
         />
@@ -173,7 +190,7 @@ function renderManager() {
         <Host />
       </MantineTestProvider>,
     );
-  return { flushRef, rerender };
+  return { flushRef, composicaoRef, rerender };
 }
 
 beforeEach(() => {
@@ -182,6 +199,7 @@ beforeEach(() => {
   h.generation = undefined;
   h.resetRevisionRef.current = 0;
   h.readParent.mockReset();
+  h.snap = {};
   h.toasts.length = 0;
   h.children = [{ id: 'c1', data: { componentesKit: null } }];
   h.rows.length = 0;
@@ -562,5 +580,99 @@ describe('Recomeçar cadastro do kit', () => {
       await flushRef.current!('p1', {});
     });
     expect(h.saves).toEqual([]);
+  });
+});
+
+describe('KitVariacoesManager — every variation needs components', () => {
+  const linha = (key: string, extra: Partial<VariationRow> = {}): VariationRow => ({
+    key,
+    id: key,
+    nome: 'Kit ' + key,
+    sku: key.toUpperCase(),
+    variacoesUid: [],
+    precos: null,
+    deleteMark: false,
+    ...extra,
+  });
+  const receita = { c: { quantidade: 1 } };
+
+  it('publishes the recipe each live row will have: staged, saved, new and never a deleted one', () => {
+    h.children = [
+      { id: 'a', data: { componentesKit: receita } },
+      { id: 'b', data: { componentesKit: null } },
+      { id: 'x', data: { componentesKit: null } },
+    ];
+    h.rows = [linha('a'), linha('b'), linha('x', { deleteMark: true }), linha('n', { id: null })];
+    const { composicaoRef } = renderManager();
+    expect(composicaoRef.current).toMatchObject({
+      estado: 'pronto',
+      variacoes: [
+        { rotulo: 'A – Kit a', componentesKit: receita },
+        { rotulo: 'B – Kit b', componentesKit: null },
+        { rotulo: 'N – Kit n', componentesKit: null },
+      ],
+    });
+    expect(screen.getByText(/Sem componentes: B – Kit b, N – Kit n\./)).toBeTruthy();
+    expect(screen.getAllByText('Sem componentes')).toHaveLength(2);
+
+    fireEvent.click(screen.getAllByTestId('stage-kit')[1]!);
+    fireEvent.click(screen.getAllByTestId('stage-kit')[2]!);
+    expect(composicaoRef.current?.variacoes.map((v) => v.componentesKit)).toEqual([
+      receita,
+      { 'comp-1': { quantidade: 1 } },
+      { 'comp-1': { quantidade: 1 } },
+    ]);
+    expect(screen.queryByText('Variações sem componentes')).toBeNull();
+  });
+
+  it.each([
+    ['loading', { loading: true }, 'carregando'],
+    ['only the browser cache answered', { fromCache: true }, 'carregando'],
+    ['the read failed', { error: new Error('x') }, 'falhou'],
+  ])('is not ready while %s, and accuses no variation yet', (_label, snap, estado) => {
+    h.snap = snap;
+    const { composicaoRef } = renderManager();
+    expect(composicaoRef.current?.estado).toBe(estado);
+    expect(screen.queryByText('Variações sem componentes')).toBeNull();
+  });
+
+  /** A refused save on the Kit tab, with the message `erro` gives at each validation. */
+  const recusa = (erro: () => string | null) =>
+    vi.fn(async (values: FieldValues): Promise<ResolverResult> => {
+      const message = erro();
+      return message
+        ? { values: {}, errors: { componentesKit: { type: 'custom', message } } }
+        : { values, errors: {} };
+    });
+  const salvar = async () => {
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Salvar' })));
+  };
+
+  it('re-checks a refused save once the last variation gets its components', async () => {
+    const saida: { ref?: { current: ComposicaoDasVariacoes | null } } = {};
+    const resolver = recusa(() =>
+      saida.ref?.current?.variacoes.every((v) => v.componentesKit) ? null : 'Sem componentes',
+    );
+    saida.ref = renderManager(resolver).composicaoRef;
+    await salvar();
+    expect(screen.getByTestId('kit-error').textContent).toBe('Sem componentes');
+    await act(async () => fireEvent.click(screen.getByTestId('stage-kit')));
+    expect(screen.getByTestId('kit-error').textContent).toBe('');
+  });
+
+  it('does not re-check for ever when the error has another cause (parent without components)', async () => {
+    h.children = [{ id: 'c1', data: { componentesKit: receita } }];
+    const resolver = recusa(() => 'Um kit precisa de ao menos um componente.');
+    renderManager(resolver);
+    await salvar();
+    const ciclos = async () => {
+      // Real time: each pass of the loop is a promise and a render, not a timer.
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 100)));
+      return resolver.mock.calls.length;
+    };
+    const antes = await ciclos();
+    expect(antes).toBeLessThanOrEqual(2);
+    expect(await ciclos()).toBe(antes);
+    expect(screen.getByTestId('kit-error').textContent).toMatch(/ao menos um componente/);
   });
 });

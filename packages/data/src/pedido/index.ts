@@ -83,6 +83,7 @@ export {
   lerDevolucoesDaVenda,
   localizarAuditoriasDevolucao,
   type AlvoAuditoriaExistente,
+  type AlvoConsultaDevolucao,
   type AuditoriasLocalizadas,
   type DevolucoesDaVenda,
   type ParAuditoria,

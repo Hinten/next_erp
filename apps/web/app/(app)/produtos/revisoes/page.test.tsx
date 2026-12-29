@@ -6,12 +6,14 @@ import { consoleApi, formatTime, type Proposal } from '@/lib/erp-mcp/console';
 import ReviewsPage from './page';
 
 vi.mock('@/lib/erp-mcp/enabled', () => ({ ERP_MCP_ENABLED: true }));
+vi.mock('@/lib/erp-mcp/useErpMcp', () => ({
+  useErpMcp: () => ({ allowed: true, loading: false }),
+}));
 vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
   useRouter: () => ({ replace: vi.fn() }),
 }));
 vi.mock('@/lib/auth', () => ({
-  RequirePerm: ({ children }: { children: React.ReactNode }) => children,
   useAuth: () => ({ user: { uid: 'u' } }),
   usePermission: () => ({ allowed: false }),
 }));
