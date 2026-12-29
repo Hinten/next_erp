@@ -8,9 +8,8 @@ its existing chart sync and UPtin migration journals. This adds no App Hosting b
 
 ## Human rollout
 
-1. In staging, choose the single ERP operator's Firebase UID and a dedicated
-   Functions service account. Grant only the runtime permissions needed to
-   read Firebase users and role assignments, use Firestore transactions on
+1. In staging, create a dedicated Functions service account. Grant only the
+   runtime permissions needed to read Firebase users, use Firestore transactions on
    the named `default` database, and write approved images to the existing
    bucket. Restrict who can deploy as or impersonate this identity. It needs
    no marketplace credentials. Use separate identities and clients in production.
@@ -39,15 +38,14 @@ its existing chart sync and UPtin migration journals. This adds no App Hosting b
    and the `/mcp` resource share the same origin.
 4. Enable staging. Verify metadata at `/.well-known/oauth-authorization-server`
    and `/.well-known/oauth-protected-resource/mcp`, then run the checklist
-   below on test data. Only after review should an operator enable production
-   for the explicitly configured UID.
+   below on test data. Only after review should an operator enable production.
+   Before that, check who is a superuser there: see "Who has access".
 
 | Setting                       | Location                       | Value                                                                                                         |
 | ----------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------- |
 | `ERP_MCP_ML_SERVICE_ACCOUNT`  | Functions build and ML runtime | Dedicated runtime service account email. Rebuild when changing it.                                            |
 | `ERP_MCP_ML_URL`              | Functions and ML runtime       | Exact HTTPS URL of the ML backend ending in `/api/internal/mcp/preflight`. Also the Google ID token audience. |
 | `ERP_MCP_ENABLED`             | Functions and ML runtime       | `1` to enable. All other values deny access.                                                                  |
-| `ERP_MCP_UID`                 | Functions and ML runtime       | Single authorized Firebase UID in this project.                                                               |
 | `ERP_MCP_ISSUER`              | Functions runtime              | Root HTTPS origin of `erpMcp`.                                                                                |
 | `ERP_MCP_WEB_ORIGIN`          | Functions runtime              | Root HTTPS origin of the authenticated ERP web app. Also include it in `ALLOWED_ADMIN_ORIGINS`.               |
 | `ERP_MCP_CLIENTS`             | Functions runtime              | JSON array of registered public client IDs and exact redirect URIs.                                           |
@@ -58,6 +56,26 @@ its existing chart sync and UPtin migration journals. This adds no App Hosting b
 proposal list with a strict status enum. Roll out the web app before the Functions
 codebase whenever the Functions side adds a status (for example `withdrawn`),
 or a single row in the new status makes the whole review list fail to load.
+
+## Who has access
+
+Every active superuser, and nobody else. No setting names a person. The user needs
+the **Super user** option on their profile, an active account that is not an external
+contact, and a login that already carries the full superuser mask. After the option is
+turned on, the user signs out and in again.
+
+- Each superuser can connect an agent and approve that agent's proposals. Proposals,
+  sessions and photos stay private to the user whose agent created them.
+- The "Contexto MCP" notes are shared: there is one set per product, integration or
+  the whole ERP, not one per user. Any superuser can change the manual part. An agent
+  saves the automatic part without an approval, and every superuser's agent reads it.
+- The switch in Configurações → Inteligência artificial stops the MCP for everyone.
+- Removing the option or deactivating the user blocks the next tool, approval or send.
+  Each one reads the profile again in its own transaction.
+- Two reads may use an answer up to 60 seconds old: opening a request, and the
+  read-only Mercado Livre lookup. Refusals are never cached, so new access works at once.
+- Sending a size chart or starting an UPtin migration still needs a login from the last
+  10 minutes.
 
 Register only callbacks you control. A local public client with a fixed
 loopback port can use this value for `ERP_MCP_CLIENTS`.
@@ -152,10 +170,6 @@ and the kit rules are the shared ones of `packages/schemas/src/relatorios`, so
 the totals match the ERP's `/relatorios/mais-vendidos` for outgoing `pago` and
 `finalizado` orders. It returns no revenue, order or customer data.
 
-- The operator needs read access to the sales report, orders, products and
-  integrations. Without it the tool answers with what to ask for. A session keeps
-  the permissions of the moment it was authorized: after adding one in the ERP,
-  log the agent in again.
 - `opcoes_catalogo` lists the account IDs (`contas`, needs integration read
   access) and category IDs (`categorias`, needs category read access).
 - The scan runs outside any transaction, between two authorization checks. Each
@@ -365,10 +379,12 @@ existing migration queue and preserve the receipts.
 - Ask for the best sellers of the last 30 days and compare units with
   `/relatorios/mais-vendidos` for the same dates, after **Atualizar dados** (the
   screen keeps a report for six hours). Repeat with one account, a name, a
-  category and the comparison with last year. Then try an operator without
-  sales-report access and check the refusal message.
-- Revoke an active client under Configurações → Inteligência artificial,
-  remove a permission and verify denial. Inspect the append-only
+  category and the comparison with last year.
+- Log in as an employee who has many roles but is not a superuser: the MCP screens
+  are hidden and connecting an agent is refused.
+- Revoke an active client under Configurações → Inteligência artificial and verify
+  denial. Then connect again, turn off the user's Super user option and verify that
+  the next tool call is denied. Inspect the append-only
   `mcpAudit` records alongside proposal revisions and the ML operation journal.
   The audit is create-only through the application. Project administrators
   retain privileged infrastructure access.

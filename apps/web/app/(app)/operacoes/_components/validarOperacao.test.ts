@@ -38,6 +38,11 @@ describe('validarOperacao', () => {
     expect(validarOperacao({ tipo: 1, finNFe: 6, tpNFDebito: '02' })).toEqual([]);
   });
 
+  it('débito 09 (recusa parcial, by the destinatário) saves as a saída, not as an entrada', () => {
+    expect(validarOperacao({ tipo: 1, finNFe: 6, tpNFDebito: '09' })).toEqual([]);
+    expect(paths({ tipo: 0, finNFe: 6, tpNFDebito: '09' })).toEqual(['tipo']);
+  });
+
   it('a stale tipo after switching the finalidade points at that tipo', () => {
     expect(paths({ tipo: 1, finNFe: 1, tpNFDebito: '04', tpNFCredito: '01' })).toEqual([
       'tpNFDebito',
