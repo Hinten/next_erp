@@ -18,8 +18,8 @@ import { getDb } from './lib/admin';
  *
  * ZERO-WRITE MODEL (owner decision, rev 2): the happy path writes NOTHING to
  * Firestore — there is no per-NF-e marker. Idempotency is the task handler's
- * live shipment-status gate (substatus leaves `invoice_pending` once an invoice
- * is uploaded, so a duplicate task no-ops), per-NF-e observability is the
+ * live checks at ML (the shipment's status, then the note it already holds), so
+ * a duplicate task no-ops; per-NF-e observability is the
  * handler's structured Cloud Logging, and the ONLY Firestore write in the whole
  * flow is the failure stamp `freteInicial.estado = 'error'` on the pedido. The
  * single pedido read here is the cost win: a non-ML NF-e approval costs exactly

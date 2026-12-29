@@ -48,7 +48,7 @@ import { tasksInvokerOptions } from './tasksInvoker';
  * `rateLimits` keep this to a single in-flight dispatch: uploads are rare (one
  * per approved NF-e), and serializing them keeps the per-conta token refresh +
  * the shipment GET/POST pair trivially contention-free. `timeoutSeconds: 120`
- * is ample for one `GET /shipments/{id}` + one invoice_data POST.
+ * is ample for `GET /shipments/{id}` + the invoice_data GET and POST.
  *
  * Secrets: `MERCADO_LIVRE_CLIENT_ID` / `MERCADO_LIVRE_CLIENT_SECRET` are bound
  * on THIS function only (see `src/options.ts`'s per-function-secrets rule)
@@ -102,14 +102,16 @@ export const processMercadoLivreNfeUpload = onTaskDispatched(
     );
     // This structured line IS the per-NF-e observability in the zero-write
     // model (no Firestore marker): outcome + motivo + retryCount per attempt;
-    // shipmentId and the ML code/message on failures come from the handler's
-    // own error logs inside `processNfeUploadTask`.
+    // `nota` is ML's own record of it (shipmentId, id, status) when it has one;
+    // shipmentId and the ML code/message on failures come from the handler's own
+    // error logs inside `processNfeUploadTask`.
     logger.info('[mercado-livre] processed NF-e upload task', {
       queue: MERCADO_LIVRE_NFE_UPLOAD_QUEUE,
       pedidoId: payload.pedidoId,
       nfeId: payload.nfeId,
       outcome: result.outcome,
       motivo: result.motivo,
+      nota: result.nota ?? null,
       retryCount: req.retryCount ?? 0,
       reagendamentos: payload.reagendamentos ?? 0,
     });
