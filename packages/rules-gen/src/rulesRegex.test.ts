@@ -10,8 +10,10 @@ import { MAX_REPEAT, rulesMatches, rulesPatternFromJs } from './rulesRegex';
  * `rulesPatternFromJs` is the one door a TypeScript regex source goes through
  * on its way into a ruleset. These tests pin both sides of it: the sources the
  * generator prints today pass unchanged, and each construct RE2 and JavaScript
- * read differently is refused. What the accepted sources then DO in a rule is
- * the emulator suite's job (`test/arquivos.rules.test.ts`).
+ * read differently is refused. What a source then DOES in a rule is the emulator
+ * suite's job: `test/rules-regex.rules.test.ts` runs the engine differences
+ * this gate is built on, and `test/arquivos.rules.test.ts` the classifier
+ * sources.
  */
 describe('rulesPatternFromJs', () => {
   const CLASSIFIER_SOURCES = [
@@ -36,6 +38,18 @@ describe('rulesPatternFromJs', () => {
       '^a{2,}b{1,3}c?d+e*$',
       `^a{${String(MAX_REPEAT)}}$`,
       '^wa_.*$',
+      // An alternation INSIDE a group, at any depth, and a `|` that is a literal
+      // member of a class: the near-misses of the top-level rows refused below.
+      '^(a|b)$',
+      '^(a|(b|c))d$',
+      '^((a)|b)$',
+      '^[a|b]+$',
+      '^[(|)]$',
+      // `.` and a negated class under an unbounded repetition.
+      '^a.+$',
+      '^[^/]*$',
+      '^(/.*)?$',
+      '^[a-f]{3}$',
     ]) {
       expect(rulesPatternFromJs(source), source).toBe(source);
     }
@@ -48,6 +62,17 @@ describe('rulesPatternFromJs', () => {
     ['no trailing anchor', '^wa_.*'],
     ['an anchor in the middle', '^a$|^b$'],
     ['a second leading anchor', '^a|^b$'],
+    ['an alternation outside every group', '^a|b$'],
+    ['an alternation after a closed group', '^(a)|b$'],
+    ['an alternation between two groups', '^(a|b)|(c|d)$'],
+    ['three alternatives outside every group', '^a|b|c$'],
+    ['an empty alternative outside every group', '^a|$'],
+    ['a single dot, which counts code units in one engine', '^wa_.$'],
+    ['an optional dot', '^wa_.?$'],
+    ['a counted dot', '^.{3}$'],
+    ['a single negated class', '^[^/]$'],
+    ['a counted negated class', '^[^/]{3}$'],
+    ['a dot closing a group that is then counted', '^(a.){2}$'],
     ['an escape class', '^chat_\\d+$'],
     ['an escaped dot', '^a\\.b$'],
     ['a word boundary', '^a\\b$'],
