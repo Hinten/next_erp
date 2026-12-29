@@ -25,6 +25,13 @@ describe('incidenteSchema', () => {
     expect((out as Record<string, unknown>).foo).toBe('bar');
   });
 
+  it('adds no codigosDevolucao key to an incidente stored without one', () => {
+    // A `.default()` here would make every save of an older row write the key.
+    expect(incidenteSchema.parse({})).not.toHaveProperty('codigosDevolucao');
+    const codigosDevolucao = ['40000000001'];
+    expect(incidenteSchema.parse({ codigosDevolucao }).codigosDevolucao).toEqual(codigosDevolucao);
+  });
+
   it('lives at the plural pedidos/{pedidoId}/incidentes path with pedido perms', () => {
     expect(incidenteMeta.collectionPath).toBe('pedidos/{pedidoId}/incidentes');
     expect(incidenteMeta.permissions.read).toBe(1n << 16n);

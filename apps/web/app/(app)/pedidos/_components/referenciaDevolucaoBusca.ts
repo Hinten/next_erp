@@ -53,6 +53,7 @@ async function pais(
   grupo: 'nfev4' | 'orderML' | 'incidentes',
   campo: string,
   valor: string | number,
+  op: '==' | 'array-contains' = '==',
   aceita: (doc: QueryDocumentSnapshot) => boolean = () => true,
 ) {
   const base =
@@ -61,7 +62,7 @@ async function pais(
       : grupo === 'orderML'
         ? groupQuery(db, grupo, orderMLCollection.converter)
         : groupQuery(db, grupo, incidenteCollection.converter);
-  const snap = await getDocsFromServer(query(base.withConverter(null), where(campo, '==', valor)));
+  const snap = await getDocsFromServer(query(base.withConverter(null), where(campo, op, valor)));
   const path = pedidoCollection.resolvePath({});
   return [
     ...new Set(
@@ -137,18 +138,21 @@ async function pedidosPorRastreio(db: Firestore, saida: boolean, codigo: string)
 
 /** Sales whose incidente shipped a return under this code. */
 async function vendasPorCodigoDevolucao(db: Firestore, codigo: string) {
-  const ids = await Promise.all(
-    ['resolucao.frete.codigoDevolucao', 'resolucao.frete.codRastreio'].map((campo) =>
+  const ids = await Promise.all([
+    // The marketplace's own return label, saved by the channel's claim importer.
+    pais(db, 'incidentes', 'codigosDevolucao', codigo, 'array-contains'),
+    ...['resolucao.frete.codigoDevolucao', 'resolucao.frete.codRastreio'].map((campo) =>
       // A `reenvio` is a new shipment TO the customer, not a return.
       pais(
         db,
         'incidentes',
         campo,
         codigo,
+        '==',
         (doc) => doc.get('resolucao.frete.operacaoIncidente') !== 'reenvio',
       ),
     ),
-  );
+  ]);
   return ids.flat();
 }
 
@@ -312,15 +316,17 @@ export async function buscarPedidosPorReferencia(db: Firestore, saida: boolean, 
     numero.op === 'between' && !rastreioConhecido(termo) && !envioMercadoLivreConhecido(termo)
       ? prefixos(db, saida, numero, rotulos)
       : false;
-  const [diretos, frete, relacionados, truncated] = await Promise.all([
+  const [diretos, frete, devolvidos, relacionados, truncated] = await Promise.all([
     pedidosPorCampo(db, saida, 'numero', numeroExato),
     correspondenciasDeFrete(db, saida, termo),
+    saida ? vendasPorCodigoDevolucao(db, termo).then((ids) => pedidos(db, true, [], ids)) : [],
     saida ? null : buscarEntradasPorReferenciaDeOrigem(db, termo, numeroExato),
     prefixo,
   ]);
   adicionarRotulo(rotulos, diretos, saida ? 'Número do pedido' : 'Número da entrada');
   adicionarRotulo(rotulos, frete.envio, 'ID do envio');
   adicionarRotulo(rotulos, frete.rastreio, 'Código de rastreio');
+  adicionarRotulo(rotulos, devolvidos, 'Código da devolução');
   for (const [id, motivos] of relacionados ?? []) {
     for (const motivo of motivos) adicionarRotulo(rotulos, [id], motivo);
   }

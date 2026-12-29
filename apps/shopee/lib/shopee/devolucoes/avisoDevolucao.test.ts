@@ -301,6 +301,7 @@ describe('preverEfeitoDoAvisoDeDevolucao — só o estado CONFIRMADO, e só nos 
     const previsao: PrevisaoDevolucao = {
       acao: 'ignorado-sem-mudanca',
       patch: null,
+      codigosNovos: [],
       confirmado: { claimStatus: null, bloco: null },
       anterior: null,
       mudouAviso: false,

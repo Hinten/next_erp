@@ -898,7 +898,8 @@ export interface MercadoLivreClient {
    * Fetch the pedido's marketplace-generated shipment label (PERM.frete.read).
    * Binary success body; error bodies are JSON and surface as a
    * `MercadoLivreClientHttpError` carrying the route's `code` (e.g. a 409
-   * `ML_INVOICE_PENDING` while the shipment hasn't received the NF-e yet).
+   * `ML_INVOICE_PENDING` while the shipment hasn't received the NF-e yet, or
+   * `ML_ETIQUETA_EM_PROCESSAMENTO` when ML has it but hasn't released the label).
    */
   etiqueta(pedidoId: string, formato: 'pdf' | 'zpl2'): Promise<MercadoLivreEtiquetaArtifact>;
   /** Carrier tracking link for the persisted pedido (PERM.frete.read). */

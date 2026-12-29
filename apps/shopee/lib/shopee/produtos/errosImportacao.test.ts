@@ -18,7 +18,7 @@ import {
 const ITEM_ID = 2500139861;
 
 describe('MOTIVO_IMPORT_BLOQUEADO', () => {
-  it('1 — o vocabulário bloqueado é EXATAMENTE estes oito slugs', () => {
+  it('1 — o vocabulário bloqueado é EXATAMENTE estes nove slugs', () => {
     // A PERSISTED vocabulary (`importacoesShopee.failures[].motivo`). This list
     // is the pin: renaming a member orphans every row already written, and
     // adding one silently is how a UI grows a filter nobody declared.
@@ -30,6 +30,7 @@ describe('MOTIVO_IMPORT_BLOQUEADO', () => {
       'kit-sem-detalhe',
       'sem-nome',
       'taxonomia-em-conflito',
+      'variacoes-nao-casam',
       'vinculo-inconsistente',
     ]);
   });
@@ -68,7 +69,7 @@ describe('MOTIVO_FALHA_JOB', () => {
     expect([...Object.values(MOTIVO_FALHA_JOB)].sort()).toEqual(
       [...Object.values(MOTIVO_IMPORT_BLOQUEADO), 'erro-shopee', 'erro-schema'].sort(),
     );
-    expect(Object.values(MOTIVO_FALHA_JOB)).toHaveLength(10);
+    expect(Object.values(MOTIVO_FALHA_JOB)).toHaveLength(11);
   });
 
   it('6 — ⛔ NEAR-MISS: os dois slugs de JOB não pertencem ao vocabulário BLOQUEADO', () => {

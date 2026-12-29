@@ -2,13 +2,12 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
-import { readCargos, usuarioAccessSchema } from '@delfrance/data/admin/cargo-claims';
 import {
   integracaoCollection,
   mcpRecords,
   usuarioCollection,
 } from '@delfrance/data/admin/collections';
-import { effectiveUsuarioPermissoes, INTEGRACAO_TIPO } from '@delfrance/schemas';
+import { INTEGRACAO_TIPO, isActiveSuperUser, usuarioAccessSchema } from '@delfrance/schemas';
 import {
   isEligibleUptin,
   mlUptinPreview,
@@ -137,12 +136,10 @@ export async function verifyUptinApproval(
   if (
     control?.data()?.enabled === false ||
     !person ||
+    !isActiveSuperUser(person) ||
     !conta?.ativo ||
     conta.tipo !== INTEGRACAO_TIPO.mercadoLivre ||
-    conta.user_id !== current.sellerId ||
-    (effectiveUsuarioPermissoes(person, await readCargos(db, person.cargos, tx)) &
-      uptinPermissions) !==
-      uptinPermissions
+    conta.user_id !== current.sellerId
   )
     throw new UptinApprovalError(403);
   const row = approvedRow(doc?.data(), actor, phase === 'dispatch');

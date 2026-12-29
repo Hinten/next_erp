@@ -5,8 +5,11 @@ import { ActionIcon, Box, Center, Group, Image, Loader, Modal, Stack, Text } fro
 import { useHotkeys } from '@mantine/hooks';
 import { IconChevronLeft, IconChevronRight, IconPhotoOff } from '@tabler/icons-react';
 
-/** Accessible label for the placeholder shown when the photo can't be displayed. */
-const UNAVAILABLE_LABEL = 'Foto indisponível';
+/**
+ * Accessible label for the placeholder shown when the photo can't be displayed.
+ * Shared with the gallery card (`PhotoManager`), so both say it the same way.
+ */
+export const UNAVAILABLE_LABEL = 'Foto indisponível';
 
 export interface ImageViewerModalProps {
   opened: boolean;

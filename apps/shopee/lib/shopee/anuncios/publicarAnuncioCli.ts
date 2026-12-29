@@ -111,6 +111,7 @@ import {
   AGUARDAR_KIT_INCERTO_SHOPEE_MS,
   CODIGO_CRIACAO_KIT_SHOPEE,
   CODIGO_RASCUNHO_SHOPEE,
+  CODIGO_RECRIAR_VARIACOES_SHOPEE,
 } from '@delfrance/schemas';
 
 import type { EnsaioDeKit } from '../kits/publicarKit';
@@ -140,6 +141,7 @@ import type { MotivoCanalPulado } from './logisticaPublicacao';
 import { atributosParaPublicar } from './montagemAnuncio';
 import type { OrdemDeRelistagem, PassoPublicacao, PlanoPublicacao } from './planoPublicacao';
 import type { ResultadoPublicacao } from './publicarAnuncio';
+import type { RecriacaoNaoConfirmadaError } from './recriarVariacoes';
 import type { ConflitoDeRascunhoShopeeError } from './reservaRascunho';
 import type {
   FotoTabelaMedidasOmitida,
@@ -2335,7 +2337,7 @@ export function renderizarItemIncerto(
  *   `garantirKitNovo` the `removido` of a deleted kit link of ours; `recriarKit`'s
  *   "nothing to recreate" refusal the aviso re-evaluation. Step 11's model leg
  *   (`modelosPublicacao.ts`) refuses on the UPDATE path after `update_item` and
- *   write-back #1 have landed.
+ *   write-back #1 have landed, when the listing changed at Shopee meanwhile.
  *
  * The class carries no "earlier writes" flag, and its `motivo` does not tell the
  * sites apart (a carried content miss such as `sem-peso` reaches a pre-write and
@@ -2486,6 +2488,9 @@ export function descreverErroPublicacao(err: unknown): string[] {
   if (ehConflitoDeCriacaoDeKit(err)) {
     return [`❌ ${err.name} (${err.code})`, ...descreverConflitoDeCriacaoDeKit(err)];
   }
+  if (ehRecriacaoNaoConfirmada(err)) {
+    return [`❌ ${err.name} (${err.motivo})`, ...descreverRecriacao(err)];
+  }
   if (err instanceof ShopeePublishBlockedError) {
     return [`❌ ShopeePublishBlockedError (${err.motivo})`, ...descreverBloqueioPublicacao(err)];
   }
@@ -2493,6 +2498,27 @@ export function descreverErroPublicacao(err: unknown): string[] {
     return [`❌ ShopeePublishRejectedError (${err.etapa})`, ...descreverRecusaPublicacao(err)];
   }
   return descreverErro(err);
+}
+
+/** Recognised by its `code`, like the two 409s below: its class would load Firestore. */
+export function ehRecriacaoNaoConfirmada(err: unknown): err is RecriacaoNaoConfirmadaError {
+  return err instanceof Error && 'code' in err && err.code === CODIGO_RECRIAR_VARIACOES_SHOPEE;
+}
+
+/**
+ * A republish that would re-create the variations. This CLI has no confirmation
+ * flag on purpose: the summary is read, and confirmed, on the produto's screen.
+ */
+function descreverRecriacao(err: RecriacaoNaoConfirmadaError): string[] {
+  const { resumo } = err;
+  return [
+    `  item_id ................. ${String(err.itemId)}`,
+    `  tipos de opção .......... ${resumo.tiersAntes.join(' × ')} → ${resumo.tiersDepois.join(' × ')}`,
+    `  variações ............... ${String(resumo.variacoes.length)}`,
+    '',
+    `  ${err.message}`,
+    '  Confirme na aba Shopee do produto, no ERP.',
+  ];
 }
 
 /* -------------------------------------------------------------------------- */
