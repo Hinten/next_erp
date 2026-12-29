@@ -31,6 +31,7 @@
  * | `enviarPrecos(corpo, opcoes)` | `POST …/enviar-precos` | `respostaEnvioPrecoLiSchema` |
  * | `resultadosPrecos(chaves, opcoes)` | `POST …/enviar-precos/resultados` | `respostaResultadosPrecoLiSchema` |
  * | `atualizarPrecos(id, corpo)` | `POST …/conta/[id]/preco/atualizar` | `respostaAtualizacaoPrecoLiSchema` |
+ * | `publicarAnuncio(corpo)` | `POST …/publicar` | `respostaPublicarLiSchema` |
  * | `mudarStatusAnuncio(corpo, opcoes)` | `POST …/anuncio-status` | `respostaAnuncioStatusLiSchema` |
  * | `anuncio(id, produtoId)` | `GET …/conta/[id]/anuncio/[produtoId]` | `respostaAnuncioLiSchema` |
  * | `desvincularAnuncio(corpo)` | `POST …/desvincular` | `respostaDesvincularLiSchema` |
@@ -82,9 +83,14 @@
  *
  * ## The listings (master plan step 11)
  *
- * None of the three calls a Loja Integrada endpoint. The two bodies are rebuilt by
+ * None of the four calls a Loja Integrada endpoint. The three bodies are rebuilt by
  * name and parsed through the shared strict schema before the token is asked for.
  *
+ * - `publicarAnuncio` saves the typed card of one MAIN product and starts its send. It
+ *   takes NO signal: an abort would hide a send that was queued. ⚠️ A refusal may have
+ *   saved the card all the same ({@link LojaIntegradaClientHttpError.fichaEm}). Bounded
+ *   by {@link PRAZO_ACAO_ANUNCIO_LI_MS}; a deadline that fires is "unknown", and
+ *   repeating the same request is safe.
  * - `mudarStatusAnuncio` pauses or shows the listings of a selection: one job per
  *   MAIN product. ⚠️ A 200 says nothing by itself: read each row's `resultado`.
  *   Bounded by {@link PRAZO_ACAO_ANUNCIO_LI_MS} and the caller's signal; a
@@ -161,7 +167,7 @@
  * | {@link PRAZO_ENVIO_PRECO_LI_MS} | `enviarPrecos` | the same: Firestore reads and enqueues in rounds |
  * | {@link PRAZO_RESULTADO_PRECO_LI_MS} | `resultadosPrecos` | no Loja Integrada call: at most 30 Firestore documents by id |
  * | {@link PRAZO_ATUALIZACAO_PRECO_LI_MS} | `atualizarPrecos` | no Loja Integrada call: a few Firestore reads and one enqueue |
- * | {@link PRAZO_ACAO_ANUNCIO_LI_MS} | `mudarStatusAnuncio`, `desvincularAnuncio` | no Loja Integrada call: Firestore reads, writes and enqueues in rounds |
+ * | {@link PRAZO_ACAO_ANUNCIO_LI_MS} | `publicarAnuncio`, `mudarStatusAnuncio`, `desvincularAnuncio` | no Loja Integrada call: Firestore reads, writes and enqueues in rounds |
  * | {@link PRAZO_CARTAO_ANUNCIO_LI_MS} | `anuncio` | no Loja Integrada call: the whole family's Firestore documents, in rounds |
  *
  * The other conta routes (the status and the credential) have none.
@@ -198,9 +204,11 @@ import {
   type CorpoEnvioEstoqueLi,
   type CorpoEnvioPrecoLi,
   type CorpoPedidoManualLi,
+  type CorpoPublicarLi,
   type CorpoRenovarValidadeLi,
   type CorpoRotaEtiquetaLi,
   type CorpoSalvarCredencialLi,
+  type ErroContaLojaIntegrada,
   OPCOES_IMPORTACAO_LI_PADRAO,
   type OpcoesImportacaoLi,
   type RespostaAnuncioLi,
@@ -219,6 +227,7 @@ import {
   type RespostaInicioPedidoManualLi,
   type RespostaItensImportacaoLi,
   type RespostaPedidoManualLi,
+  type RespostaPublicarLi,
   type RespostaRemocaoCredencialLi,
   type RespostaResultadosPrecoLi,
   type RespostaRevisaoFiscalLi,
@@ -230,6 +239,7 @@ import {
   corpoEnvioEstoqueLiSchema,
   corpoEnvioPrecoLiSchema,
   corpoPedidoManualLiSchema,
+  corpoPublicarLiSchema,
   corpoResultadosPrecoLiSchema,
   erroContaLojaIntegradaSchema,
   opcoesImportacaoLiSchema,
@@ -249,6 +259,7 @@ import {
   respostaInicioPedidoManualLiSchema,
   respostaItensImportacaoLiSchema,
   respostaPedidoManualLiSchema,
+  respostaPublicarLiSchema,
   respostaRemocaoCredencialLiSchema,
   respostaResultadosPrecoLiSchema,
   respostaRevisaoFiscalLiSchema,
@@ -277,6 +288,9 @@ const ENVIO_PRECO_PATH = '/api/marketplace/loja-integrada/enviar-precos';
 
 /** What the sends of a price push did. */
 const RESULTADOS_PRECO_PATH = `${ENVIO_PRECO_PATH}/resultados`;
+
+/** Sending a listing (master plan step 11): conta-scoped by its BODY too. */
+const PUBLICAR_PATH = '/api/marketplace/loja-integrada/publicar';
 
 /** Pausing and showing listings (master plan step 11): conta-scoped by its BODY too. */
 const ANUNCIO_STATUS_PATH = '/api/marketplace/loja-integrada/anuncio-status';
@@ -317,10 +331,11 @@ export const PRAZO_RESULTADO_PRECO_LI_MS = 30_000;
 export const PRAZO_ATUALIZACAO_PRECO_LI_MS = 45_000;
 
 /**
- * How long a click on a listing may take, in ms: pausing or showing it, or unlinking
- * it. The two routes work on Firestore in rounds, about 60 s and 73 s at their bounds
- * (`prazos.test.ts`, the same file), plus a cold start and the CORS preflight. ⚠️ When
- * it fires the outcome is UNKNOWN: some of the jobs may be queued, or some links gone.
+ * How long a click on a listing may take, in ms: sending it, pausing or showing it, or
+ * unlinking it. The three routes work on Firestore in rounds, about 77 s, 60 s and 73 s
+ * at their bounds (`prazos.test.ts`, the same file), plus a cold start and the CORS
+ * preflight. ⚠️ When it fires the outcome is UNKNOWN: the card may be saved, some of the
+ * jobs queued, or some links gone.
  */
 export const PRAZO_ACAO_ANUNCIO_LI_MS = 120_000;
 
@@ -383,7 +398,13 @@ export interface DetalhesErroLojaIntegrada {
   readonly correlationId?: string | null;
   /** The RUNNING product import a busy start named (`LI_IMPORTACAO_EM_ANDAMENTO` only). */
   readonly jobId?: string | null;
+  /** Why a listing is refused, one entry per problem (`LI_ANUNCIO_RECUSADO` only). */
+  readonly recusas?: RecusasDoEnvelopeLi;
+  /** A listing card's stamp, as {@link LojaIntegradaClientHttpError.fichaEm} says. */
+  readonly fichaEm?: number | null;
 }
+
+type RecusasDoEnvelopeLi = Readonly<NonNullable<ErroContaLojaIntegrada['recusas']>>;
 
 /** Non-2xx response from the `apps/loja-integrada` backend. */
 export class LojaIntegradaClientHttpError extends Error {
@@ -399,6 +420,16 @@ export class LojaIntegradaClientHttpError extends Error {
    * the code and the id's grammar.
    */
   readonly jobId: string | null;
+  /** Why a listing was refused (`LI_ANUNCIO_RECUSADO`), each reason with its own sentence. */
+  readonly recusas: RecusasDoEnvelopeLi;
+  /**
+   * The stamp of a listing card, as the envelope carried it. ⚠️ Never folded:
+   *  - a number: this click SAVED the typed card, though it was refused or did not start;
+   *  - `undefined`: an answer with a `code` saved nothing. One without a code says nothing of it;
+   *  - under `LI_FICHA_DESATUALIZADA` nothing was saved either: this is the STORED card's stamp,
+   *    `null` when that one has none.
+   */
+  readonly fichaEm: number | null | undefined;
 
   constructor(
     message: string,
@@ -418,6 +449,8 @@ export class LojaIntegradaClientHttpError extends Error {
     this.statusLi = detalhes.statusLi ?? null;
     this.correlationId = detalhes.correlationId ?? null;
     this.jobId = detalhes.jobId ?? null;
+    this.recusas = detalhes.recusas ?? [];
+    this.fichaEm = detalhes.fichaEm;
   }
 }
 
@@ -751,6 +784,15 @@ export interface LojaIntegradaClient {
     corpo: CorpoAtualizacaoPrecoLi,
   ): Promise<RespostaAtualizacaoPrecoLi>;
   /**
+   * Save the typed card of one MAIN product and start its send to one store
+   * (`PERM.integracao.write`): 202 with the stamp the card was saved with. A product that cannot
+   * be sent rejects with `LI_ANUNCIO_RECUSADO` and its `recusas`, a card somebody else changed
+   * with `LI_FICHA_DESATUALIZADA`, a running job with `LI_ANUNCIO_EM_ANDAMENTO`; nothing queued in
+   * each. `ZodError` with no request for a body the route would not take. No signal on purpose
+   * (the header). Bounded by {@link PRAZO_ACAO_ANUNCIO_LI_MS}.
+   */
+  publicarAnuncio(corpo: CorpoPublicarLi): Promise<RespostaPublicarLi>;
+  /**
    * Pause the listings of the selected produtos on one conta, or show them again
    * (`PERM.integracao.write`): one row per MAIN product, `enfileirado` / `pulado` /
    * `falha`. The listing valve off rejects with `LI_ANUNCIO_DESLIGADO`, the read
@@ -889,6 +931,9 @@ function erroHttp(path: string, status: number, texto: string, levouToken: boole
       statusLi: env.status ?? null,
       correlationId: env.correlationId ?? null,
       jobId: env.jobId ?? null,
+      recusas: env.recusas ?? [],
+      // As it came: absent is an answer of its own.
+      fichaEm: env.fichaEm,
     });
   }
   // Not our envelope: the request never reached a conta route that answers one.
@@ -1186,6 +1231,27 @@ export function createLojaIntegradaClient(config: {
         enviado,
         { prazoMs: PRAZO_ATUALIZACAO_PRECO_LI_MS },
       );
+    },
+    publicarAnuncio: async (corpo) => {
+      // Rebuilt by name and parsed BEFORE the token is asked for (the header).
+      const { ficha, opcoes } = corpo;
+      const enviado = corpoPublicarLiSchema.parse({
+        contaId: corpo.contaId,
+        produtoId: corpo.produtoId,
+        ficha: {
+          categorias: ficha.categorias,
+          marca: ficha.marca,
+          destaque: ficha.destaque,
+          usado: ficha.usado,
+          descricao: ficha.descricao,
+        },
+        fichaVistaEm: corpo.fichaVistaEm,
+        opcoes: { mostrar: opcoes.mostrar, baixarPreco: opcoes.baixarPreco },
+        confirmouAusencia: corpo.confirmouAusencia,
+      });
+      return call('POST', PUBLICAR_PATH, respostaPublicarLiSchema, enviado, {
+        prazoMs: PRAZO_ACAO_ANUNCIO_LI_MS,
+      });
     },
     mudarStatusAnuncio: async (corpo, opcoes) => {
       // Rebuilt by name and parsed BEFORE the token is asked for (the header).

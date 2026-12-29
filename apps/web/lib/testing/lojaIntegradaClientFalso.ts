@@ -41,6 +41,7 @@ export function lojaIntegradaClientFalso(
     enviarPrecos: naoEsperado('enviarPrecos'),
     resultadosPrecos: naoEsperado('resultadosPrecos'),
     atualizarPrecos: naoEsperado('atualizarPrecos'),
+    publicarAnuncio: naoEsperado('publicarAnuncio'),
     mudarStatusAnuncio: naoEsperado('mudarStatusAnuncio'),
     anuncio: naoEsperado('anuncio'),
     desvincularAnuncio: naoEsperado('desvincularAnuncio'),

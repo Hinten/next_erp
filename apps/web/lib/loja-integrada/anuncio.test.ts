@@ -22,6 +22,7 @@ import {
 import {
   acaoVisivelLi,
   aposAcaoIncertaLi,
+  cartaoComEnvioIniciadoLi,
   cartaoComStatusIniciadoLi,
   CODIGOS_CERTOS_ANUNCIO_LI,
   ehNovoLi,
@@ -31,6 +32,7 @@ import {
   MENSAGEM_BACKEND_SEM_ANUNCIOS_LI,
   modoAbertoLi,
   motivoDesligadoLi,
+  motivoDoEnviarDesligadoLi,
   semVinculoNoAlvoLi,
   situacaoDoCartaoLi,
   temProblemaLi,
@@ -614,6 +616,63 @@ describe('the buttons', () => {
   ])('off, %s', (_caso, over, esperado) => {
     expect(motivos(over)).toEqual(esperado);
   });
+
+  type PaginaDoEnviar = Parameters<typeof motivoDoEnviarDesligadoLi>[1];
+  const PRONTA: PaginaDoEnviar = { emConflito: false, usado: false, produtoSujo: false };
+  const ESCOLHA = 'Escolha acima qual ficha vale.';
+  const RESPONDA = 'Responda se o produto é usado.';
+  const SALVE = 'Salve o produto antes: o envio usa o que está salvo.';
+  /** Every reason of the page at once. */
+  const NADA_PRONTO: PaginaDoEnviar = { emConflito: true, usado: null, produtoSujo: true };
+
+  it.each<[string, Partial<RespostaAnuncioLi>, Partial<PaginaDoEnviar>, string | null]>([
+    ['linked and idle', {}, {}, null],
+    ['in test', { modo: MODO_LI.dryRun }, {}, null],
+    ['a product the store does not have yet', { vinculos: NENHUM }, {}, null],
+    // The first reason of a card with every one of them, then without that one, down the list.
+    [
+      'the valve closed',
+      {
+        modo: MODO_LI.off,
+        codigo: CODIGO_ANUNCIO_ILEGIVEL_LI,
+        ...rodando(enviar),
+        vinculos: NENHUM,
+      },
+      NADA_PRONTO,
+      DESLIGADO,
+    ],
+    [
+      'an unreadable document',
+      { codigo: CODIGO_ANUNCIO_ILEGIVEL_LI, ...rodando(enviar), vinculos: NENHUM },
+      NADA_PRONTO,
+      ILEGIVEL,
+    ],
+    ['any job runs', { ...rodando(pausar), vinculos: NENHUM }, NADA_PRONTO, ESPERE],
+    ['a conflict', { vinculos: NENHUM }, NADA_PRONTO, ESCOLHA],
+    [
+      'new, and nobody said whether it is used',
+      { vinculos: NENHUM },
+      { ...NADA_PRONTO, emConflito: false },
+      RESPONDA,
+    ],
+    ['the product has unsaved changes', { vinculos: NENHUM }, { produtoSujo: true }, SALVE],
+    ['a job that stopped halfway: again', parou(enviar), {}, null],
+    [
+      'linked, and nobody said whether it is used: the store keeps its own',
+      {},
+      { usado: null },
+      null,
+    ],
+    ['new, and it is used', { vinculos: NENHUM }, { usado: true }, null],
+    [
+      'a link with a problem is the backend’s to judge, item by item',
+      { vinculos: [quebrado(PAI)] },
+      {},
+      null,
+    ],
+  ])('off, the Enviar, %s', (_caso, over, pagina, esperado) => {
+    expect(motivoDoEnviarDesligadoLi(cartao(over), { ...PRONTA, ...pagina })).toBe(esperado);
+  });
 });
 
 describe('after a click', () => {
@@ -621,6 +680,42 @@ describe('after a click', () => {
     problemas: [{ produtoId: FILHO, codigo: 'x', mensagem: 'Problema.' }],
     avisos: [{ codigo: 'n', mensagem: 'Nota.' }],
   };
+
+  it('cartaoComEnvioIniciadoLi: what the start stored, and nothing of an older end', () => {
+    const antes = cartao({
+      ...falhou(enviar, COM_PROBLEMAS),
+      ...ACHADOS,
+      progresso: { feitos: 1, total: 2 },
+      skuIncerto: 'SKU-A',
+      atualizadoEm: 1_000,
+      pausado: true,
+    });
+    const ficha = {
+      categorias: [1, 2],
+      marca: 5,
+      destaque: true,
+      usado: false,
+      descricao: 'Texto',
+    };
+    const depois = cartaoComEnvioIniciadoLi(antes, { ficha, fichaEm: 2_000 });
+    expect(depois).toEqual({
+      ...antes,
+      ficha,
+      fichaEm: 2_000,
+      emAndamento: true,
+      estado: executando,
+      acao: enviar,
+      atualizadoEm: 2_000,
+      progresso: null,
+      skuIncerto: null,
+      codigo: null,
+      codigoDe: null,
+      mensagem: null,
+      problemas: [],
+      avisos: [],
+    });
+    expect(intervaloDoCartaoLi({ status: 'success', data: depois, error: null })).toBe(10_000);
+  });
 
   it.each([pausar, reativar] as const)(
     'cartaoComStatusIniciadoLi, %s: it runs, and an open Enviar error stays with the rest',
@@ -762,6 +857,7 @@ describe('a failed click', () => {
         CODIGO_ERRO_LI.anuncioDesligado,
         CODIGO_ERRO_LI.chamadasDesligadas,
         CODIGO_ERRO_LI.tarefasDesligadas,
+        CODIGO_ERRO_LI.anuncioNaoIniciado,
         CODIGO_ERRO_LI.anuncioEmConflito,
         CODIGO_ERRO_LI.anuncioIlegivel,
       ].sort(),
