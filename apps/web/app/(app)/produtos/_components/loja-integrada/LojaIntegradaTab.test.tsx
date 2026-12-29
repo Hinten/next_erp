@@ -381,9 +381,16 @@ describe('what was typed and not sent', () => {
     expect(marcadas()).toEqual([true, false]);
     // One answer for the whole tab: the second card, clean again, does not speak for the first.
     expect(avisos()).toEqual([false, true]);
+    digitar('Texto da segunda.');
 
     await irPara(/Loja Exemplo/);
     expect(descricao().value).toBe('Texto da primeira.');
+    clicar('Desfazer alterações');
+    // Nor the first for the second.
+    expect(marcadas()).toEqual([false, true]);
+    expect(avisos()).toEqual([false, true]);
+
+    await irPara(/Loja Dois/);
     clicar('Desfazer alterações');
     expect(marcadas()).toEqual([false, false]);
     expect(avisos()).toEqual([false, true, false]);
@@ -457,6 +464,20 @@ describe('what was typed and not sent', () => {
     await waitFor(() => expect(temCartao()).toBe(true));
     expect(descricao().value).toBe('Texto da primeira.');
     expect(avisos()).toEqual([false, true]);
+  });
+
+  it('the cards gone for a moment take no text with them', async () => {
+    h.bits = new Set(ESCREVE);
+    anuncio.mockResolvedValue(comTexto('Texto guardado.', 1_000));
+    const mudar = montar();
+    await waitFor(() => expect(temCartao()).toBe(true));
+    digitar('Texto da primeira.');
+    mudar({ produto: undefined });
+    expect(temCartao()).toBe(false);
+    mudar();
+    await waitFor(() => expect(temCartao()).toBe(true));
+    expect(descricao().value).toBe('Texto da primeira.');
+    expect(avisos().includes(false, 1)).toBe(false);
   });
 
   it('another produto starts clean: the text was of the last one', async () => {

@@ -30,7 +30,7 @@ import {
   LojaIntegradaClientHttpError,
   LojaIntegradaClientNetworkError,
 } from '@/lib/loja-integrada/client';
-import { SEM_RASCUNHO_LI } from '@/lib/loja-integrada/fichaAnuncio';
+import { type RascunhoCartaoLi, SEM_RASCUNHO_LI } from '@/lib/loja-integrada/fichaAnuncio';
 import { QUERY_DEFAULT_OPTIONS } from '@/lib/query/QueryProvider';
 import { lojaIntegradaClientFalso } from '@/lib/testing/lojaIntegradaClientFalso';
 import { MantineTestProvider } from '@/lib/testing/mantine';
@@ -59,8 +59,8 @@ interface Dubles {
   lendoBits: boolean;
   /** The confirm button of the unlink dialog, as it was last drawn. */
   confirmarDesvinculo: () => void;
-  /** The description each drawing of the ficha showed. */
-  descricoes: (string | null)[];
+  /** Each drawing of the ficha: the card it was of, the description it showed, typed or stored. */
+  desenhos: { fichaEm: number | null; descricao: string | null; digitada: boolean }[];
 }
 const h = vi.hoisted(
   (): Dubles => ({
@@ -68,7 +68,7 @@ const h = vi.hoisted(
     bits: new Set(),
     lendoBits: false,
     confirmarDesvinculo: () => undefined,
-    descricoes: [],
+    desenhos: [],
   }),
 );
 vi.mock('@/lib/loja-integrada/client', async (importActual) => ({
@@ -92,7 +92,12 @@ vi.mock('./FichaAnuncioLi', async (importActual) => {
   const { FichaAnuncioLi } = await importActual<typeof import('./FichaAnuncioLi')>();
   return {
     FichaAnuncioLi: (props: ComponentProps<typeof FichaAnuncioLi>) => {
-      h.descricoes.push((props.edicao?.valores ?? props.card.ficha).descricao);
+      const { card, edicao } = props;
+      h.desenhos.push({
+        fichaEm: card.fichaEm,
+        descricao: (edicao?.valores ?? card.ficha).descricao,
+        digitada: edicao !== null,
+      });
       return <FichaAnuncioLi {...props} />;
     },
   };
@@ -154,24 +159,23 @@ function CartaoComRascunho(props: PropsDoCartao) {
   return <CartaoAnuncioLi {...props} rascunho={rascunho} onRascunho={setRascunho} />;
 }
 
-function montar(over: Partial<PropsDoCartao> = {}) {
+const PROPS: PropsDoCartao = {
+  contaId: 'conta-1',
+  produtoId: PAI_LI,
+  produto: { nome: 'Camisa Exemplo', sku: 'SKU-A' },
+  filhos: [{ id: FILHO_LI, nome: 'Camisa Exemplo M', sku: 'SKU-A-M' }],
+  produtoSujoForaDoFormulario: false,
+};
+const desenhar = (oCartao: ReactNode) =>
   render(
     <MantineTestProvider>
       <QueryClientProvider client={qc}>
-        <FormularioDoProduto>
-          <CartaoComRascunho
-            contaId="conta-1"
-            produtoId={PAI_LI}
-            produto={{ nome: 'Camisa Exemplo', sku: 'SKU-A' }}
-            filhos={[{ id: FILHO_LI, nome: 'Camisa Exemplo M', sku: 'SKU-A-M' }]}
-            produtoSujoForaDoFormulario={false}
-            {...over}
-          />
-        </FormularioDoProduto>
+        <FormularioDoProduto>{oCartao}</FormularioDoProduto>
       </QueryClientProvider>
     </MantineTestProvider>,
   );
-}
+const montar = (over: Partial<PropsDoCartao> = {}) =>
+  desenhar(<CartaoComRascunho {...PROPS} {...over} />);
 
 /** The card on screen, `over` a linked product nothing ran on. */
 async function abrir(over: Partial<RespostaAnuncioLi> = {}) {
@@ -1798,13 +1802,41 @@ describe('Enviar', () => {
   ])('what was typed never gives way to the old text, not for one paint: %s', async (_c, r) => {
     await abrir(SALVA);
     digitar('Outro texto.');
-    h.descricoes = [];
+    h.desenhos = [];
     anuncio.mockResolvedValue(
       cartao({ ...SALVA, ficha: { ...FICHA, descricao: 'Outro texto.' }, fichaEm: 2_000 }),
     );
     await clicarEnviar(r);
     expect(temBotao(DESFAZER)).toBe(false);
-    expect([...new Set(h.descricoes)]).toEqual(['Outro texto.']);
+    expect([...new Set(h.desenhos.map((d) => d.descricao))]).toEqual(['Outro texto.']);
+  });
+
+  it('saved the same by somebody else, it is not drawn as typed again, not for one paint', async () => {
+    await abrir(SALVA);
+    digitar('Outro texto.');
+    h.desenhos = [];
+    await atualizar(
+      cartao({ ...SALVA, ficha: { ...FICHA, descricao: 'Outro texto.' }, fichaEm: 2_000 }),
+    );
+    const doNovo = h.desenhos.filter((d) => d.fichaEm === 2_000);
+    expect([...new Set(doNovo.map((d) => d.digitada))]).toEqual([false]);
+  });
+
+  it('what the card outran is dropped from what is typed THEN, never put back over it', async () => {
+    const base = { ficha: { ...FICHA, descricao: 'Antes.' }, fichaEm: 500 };
+    const digitado = (descricao: string | null): RascunhoCartaoLi => ({
+      ...SEM_RASCUNHO_LI,
+      edicao: { valores: { ...FICHA, descricao }, base },
+    });
+    const morto = digitado(FICHA.descricao);
+    const vivo = digitado('Escrito depois.');
+    const onRascunho = vi.fn<ComponentProps<typeof CartaoAnuncioLi>['onRascunho']>();
+    anuncio.mockResolvedValue(cartao(SALVA));
+    desenhar(<CartaoAnuncioLi {...PROPS} rascunho={morto} onRascunho={onRascunho} />);
+    await waitFor(() => expect(onRascunho).toHaveBeenCalled());
+    const soltar = onRascunho.mock.calls[0]![0];
+    expect(soltar(morto)).toEqual(SEM_RASCUNHO_LI);
+    expect(soltar(vivo)).toBe(vivo);
   });
 
   it('two clicks in one frame send ONE request', async () => {
