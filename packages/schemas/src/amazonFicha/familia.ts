@@ -13,8 +13,9 @@ import {
   marcadorAmazon,
   novoProblemaAmazon,
 } from './problemas';
-import type { ProjecaoFichaAmazon } from './projecao';
-import { NIVEL_FICHA_AMAZON as N, type NivelFichaAmazon } from './regras';
+import { soFalta } from './problemasLocais';
+import type { NoFichaAmazon, ProjecaoFichaAmazon } from './projecao';
+import { type CaminhoFichaAmazon, NIVEL_FICHA_AMAZON as N, type NivelFichaAmazon } from './regras';
 import {
   conferirSkuPropostoAmazon,
   skusRepetidosNaFamiliaAmazon,
@@ -37,9 +38,10 @@ import type { ValoresFichaAmazon } from './valoresDaFicha';
  *
  * A combination is compared only when every axis of the family is known and readable. Any other
  * variation is in `naoComparados`: never "repeated", and never "right". While the theme or an axis is
- * not known, that is all of them. With all of them known, one with an empty axis is not compared
- * either, and is not in that list. Two values are the same only when they are equal exactly (`Azul`
- * and `azul` are two), since nobody knows how Amazon compares them. Its preview decides.
+ * not known, that is all of them. With all of them known, one with an axis that is empty, or that the
+ * type still asks a part of, is not compared either, and is not in that list: another row says what to
+ * fill in. Two values are the same only when they are equal exactly (`Azul` and `azul` are two), since
+ * nobody knows how Amazon compares them. Its preview decides.
  */
 
 export interface MembroFamiliaAmazon {
@@ -107,15 +109,32 @@ function doSku(membros: readonly MembroFamiliaAmazon[]): readonly ProblemaFichaA
   });
 }
 
+/** One row of an attribute, and where it is in the draft. */
+interface Linha {
+  readonly onde: CaminhoFichaAmazon;
+  readonly valor: unknown;
+}
+
 /** Our rows of an attribute that have something in them. `null` = nobody can read or type it here. */
-function nossasLinhas({ ficha }: Carregado, atributo: string): readonly unknown[] | null {
+function nossasLinhas({ ficha }: Carregado, atributo: string): readonly Linha[] | null {
   const no = noDoEnvioAmazon(ficha.projecao, atributo);
   if (!no) return null;
   if (ficha.ilegiveis.some((ilegivel) => ilegivel.atributo === atributo)) return null;
   const valor = lerPropria(ficha.conferidos, atributo);
-  const [item, itens] =
-    no.tipo === 'lista' && Array.isArray(valor) ? [no.item, valor] : [no, [valor]];
-  return itens.filter((dele) => ehNossoAmazon(item, dele) && !vazioFichaAmazon(item, dele));
+  const [item, linhas]: [NoFichaAmazon, readonly Linha[]] =
+    no.tipo === 'lista' && Array.isArray(valor)
+      ? [no.item, valor.map((dele: unknown, indice) => ({ onde: [atributo, indice], valor: dele }))]
+      : [no, [{ onde: [atributo], valor }]];
+  return linhas.filter(
+    (dela) => ehNossoAmazon(item, dela.valor) && !vazioFichaAmazon(item, dela.valor),
+  );
+}
+
+/** Does the type still ask for a part of this row? */
+function porTerminar({ ficha }: Carregado, { onde }: Linha): boolean {
+  return ficha.avaliacao.erros.some(
+    (erro) => soFalta(erro) && onde.every((passo, i) => erro.caminho[i] === passo),
+  );
 }
 
 /** What the type asks of this variation because of the theme. Not only axes: also a code, perhaps. */
@@ -162,12 +181,15 @@ function repetidas(
   membros: readonly Carregado[],
   eixos: readonly string[],
 ): readonly ProblemaFichaAmazon[] {
-  /** What a variation has in these attributes; `null` when one of them is empty or unreadable. */
+  /** What a variation has in these attributes; `null` when one is empty, unfinished or unreadable. */
   const textoDe =
     (atributos: readonly string[]) =>
     (membro: Carregado): string | null => {
-      const linhas = atributos.map((atributo) => nossasLinhas(membro, atributo));
-      return linhas.every((deles) => deles?.length) ? jsonCanonico(linhas) : null;
+      const linhas = atributos.map((atributo) => nossasLinhas(membro, atributo) ?? []);
+      const falta = linhas.some(
+        (delas) => delas.length === 0 || delas.some((dela) => porTerminar(membro, dela)),
+      );
+      return falta ? null : jsonCanonico(linhas.map((delas) => delas.map(({ valor }) => valor)));
     };
   return iguais(membros, textoDe(eixos)).flatMap((grupo) => {
     // Something else the theme asks for may be an axis nobody mapped. If it differs, or is not there

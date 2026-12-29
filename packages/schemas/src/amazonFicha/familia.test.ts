@@ -461,6 +461,66 @@ describe('two variations with one combination', () => {
     expect(problemas.map(({ tipo }) => tipo)).toEqual(['eixo-sem-valor', 'eixo-sem-valor']);
     expect(naoComparados).toEqual([]);
   });
+
+  describe('a value the type still asks a part of', () => {
+    const PARTES = { value: texto, medida: texto, sistema: texto };
+    /** `tamanho` has parts, and the type has these rules about them. */
+    const comRegras = (regras: Objeto, atributo = 'tamanho'): Objeto => {
+      const { items } = lista(PARTES);
+      const partido = { type: 'array', items: { ...items, ...regras } };
+      return { ...ESQUEMA, properties: { ...ESQUEMA.properties, [atributo]: partido } };
+    };
+    const VALOR = comRegras({ required: ['value'] });
+    /** `kind level` of the rows of two variations, both `Azul` and with these values. */
+    const lidas = (esquema: Objeto, umas: Objeto, outras = umas, aoVivo = false) => {
+      const dois = [umas, outras].map((mudanca, i) =>
+        filho(`f${i}`, { ...de('Azul', 'P'), ...mudanca }, { esquema, aoVivo }),
+      );
+      const { naoComparados, problemas } = conferir(dois);
+      expect(naoComparados).toEqual([]);
+      return problemas.map(({ nivel, tipo }) => `${tipo} ${nivel}`);
+    };
+    const REPETIDAS = ['combinacao-repetida erro', 'combinacao-repetida erro'];
+    const soSistema = { tamanho: [{ sistema: 'BR' }] };
+    const inteiro = { tamanho: [{ sistema: 'BR', value: 'P' }] };
+
+    it('is not a repeated combination: what is missing may tell them apart', () => {
+      expect(lidas(VALOR, soSistema)).toEqual([]);
+      expect(lidas(VALOR, soSistema, soSistema, true)).toEqual([]);
+      expect(lidas(VALOR, inteiro, soSistema)).toEqual([]);
+      // One of two parts is enough, and neither is there.
+      const umaDeDuas = comRegras({ anyOf: [{ required: ['value'] }, { required: ['medida'] }] });
+      expect(lidas(umaDeDuas, soSistema)).toEqual([]);
+      // One row is finished, and the other is not.
+      expect(lidas(VALOR, { tamanho: [{ value: 'P' }, { sistema: 'BR' }] })).toEqual([]);
+      const { items } = lista(PARTES);
+      const semLista = { ...items, required: ['value'] };
+      const unico = { ...ESQUEMA, properties: { ...ESQUEMA.properties, tamanho: semLista } };
+      expect(lidas(unico, { tamanho: { sistema: 'BR' } })).toEqual([]);
+      expect(lidas(unico, { tamanho: { value: 'P' } })).toEqual(REPETIDAS);
+    });
+
+    it('NEAR-MISS: a finished one is, whatever else is missing or wrong', () => {
+      expect(lidas(VALOR, inteiro)).toEqual(REPETIDAS);
+      // The type asks for no other part.
+      expect(lidas(comRegras({}), soSistema)).toEqual(REPETIDAS);
+      // Not a part of this value: a row in another language, a blank one, and another attribute.
+      const [deles] = inteiro.tamanho;
+      expect(lidas(VALOR, { tamanho: [deles, { sistema: 'US', ...EN }] })).toEqual(REPETIDAS);
+      expect(lidas(VALOR, { tamanho: [deles, {}] })).toEqual(REPETIDAS);
+      expect(lidas({ ...VALOR, required: ['marca'] }, inteiro)).toEqual(REPETIDAS);
+      // There, and refused.
+      const curto = comRegras({ properties: { ...PARTES, value: { ...texto, maxLength: 1 } } });
+      expect(lidas(curto, { tamanho: [{ value: 'PP' }] })).toEqual(REPETIDAS);
+    });
+
+    it('something else the theme asks for, not finished: it only warns', () => {
+      const codigo = comRegras({ required: ['value'] }, 'codigo');
+      const avisos = ['combinacao-repetida aviso', 'combinacao-repetida aviso'];
+      expect(lidas(codigo, { codigo: [{ sistema: 'BR' }] })).toEqual(avisos);
+      expect(lidas(codigo, { codigo: [{ sistema: 'BR', value: '1' }] })).toEqual(REPETIDAS);
+    });
+  });
 });
 
 it('the values every variation starts from: with the axes said to be open, nothing asks for them', () => {
