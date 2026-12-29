@@ -78,14 +78,17 @@ batch refuses it before a number too.
 
 | Nota | Where its group comes from |
 |---|---|
-| finNFe 1, 2 | calculated with the filial's rate. An **entrada** needs a code on the operação |
+| finNFe 1, 2 | calculated with the filial's rate. An **entrada** needs code `90` on the operação |
 | finNFe 4, crédito 06 | the sale item in `dfeReferenciado`, read from its authorized XML; a partial return takes its share of the values by quantity |
 | crédito 03 | the same, but it may reference only the whole nota (1042): items are matched by product code |
 | finNFe 3 | none |
+| débito 09 | the supplier's nota: refused, like a purchase return |
 | any other crédito/débito | refused |
 
-- A return reads nothing of today's settings but the switches: no rate, or a year
-  without a split, refuses only what is calculated.
+- A return reads nothing of today's rate or year: they refuse only what is calculated.
+- With `enviarIbsCbsNaNfe` **off again**, a return still copies a sale that went out with
+  the group, but never refuses: a nota it cannot read gives today's XML. It costs one
+  `nfev4` query per sale of 2027 on, only in a filial that has the settings document.
 - A sale that stated nothing gives a return that states nothing. A sale **before
   2027** is known from the chave's `AAMM`, without a read.
 - ⚠️ A **purchase return** (the origin is another company's nota) is refused: §2.4

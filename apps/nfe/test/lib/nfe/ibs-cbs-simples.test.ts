@@ -18,6 +18,7 @@ import {
   MODALIDADE_FRETE,
   TIPO_NFE,
   TP_NF_CREDITO,
+  TP_NF_DEBITO,
   dvChaveAcesso,
   enderecoSchema,
   filialSchema,
@@ -53,6 +54,7 @@ afterEach(() => {
 
 const CNPJ = '99999999000191';
 const LIGADO = { enviarIbsCbsNaNfe: true, aliquotaDeclarada: 0.0845 };
+const DESLIGADO = { ...LIGADO, enviarIbsCbsNaNfe: false };
 
 const VENDA: Partial<Operacao> = { tipo: TIPO_NFE.saida, finNFe: FIN_NFE_OPERACAO.normal };
 const DEVOLUCAO: Partial<Operacao> = {
@@ -253,11 +255,7 @@ describe('a sale', () => {
   it('off, or with no Simples document: the XML is byte-identical', async () => {
     const items = [item('A', 100), item('B', 50)];
     const semDoc = await gerar(bundle({}), items, fakeFs({ config: null }).fs);
-    const desligado = await gerar(
-      bundle({}),
-      items,
-      fakeFs({ config: { ...LIGADO, enviarIbsCbsNaNfe: false } }).fs,
-    );
+    const desligado = await gerar(bundle({}), items, fakeFs({ config: DESLIGADO }).fs);
     expect(desligado.nfeXml).toBe(semDoc.nfeXml);
     expect(semDoc.nfeXml).not.toMatch(/cAtivSN|IBSCBS|vItem|vNFTot/);
   });
@@ -363,12 +361,14 @@ describe('a sale', () => {
     );
   });
 
-  it('an entrada that is not a return needs its own code', async () => {
+  it('an entrada that is not a return goes out only with code 90', async () => {
     const entrada = { tipo: TIPO_NFE.entrada, finNFe: FIN_NFE_OPERACAO.normal, cfop: '1102' };
     const items = [item('A', 100)];
-    expect(await falhaDe(bundle({ operacao: entrada }), items, ligado().fs)).toContain(
-      'código de atividade do Simples Nacional na operação',
-    );
+    for (const cAtivSN of [null, C_ATIV_SN.mercadoriaAnexoI]) {
+      expect(
+        await falhaDe(bundle({ operacao: { ...entrada, cAtivSN } }), items, ligado().fs),
+      ).toContain('código de atividade 90');
+    }
     const com90 = { ...entrada, cAtivSN: C_ATIV_SN.naoTributavel };
     const { nfeXml } = await gerar(bundle({ operacao: com90 }), items, ligado().fs);
     expect(nfeXml).toContain('<cAtivSN>90</cAtivSN>');
@@ -471,6 +471,40 @@ describe('a return mirrors the sale it refers to (NT 2026.005 §2.4)', () => {
       tipo: 'recusado',
       motivo: expect.stringContaining('desligue "Emitir Reforma Tributária'),
     });
+  });
+
+  it('still copies it once the switch is off again, and only what a sale stated', async () => {
+    const venda = await vendaAutorizada([item('A', 100)]);
+    const { fs, consultas } = fakeFs({ config: DESLIGADO, notas: [venda] });
+    const devolve = (chave: string) => [item('A', 100, 1, refDe(chave, 1))];
+    const { nfeXml } = await gerar(devolucao, devolve(venda.chave), fs);
+    expect(tags(nfeXml, 'vCBSSN')).toEqual(['1.30', '1.30']);
+    expect(await errosXsd(nfeXml)).toEqual([]);
+
+    // Near-misses, all today's XML and never a refusal: a sale that stated
+    // nothing, one that is not in the ERP, a purchase, and the regular regime.
+    const dela = (chave: string, rtc = false) =>
+      prepararIbsCbsSimples(fs, devolucao, devolve(chave), rtc);
+    const antes = await gerar(bundle({}), [item('A', 100)], fakeFs({ config: null }).fs);
+    const semGrupo = fakeFs({
+      config: DESLIGADO,
+      notas: [{ chave: antes.chave, xml: buildProc(antes.nfeXml) }],
+    });
+    expect(
+      await prepararIbsCbsSimples(semGrupo.fs, devolucao, devolve(antes.chave), false),
+    ).toBeNull();
+    expect(semGrupo.consultas).toEqual([antes.chave]);
+    expect(await dela(chaveDe('2703'))).toBeNull();
+    expect(await dela(chaveDe('2703', '14200166000187'))).toBeNull();
+    expect(await dela(venda.chave, true)).toBeNull();
+    // A sale from 2026 costs no query, nor does a filial that never had the settings.
+    consultas.length = 0;
+    expect(await dela(chaveDe('2612'))).toBeNull();
+    const nunca = fakeFs({ config: null, notas: [venda] });
+    expect(
+      await prepararIbsCbsSimples(nunca.fs, devolucao, devolve(venda.chave), false),
+    ).toBeNull();
+    expect([...consultas, ...nunca.consultas]).toEqual([]);
   });
 
   it('a partial return takes its share of the values', async () => {
@@ -621,5 +655,21 @@ describe('a refused delivery (nota de crédito 03) mirrors the whole sale', () =
     expect(
       await prepararIbsCbsSimples(ligado().fs, bundle({ operacao: multa }), [item('A', 1)], false),
     ).toMatchObject({ tipo: 'recusado' });
+  });
+
+  it('a débito 09 mirrors the supplier’s nota, refused like a purchase return', async () => {
+    const debito = bundle({
+      operacao: {
+        finNFe: FIN_NFE_OPERACAO.debito,
+        tpNFDebito: TP_NF_DEBITO.retornoRecusaParcial,
+      },
+    });
+    const items = [item('A', 100, 1, refDe(chaveDe('2703', '14200166000187'), 1))];
+    expect(await prepararIbsCbsSimples(ligado().fs, debito, items, false)).toMatchObject({
+      motivo: expect.stringContaining('outro emitente'),
+    });
+    // With the switch off it goes out as it does today.
+    const { fs } = fakeFs({ config: DESLIGADO });
+    expect(await prepararIbsCbsSimples(fs, debito, items, false)).toBeNull();
   });
 });
