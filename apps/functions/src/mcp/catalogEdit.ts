@@ -6,6 +6,8 @@ import {
   CAMPOS_DIMENSOES_KIT,
   fotoSchema,
   MCP_EDICAO_AREAS,
+  sameCombo,
+  varianteFakePath,
   type McpEdicaoArea,
 } from '@delfrance/schemas';
 import type { Principal } from './auth';
@@ -13,14 +15,16 @@ import {
   catalogId,
   catalogTool,
   extraFields,
+  filhosProjetados,
   guardFamily,
+  MAX_VARIANTS,
   productFields,
   productLink,
   readExtra,
   readFamily,
 } from './catalogBase';
 import { fields, proporAlteracaoProduto } from './catalog';
-import { kitInput, proporKit } from './catalogKit';
+import { kitInput, proporKit, recipeInput } from './catalogKit';
 import { pricing, proporPrecos } from './catalogPrices';
 import {
   childEditSchema,
@@ -28,6 +32,7 @@ import {
   previewChild,
   proporAlteracaoVariacoes,
   proporVariacoes,
+  variantSelection,
   variationSchema,
 } from './catalogVariants';
 import { marketplaceRemote } from './marketplace';
@@ -38,13 +43,31 @@ import { Problems } from './problems';
 import { McpError, type Projetado, type Tool, type ToolContext, type ToolResult } from './types';
 
 const media = organizeMedia.omit({ id: true, tipo: true });
+/** `propor_kit`'s input, where a variation this same proposal creates is named by its options. */
+const kitDaEdicao = kitInput.omit({ produtoId: true }).extend({
+  variacoes: z
+    .array(
+      z
+        .strictObject({
+          produtoId: catalogId.optional(),
+          opcoes: variantSelection.max(8).optional(),
+          componentes: recipeInput,
+        })
+        .refine(
+          (v) => !v.produtoId !== !v.opcoes,
+          'Informe produtoId de uma variação que já existe ou opcoes de uma nova.',
+        ),
+    )
+    .max(MAX_VARIANTS)
+    .default([]),
+});
 /** One key per part (`MCP_EDICAO_AREAS`), each with the input of the tool that does only it. */
 export const editInput = z.strictObject({
   produtoId: catalogId,
   alteracoes: fields.optional(),
   variacoes: childEditSchema.omit({ produtoId: true }).optional(),
   novasVariacoes: variationSchema.omit({ produtoId: true }).optional(),
-  kit: kitInput.omit({ produtoId: true }).optional(),
+  kit: kitDaEdicao.optional(),
   tabelaMedidas: productChart.optional(),
   fotos: organizePhotos
     .omit({ owner: true, id: true })
@@ -87,7 +110,7 @@ const DEPENDE: Partial<Record<McpEdicaoArea, readonly McpEdicaoArea[]>> = {
 const DA_FAMILIA: readonly McpEdicaoArea[] = ['novasVariacoes', 'kit', 'variacoes', 'alteracoes'];
 
 /** The existing tool, and its input, that does each part. */
-function passos(area: McpEdicaoArea, input: Input): Passo[] {
+function passos(area: McpEdicaoArea, input: Omit<Input, 'kit'> & { kit?: Bag }): Passo[] {
   const { produtoId } = input;
   const de = (tool: Tool, parte: Bag | undefined, dono: Bag = { produtoId }): Passo[] =>
     parte ? [{ tool, input: { ...dono, ...parte } }] : [];
@@ -111,6 +134,42 @@ function passos(area: McpEdicaoArea, input: Input): Passo[] {
     case 'precos':
       return (input.precos ?? []).flatMap((p) => de(proporPrecos, p, { produtoIds: [produtoId] }));
   }
+}
+
+/**
+ * The kit with every variation named by id. One that this proposal creates has no id the
+ * agent could know, so it is found by its options in the family as the earlier part leaves it.
+ */
+async function comVariacoesNovas(ctx: ToolContext, { produtoId, kit }: Input) {
+  const novas = kit ? filhosProjetados(ctx, produtoId) : [];
+  if (!kit || (!novas.length && !kit.variacoes.some((v) => v.opcoes))) return kit;
+  const { children } = await readFamily(ctx, produtoId);
+  const problems = new Problems();
+  const variacoes: Bag[] = [];
+  for (const [i, { opcoes, ...receita }] of kit.variacoes.entries())
+    await problems.run(
+      () => {
+        const uids = opcoes?.map((o) => varianteFakePath(o.grupoId, o.varianteId));
+        const id = uids
+          ? children.find((c) => sameCombo(c.data.variacoesUid ?? [], uids))?.id
+          : receita.produtoId;
+        if (!id)
+          throw new McpError(
+            'opcoes precisa citar uma opção de cada grupo e formar uma variação deste produto ou de novasVariacoes.',
+          );
+        variacoes.push({ ...receita, produtoId: id });
+      },
+      'variacoes[' + String(i) + ']: ',
+    );
+  problems.done();
+  const faltando = novas.filter((n) => !variacoes.some((v) => v.produtoId === n.id));
+  if (faltando.length)
+    throw new McpError(
+      'Envie também a composição das variações criadas em novasVariacoes, citando as opções de cada uma em opcoes. Faltam: ' +
+        faltando.map((n) => String(n.data.nome)).join(', ') +
+        '.',
+    );
+  return { ...kit, variacoes };
 }
 
 /** Lays one part's result over what the earlier parts of the same proposal left. */
@@ -169,7 +228,11 @@ async function editar(ctx: ToolContext, input: Input): Promise<ToolResult> {
     if (area === 'novasVariacoes') acumular(visao, [{ id: produtoId, data: herdados(input) }]);
     const resultados = await problems.run(async () => {
       const prontos: ToolResult[] = [];
-      for (const passo of passos(area, input)) {
+      const parte =
+        area === 'kit'
+          ? { ...input, kit: await comVariacoesNovas({ ...ctx, projecao: visao }, input) }
+          : input;
+      for (const passo of passos(area, parte)) {
         const r = await passo.tool.run({ ...ctx, projecao: visao }, passo.input);
         acumular(visao, r.projeta);
         prontos.push(r);

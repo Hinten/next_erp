@@ -313,6 +313,96 @@ it('lets the other parts use the variations the same proposal creates', async ()
   expect(await ler(id + '-p')).toMatchObject({ nome: 'Conjunto P', pesoBrutoKg: 0.2 });
 });
 
+it('turns a product into a kit with the variations created in the same proposal', async () => {
+  const c = await cenario();
+  const grupo = (varianteId: string) => ({ grupoId: c.grupoId, varianteId });
+  await produto(c.peca + '-g').set(
+    produtoCollection.parse({
+      nome: 'Peça g',
+      sku: 'PC' + c.peca.slice(0, 8) + 'g',
+      paiId: c.peca,
+      variacoesUid: [c.opcao('g')],
+    }),
+  );
+  const receita = (v: string) => [{ produtoId: c.peca + '-' + v, quantidade: 2 }];
+  // One size added to a family of two.
+  const id = await c.familia();
+  const kit = c.kit(id);
+  const input = {
+    produtoId: id,
+    novasVariacoes: { variacoes: ['p', 'm', 'g'].map(grupo) },
+    kit: {
+      ...kit,
+      variacoes: [...kit.variacoes, { opcoes: [grupo('g')], componentes: receita('g') }],
+    },
+    precos: [{ listaId: c.listaId, regra: recalcular }],
+  };
+  await expect(propor(EDIT, { ...input, kit })).rejects.toThrow(/Faltam: Conjunto G/);
+  await expect(
+    propor(EDIT, {
+      ...input,
+      kit: { ...kit, variacoes: [{ opcoes: [grupo('gg')], componentes: receita('g') }] },
+    }),
+  ).rejects.toThrow(/variacoes\[0\]: opcoes precisa/);
+  await expect(
+    propor(EDIT, {
+      ...input,
+      kit: {
+        ...kit,
+        variacoes: [{ produtoId: id + '-p', opcoes: [grupo('p')], componentes: receita('p') }],
+      },
+    }),
+  ).rejects.toThrow();
+  const proposal = await propor(EDIT, input);
+  expect(proposal).toMatchObject({
+    status: 'review',
+    blocked: [],
+    preview: { variacoes: [{ produtoId: id + '-p' }, { produtoId: id + '-m' }, { antes: null }] },
+  });
+  expect(await aprovar(proposal)).toMatchObject({ status: 'applied' });
+  expect(await ler(proposal.id + '-v3')).toMatchObject({
+    paiId: id,
+    nome: 'Conjunto G',
+    ehKit: true,
+    custo: 80,
+    componentesKitKeys: [c.peca + '-g'],
+    variacoesUid: [c.opcao('g')],
+  });
+  expect(await ler(id)).toMatchObject({ ehKit: true, precos: { [c.listaId]: { valor: 160 } } });
+
+  // A simple product: its single unit becomes one of the sizes.
+  const simples = randomUUID();
+  const sku = 'SP' + simples.slice(0, 8);
+  const unidade = { nome: 'Conjunto novo', custo: 10 };
+  await produto(simples).set(
+    produtoCollection.parse({ ...unidade, sku, filhoUnicoId: simples + '-un' }),
+  );
+  await produto(simples + '-un').set(
+    produtoCollection.parse({ ...unidade, sku: sku + '-UN', paiId: simples }),
+  );
+  const novo = await propor(EDIT, {
+    produtoId: simples,
+    novasVariacoes: { variacoes: ['p', 'm'].map(grupo), reaproveitarEmSku: sku + '-p' },
+    kit: {
+      componentes: kit.componentes,
+      variacoes: ['p', 'm'].map((v) => ({ opcoes: [grupo(v)], componentes: receita(v) })),
+    },
+  });
+  expect(novo.confirmations).toEqual([expect.stringMatching(/reaproveitamento do cadastro/)]);
+  expect(await aprovar(novo)).toMatchObject({ status: 'applied' });
+  expect(await ler(simples)).toMatchObject({ ehKit: true, filhoUnicoId: null });
+  expect(await ler(simples + '-un')).toMatchObject({
+    sku: sku + '-p',
+    ehKit: true,
+    componentesKitKeys: [c.peca + '-p'],
+  });
+  expect(await ler(novo.id + '-v2')).toMatchObject({
+    sku: sku + '-m',
+    ehKit: true,
+    componentesKitKeys: [c.peca + '-m'],
+  });
+});
+
 it('saves for each part exactly what the tool that does only that part saves', async () => {
   const c = await cenario();
   const grupo = (varianteId: string) => ({ grupoId: c.grupoId, varianteId });
