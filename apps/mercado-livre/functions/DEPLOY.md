@@ -1070,6 +1070,13 @@ firebase deploy --only functions:mercado-livre \
   --project <project-id>
 ```
 
+**The hook also adds one line of its own: `NODE_OPTIONS=--max-semi-space-size=4`.**
+It keeps V8's space for short-lived objects at 8 MiB. V8's own default can grow to
+64 MiB, a quarter of these functions' 256 MiB, and the price job ran out of memory
+on 2026-12-29 (measurements in `tools/deploy-env/runtime-node-options.mjs`). To use
+other Node options, set `NODE_OPTIONS` in `.env.deploy`: the hook then adds nothing,
+so repeat the cap in your own value.
+
 ⚠️ The allowlist is anchored and shared by all five `prepare-deploy.mjs` scripts
 (`tools/deploy-env/env-files.mjs`). Exactly two source names are copied —
 `.env.deploy` and `.env.deploy.<project-id>`. A `.env.secrets*` **fails the hook**,
