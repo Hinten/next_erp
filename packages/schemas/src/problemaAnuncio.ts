@@ -128,7 +128,7 @@ export const problemaAnuncioSchema = z.object({
   sku: z.string().nullable().default(null).describe('SKU'),
   /**
    * The listing's link document under `produtoId`, which the "Reverificar" routes
-   * ask for (Amazon has none, and uses it to tell WHICH link lost the SKU).
+   * ask for (Amazon fills it too, but has no such route).
    */
   linkDocId: z.string().nullable().default(null).describe('Vínculo'),
 

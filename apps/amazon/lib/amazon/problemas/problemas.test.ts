@@ -6,6 +6,7 @@ import {
   type ProblemaAnuncio,
 } from '@delfrance/schemas';
 import { listingAmazonSchema } from '@delfrance/integrations-amazon-sp-api';
+import { produtoAmazonLinkCollection } from '@delfrance/data/admin/collections';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { MOTIVO_GATE_LISTING_AMAZON } from '../listings/gateListing';
@@ -17,11 +18,21 @@ const CONTA = 'conta-problemas';
 const SKU = 'AZ/01'; // A slash: the row's id must hold it.
 const AGORA = 1_790_000_000_000;
 
+const link = (over: Record<string, unknown> = {}) => ({
+  contaAmazonOuterRef: `documents/integracao/${CONTA}`,
+  sku: SKU,
+  ...over,
+});
+const LINK = 'produtos/filho/prodAmazon/l1';
+const apagarLink = () =>
+  produtoAmazonLinkCollection.docRef(asDb(db), { produtoId: 'filho' }, 'l1').delete();
+
 let db: FakeDb;
 beforeEach(() => {
   db = new FakeDb();
   db.seed('produtos/filho', { nome: 'Filho', paiId: 'pai' });
   db.seed('produtos/pai', { nome: 'Pai' });
+  db.seed(LINK, link());
 });
 
 const suprimido = {
@@ -90,6 +101,13 @@ describe('registrarProblemasAmazon', () => {
     expect(linha()?.situacao).toBe(SITUACAO_PROBLEMA_ANUNCIO.aberto);
   });
 
+  it('a link deleted after the page read it leaves no open row behind', async () => {
+    // The deletion's own trigger ran first and found no row to close.
+    await apagarLink();
+    await registrar(lido([suprimido]));
+    expect(linha()?.situacao).toBe(SITUACAO_PROBLEMA_ANUNCIO.resolvido);
+  });
+
   it('healthy SKUs cost two queries for the whole page, and no document read', async () => {
     const lidos = Array.from({ length: 50 }, (_, i) => lido([], { sku: `S${String(i)}` }));
     expect(await registrar(...lidos)).toBe(0);
@@ -99,28 +117,37 @@ describe('registrarProblemasAmazon', () => {
 });
 
 describe('encerrarProblemaDoLinkAmazon', () => {
-  const link = (over: Record<string, unknown> = {}) => ({
-    contaAmazonOuterRef: `documents/integracao/${CONTA}`,
-    sku: SKU,
-    ...over,
-  });
   const encerrar = (antes: Record<string, unknown>, depois: Record<string, unknown> | null) =>
-    encerrarProblemaDoLinkAmazon(() => asDb(db), 'l1', antes, depois, AGORA);
+    encerrarProblemaDoLinkAmazon(() => asDb(db), antes, depois, AGORA);
   const situacao = () => linha()?.situacao;
 
   it('closes the row when the link is deleted, or names another SKU', async () => {
     for (const depois of [null, link({ sku: 'OUTRO' })]) {
+      db.seed(LINK, link());
       await registrar(lido([suprimido]));
       expect(situacao()).toBe(SITUACAO_PROBLEMA_ANUNCIO.aberto);
+      if (depois === null) await apagarLink();
+      else db.seed(LINK, depois);
       await encerrar(link(), depois);
       expect(situacao()).toBe(SITUACAO_PROBLEMA_ANUNCIO.resolvido);
     }
   });
 
-  it('a duplicate link going away leaves the row to the link it came from', async () => {
-    await registrar(lido([suprimido], { linkDocId: 'l0' }));
+  it('a duplicate link going away keeps the row, though both links share one id', async () => {
+    // `idVinculoAmazon` depends on the conta and the SKU only: the deleted twin, under
+    // another produto, was `l1` as well.
+    await registrar(lido([suprimido]));
     await encerrar(link(), null);
     expect(situacao()).toBe(SITUACAO_PROBLEMA_ANUNCIO.aberto);
+  });
+
+  it('a link of another conta, or of another SKU, does not keep the row', async () => {
+    await registrar(lido([suprimido]));
+    await apagarLink();
+    db.seed('produtos/pai/prodAmazon/l1', link({ contaAmazonOuterRef: 'integracao/outra' }));
+    db.seed('produtos/pai/prodAmazon/l2', link({ sku: 'az/01' }));
+    await encerrar(link(), null);
+    expect(situacao()).toBe(SITUACAO_PROBLEMA_ANUNCIO.resolvido);
   });
 
   it('opens no handle for a write that keeps the SKU and the conta', async () => {
@@ -129,8 +156,8 @@ describe('encerrarProblemaDoLinkAmazon', () => {
     };
     // The conta in its other stored form, beside a stock write-back.
     const depois = link({ contaAmazonOuterRef: `integracao/${CONTA}`, envioEstoqueAmazon: {} });
-    await encerrarProblemaDoLinkAmazon(proibido, 'l1', link(), depois, AGORA);
-    await encerrarProblemaDoLinkAmazon(proibido, 'l1', link({ sku: null }), null, AGORA);
+    await encerrarProblemaDoLinkAmazon(proibido, link(), depois, AGORA);
+    await encerrarProblemaDoLinkAmazon(proibido, link({ sku: null }), null, AGORA);
   });
 
   it('a SKU with no row: one read, no write', async () => {

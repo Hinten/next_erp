@@ -43,9 +43,9 @@ import { getDb } from './lib/admin';
  * is step 9's).
  *
  * ---- The listing's row in `problemasAnuncio` ----
- * A link that stops naming its SKU (deleted, or re-pointed) closes that SKU's row, because the
- * daily read that fills those rows never sees an unlinked SKU again. It too decides from the
- * payload, before `getDb()`. It is the one arm that reads the link id, to compare it with the row's.
+ * A link that stops naming its SKU (deleted, or re-pointed) closes that SKU's row unless another
+ * link still names it, because the daily read that fills those rows never sees an unlinked SKU
+ * again. It too decides from the payload, before `getDb()`.
  *
  * ---- Rule 7 ----
  * On a non-empty plan, ONE masked read of the holder (`paiId`), outside any guarded write: a
@@ -101,7 +101,7 @@ export const onProdutoAmazonLinkChanged = onDocumentWritten(
   async (event) => {
     // The middle `{produtoId}` wildcard sits inside the meta-derived prefix, so its type is not
     // inferred into `event.params`; it is present at runtime.
-    const { produtoId, linkId } = event.params as { produtoId: string; linkId: string };
+    const { produtoId } = event.params as { produtoId: string; linkId: string };
     const antes = event.data?.before.exists
       ? (event.data.before.data() as Record<string, unknown>)
       : null;
@@ -109,7 +109,7 @@ export const onProdutoAmazonLinkChanged = onDocumentWritten(
       ? (event.data.after.data() as Record<string, unknown>)
       : null;
 
-    await encerrarProblemaDoLinkAmazon(getDb, linkId, antes, depois, Date.now());
+    await encerrarProblemaDoLinkAmazon(getDb, antes, depois, Date.now());
 
     const plano = planejarMudancaDeLinkAmazon(antes, depois);
     if (plano.add.length === 0 && plano.check.length === 0) return; // 0 reads, 0 writes

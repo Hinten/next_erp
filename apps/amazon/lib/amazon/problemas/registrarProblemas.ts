@@ -22,7 +22,7 @@ import {
 
 import { lerTitularAmazon, raizDoTitularAmazon } from '../ancora/integracoesComProdutoAmazon';
 import { MOTIVO_GATE_LISTING_AMAZON, type LeituraListingAmazon } from '../listings/gateListing';
-import { alvoAmazon } from './encerrarProblema';
+import { alvoAmazon, encerrarSeSemVinculoAmazon } from './encerrarProblema';
 
 /** One SKU Amazon answered in this walk page. */
 export interface SkuLidoAmazon {
@@ -63,13 +63,20 @@ export async function registrarProblemasAmazon(
         // The page opens the family's screen: a variation's row names its parent.
         const titular = await lerTitularAmazon(db, donoId);
         const raizId = titular === null ? null : raizDoTitularAmazon(donoId, titular);
-        return gravarProblemaAnuncio(
+        const alvo = alvoAmazon(contaId, sku);
+        const resultado = await gravarProblemaAnuncio(
           db,
-          alvoAmazon(contaId, sku),
+          alvo,
           { produtoId: raizId ?? donoId, sku, linkDocId },
           observacao,
           agoraMs,
         );
+        // The page read the link before Amazon answered. If it went away since, its
+        // trigger may have run before this write, and nothing else would close the row.
+        if (observacao.tipo === 'problema' && resultado !== 'inalterado') {
+          await encerrarSeSemVinculoAmazon(db, alvo, agoraMs);
+        }
+        return resultado;
       }),
     );
     gravadas += resultados.filter((r) => r !== 'inalterado').length;
