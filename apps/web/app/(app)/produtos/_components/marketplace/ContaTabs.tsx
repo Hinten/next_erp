@@ -27,7 +27,7 @@ export interface ContaTabsProps {
   /** Which tab opens first; falls back to the first item. */
   defaultId?: string | null;
   /**
-   * The channel's testid prefix (`ml`, `shopee`): an unopened panel's
+   * The channel's testid prefix (`ml`, `shopee`, `li`): an unopened panel's
    * placeholder is `` `${testIdPrefix}-conta-placeholder-${contaId}` ``.
    *
    * Required, not defaulted to `ml`: a default would let a second channel's
@@ -38,8 +38,8 @@ export interface ContaTabsProps {
 
 /**
  * Account tabs inside a produto editor's marketplace tab — `MercadoLivreEditor`
- * (**Mercado Livre**) and `ShopeeEditor` (**Shopee**), one tab per account of
- * that channel.
+ * (**Mercado Livre**), `ShopeeEditor` (**Shopee**) and `LojaIntegradaTab`
+ * (**Loja Integrada**), one tab per account of that channel.
  *
  * ## Lazy to open, then permanently mounted
  *
