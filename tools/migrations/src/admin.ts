@@ -23,7 +23,7 @@ type RawServiceAccount = ServiceAccount & {
  * `tools/migrations`. Tries cwd first, then two levels up (repo root). Mirrors
  * `tools/test-fixtures/src/admin.ts`.
  */
-function resolveCredentialPath(inputPath: string): string {
+export function resolveCredentialPath(inputPath: string): string {
   const fromCwd = resolve(inputPath);
   if (existsSync(fromCwd)) return fromCwd;
   const fromRoot = resolve(process.cwd(), '..', '..', inputPath);
