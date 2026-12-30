@@ -1329,6 +1329,19 @@ describe('sendShopeeStock (passo 12)', () => {
 });
 
 describe('processShopeePriceSync (passo 13)', () => {
+  it('é a ÚNICA função da codebase em CPU fracionada', () => {
+    // CPU fracionada exige `concurrency: 1`: num gatilho do Firestore ou num
+    // receptor isso responde 429 a uma rajada. Uma segunda função aqui é uma
+    // decisão a medir, não um copiar-e-colar (`DEPLOY.md`, "Fractional CPU").
+    const comCpu = Object.entries(modulo)
+      .filter(([, fn]) => {
+        const ep = (fn as unknown as { __endpoint?: Record<string, unknown> }).__endpoint;
+        return ep !== undefined && ep.cpu !== undefined;
+      })
+      .map(([nome]) => nome);
+    expect(comCpu).toEqual(['processShopeePriceSync']);
+  });
+
   it('é a QUARTA fila, e o nome do export é exatamente SHOPEE_PRICE_SYNC_QUEUE', () => {
     // Gêmea das três asserções acima (M48). O risco é o da importação em massa
     // com um TERCEIRO braço: o job reenfileira contra a PRÓPRIA fila a cada

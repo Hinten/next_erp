@@ -237,6 +237,55 @@ completeness check when it is a dynamic-import smoke check.
 | `onNfeAprovadaShopee`                 | `onDocumentWritten` (Firestore)        | #1522 / master-plan step 14 — the codebase's **SECOND Firestore trigger**: `onDocumentWritten` on `pedidos/{pedidoId}/nfev4/{nfeId}`, TRANSITION-gated — `decideNfeUploadTransition(before, after)` enqueues only on the edge INTO ready (aprovada, proc present, first `<tpAmb>` = `1`), so the window's `nfe-totais` rewrite of every approved document enqueues nothing. ⚠️ **Zero reads and NO log line on the overwhelming majority of invocations**: every `nfev4` write in the project fires it (the Eventarc note under Cutover). On the edge, a legible non-SALE proc is one `info` line and 0 reads; otherwise ONE pedido read, the ownership proof (`avaliarPedidoParaNfeShopee`) and ONE enqueue onto `processShopeeNfeUpload` with `scheduleDelaySeconds: ATRASO_SERPRO_S` (360 s — Shopee checks the note against SERPRO, which lags the SEFAZ authorization). With `SHOPEE_TASKS_DISABLED=1` it raises the aviso `tasks-desabilitadas`, one per pedido, instead of enqueuing, and resolves. `database` is the LITERAL **`default`**; `retry: true`, and every other error rethrows for Eventarc to redeliver. **No secrets** (it never calls Shopee), and no `invoker`: Eventarc invokes it, while its enqueue runs as the functions runtime SA. No per-function `region:`. ⚠️ Named `onNfeAprovadaShopee`, never `onNfeAprovada`: Mercado Livre's codebase already deploys that name into the same project (#1707).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `onIntegracaoShopeeChanged`           | `onDocumentWritten` (Firestore)        | #1528 / master-plan step 20 — the codebase's **THIRD Firestore trigger**: `onDocumentWritten` on `integracao/{integracaoId}`, the SECOND on that path (Mercado Livre's `onIntegracaoMercadoLivreChanged` is the first; `apps/functions`' `onIntegracaoDeleted` cascade also fires on a delete), so EVERY channel's conta write reaches it and returns before any read unless the conta is, or was, Shopee — as does a Shopee write that moves no mirrored field and no resolvability. It re-reads the conta INSIDE one transaction and converges the conta's `int_frete` doc (tipo `shopee`) to it through `@delfrance/data/admin/frete` — adopt the legacy doc by `contaShopeeFreteOuterRef`, else create `shopee-<integracaoId>`; patch only what moved; deactivate, never delete, once the conta is gone or no longer Shopee. No event clock: a replayed or out-of-order delivery cannot roll anything back. When the conta becomes resolvable it re-reads the conta once more and re-drives that shop's `sem-conta` deferred rows (at most 50 per event out of a 500-row read; the daily lane drains the rest, including a code-1 row that named its shop only in `shop_id_list` and was stored without a `shop_id`). `database` **`default`**, `retry: true`, **no secrets**, no `invoker` (Eventarc invokes it; it enqueues nothing). No per-function `region:`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
+### Fractional CPU on the price job (`cpu: 'gcf_gen1'`)
+
+`processShopeePriceSync` runs on 1/3 vCPU (`gcf_gen1` at 512 MiB) instead of
+the gen2 default of one, at `concurrency: 1`, which fractional CPU requires. It
+is this codebase's only function on fractional CPU; `src/index.test.ts` pins
+that, and `src/processPriceSync.test.ts` pins the three options.
+
+**Why.** Cloud Run bills a request-based function for the CPU it ALLOCATES while
+a request runs (`run.googleapis.com/container/cpu/allocation_time`), not for the
+CPU it uses, and a price dispatch mostly waits: on Shopee, on Firestore and on
+the sender's own pacing. Measured in production (Cloud Monitoring, read-only) in
+the 2026-12-29 full send: 1,115 vCPU-seconds allocated that day (205 dispatches
+in the two hours of the send), while the function used 12–14 % of one vCPU at p50 and 16–17 % at p99, and about half
+of its 512 MiB. At 1/3 vCPU the same wall time bills a third of the
+vCPU-seconds; memory (GiB-s) is unchanged.
+
+⚠️ **The memory is pinned on the function, on purpose.** `gcf_gen1` derives the
+CPU from the memory: 1/3 vCPU at 512 MiB, 1/6 at 256. 1/6 is below what the job
+used, so if the codebase default in `src/options.ts` comes down (#2194) this
+function keeps 512 MiB until someone measures it again.
+
+**What it does not change.** The queue already dispatches one task at a time
+(`maxConcurrentDispatches: 1`), so `concurrency: 1` removes no parallelism. A
+cold start runs on Cloud Run's startup CPU boost and is billed the same either
+way. The other functions keep one vCPU.
+
+**Check after the next full send.** `container/cpu/allocation_time` of
+`processshopeepricesync` falls to about a third for the same number of
+dispatches; request latency and the 300 s timeout are the things to watch — a
+dispatch took ≈ 5 s on average on 2026-12-29, so there is a wide margin.
+
+⚠️ **Roll back by setting `cpu: 1` explicitly**, and remove `concurrency: 1` in
+the same change (update the pins in `src/processPriceSync.test.ts`). Never roll
+back by only removing the options or by reverting the commit: that deploy
+succeeds and the function STAYS on 1/3 vCPU. firebase-functions resets an
+omitted `memory`, `concurrency` or `timeoutSeconds`, but `cpu` is not one of its
+resettable options, so an omitted `cpu` is absent from the manifest, and
+firebase-tools then copies the LIVE value onto the function
+(`inferDetailsFromExisting`). Check the result after the deploy:
+
+```bash
+gcloud functions describe processShopeePriceSync --gen2 \
+  --region <SHOPEE_TASKS_REGION, else FUNCTIONS_REGION> --project <project-id> \
+  --format="value(serviceConfig.availableCpu,serviceConfig.maxInstanceRequestConcurrency)"
+```
+
+Expected after a rollback: `1` and `80`. The same rule holds for any function
+that ever ran with a `cpu` option.
+
 ### Secrets: `SHOPEE_PARTNER_ID` + `SHOPEE_PARTNER_KEY`
 
 Both are declared as `secrets:` on **all five queue handlers** and on **every
