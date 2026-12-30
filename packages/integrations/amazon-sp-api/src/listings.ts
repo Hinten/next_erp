@@ -311,6 +311,10 @@ const relacoesPorMarketplaceSchema = z
 /**
  * A listings `Issue`: on a listing, on a submission answer, and on a feed
  * processing report's item (`feeds.ts`).
+ *
+ * `enforcements` is not declared, on purpose: it passes through, and its one reader
+ * (`problemaDoListingAmazon`, `@delfrance/schemas`) tolerates any shape. Declared
+ * here, a surprise in it would fail the stock read that carries it.
  */
 export const issueListingAmazonSchema = z
   .object({

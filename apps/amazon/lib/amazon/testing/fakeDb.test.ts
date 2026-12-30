@@ -133,6 +133,7 @@ describe('queries — only the indexed shapes', () => {
     ['the clauses reordered', ['selling_partner_id', 'tipo', 'ativo'], []],
     ['tipo alone, unordered', ['tipo'], []],
     ['an extra filter on the enumeration', ['tipo', 'ativo'], ['nome']],
+    ['the problem rows’ shape on another collection', ['situacao', 'contaId'], ['detectadoEm']],
   ])('REFUSES %s (an unindexed shape full-scans on Enterprise)', async (_c, filtros, ordens) => {
     let q = contas() as unknown as {
       where: (c: string, o: string, v: unknown) => typeof q;

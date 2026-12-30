@@ -177,7 +177,10 @@
  *     reconcile's walk of one conta ref form, paged by key; the declared
  *     `prodAmazon (contaAmazonOuterRef ASC, __name__ ASC)` collection-group
  *     index). An `in` over the ref forms, or any other order, is another shape,
- *     refused.
+ *     refused;
+ * 13. `problemasAnuncio` · `situacao ==`, `contaId ==` · `orderBy(detectadoEm
+ *     desc)` (the reconcile's live problem rows of one conta; the declared
+ *     `(situacao, contaId, detectadoEm DESC)` composite).
  *
  * Semantics follow the server: `==` is strict equality on the stored value (a
  * missing field never matches); `in` is `===` against ANY of 1 to 30 values (an
@@ -588,6 +591,12 @@ const FORMAS_INDEXADAS: readonly {
   },
   { colecao: 'integracao', grupo: false, filtros: ['tipo'], ordens: ['nome asc'] },
   { colecao: 'avisos', grupo: false, filtros: ['resolvidoEm'], ordens: ['criadoEm desc'] },
+  {
+    colecao: 'problemasAnuncio',
+    grupo: false,
+    filtros: ['situacao', 'contaId'],
+    ordens: ['detectadoEm desc'],
+  },
   {
     colecao: 'notificacoesAmazon',
     grupo: false,

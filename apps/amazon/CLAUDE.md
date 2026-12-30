@@ -331,6 +331,9 @@ releasing the Amazon API and the web action. The existing cutover deploy of
   `estoque/provedorLoteEstoque.ts`; the manual push route's body `estoque/envioManualEstoque.ts`;
   the pure producer `estoque/produtorEstoque.ts`. The window's keep rule, its residue and its
   cost are `descobertaEstoque.ts`'s.
+- The daily reconcile's search also asks for `issues` and feeds the page `/produtos/problemas`
+  (`problemas/registrarProblemas.ts`), last and contained: a failure there never fails a stock page.
+  An unlinked SKU is closed by the link trigger (`problemas/encerrarProblema.ts`).
 - A payload carries identities only, never a quantity: the task computes THE quantity when it
   runs, from a fresh read (a gone unit is `unidade-ausente`, never a derived 0).
 - `rateLimits { maxConcurrentDispatches: 1, maxDispatchesPerSecond: 2 }`: concurrency 1 is the

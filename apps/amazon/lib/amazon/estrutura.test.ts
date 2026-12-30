@@ -3195,6 +3195,7 @@ describe('the step-9b anchor trigger guards (D11 by construction)', () => {
         'lib/amazon/core/idConta.ts',
         'lib/amazon/core/log.ts',
         'lib/amazon/core/redacao.ts',
+        'lib/amazon/problemas/encerrarProblema.ts',
       ]);
       // `@delfrance/schemas`, `@delfrance/data` and `@delfrance/core` do not depend on the SP-API
       // package (their manifests, pinned above), so those package edges are not walked.
@@ -3205,6 +3206,7 @@ describe('the step-9b anchor trigger guards (D11 by construction)', () => {
           'firebase-admin/firestore',
           '@delfrance/schemas',
           '@delfrance/data/admin/collections',
+          '@delfrance/data/admin/problemas-anuncio',
           '@delfrance/data/admin/produtos',
           'zod',
           '@delfrance/core/documents',
@@ -4690,11 +4692,13 @@ const E_S_EM_ESTOQUE: Readonly<Record<string, readonly string[]>> = {
     '../feeds/vezFeedFirestore',
     '../listings/varreduraVinculos',
     '../pedidos/falhaLeituraAmazon',
+    '../problemas/registrarProblemas',
     '@delfrance/core/region',
     '@delfrance/data/admin/collections',
     '@delfrance/data/admin/grpcErrors',
     '@delfrance/integrations-amazon-sp-api',
     '@delfrance/schemas',
+    'zod',
   ],
   'estoque/provedorLoteEstoque.ts': [
     '../avisos/avisos',
