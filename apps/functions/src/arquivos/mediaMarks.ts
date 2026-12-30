@@ -119,6 +119,21 @@ function diffMediaArquivoIds(
  * A write that touches no media — every price recalculation — returns before any
  * read. A produto that no longer exists reads as "no media", so what this write
  * removed is marked, as before.
+ *
+ * ⚠️ Root `CLAUDE.md` rule 7: the stored read NARROWS the race, it does not
+ * close it, and that is the decision — no transaction and no precondition here.
+ * A save can still land between the read below and the batch that writes the
+ * marks. Each direction is covered by a sweep, not by a guard:
+ *   - a re-add lands after this read "absent": the batch marks a live photo
+ *     (the re-add's own delivery saw no mark and did nothing).
+ *     `sweepMarkedForDeletion` re-checks the owner before it deletes, and
+ *     clears the mark;
+ *   - a removal lands after this read "present": the batch clears the mark,
+ *     which that removal's own delivery found already set and left alone. The
+ *     file is then unmarked and unreferenced, and `sweepUnreferencedArquivos`
+ *     collects it after its grace (48 h by default).
+ * So losing the race never deletes a file a produto still shows; it only makes
+ * a delete happen later.
  */
 export async function reconcileProdutoMediaMarks(
   db: Firestore,
