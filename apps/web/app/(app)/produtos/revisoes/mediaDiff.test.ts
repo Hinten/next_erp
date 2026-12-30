@@ -16,7 +16,7 @@ const read = (media: MediaPreview, order?: unknown) => {
         ...(r.movedFrom ? ['de ' + r.movedFrom] : []),
       ].join(' '),
     ),
-    says: mediaSummary('anexos', changes, false),
+    says: mediaSummary('anexos', changes, 'open'),
     changes,
   };
 };
@@ -33,8 +33,14 @@ describe('mediaChanges', () => {
     expect(says).toBe('O anexo atual será substituído por um novo.');
     expect(changes[0]).toMatchObject({ deleted: true, nome: null });
     expect(changes[1]).toMatchObject({ uploadId: 'u-Arte DTF A4.pdf', tamanho: 49119 });
-    expect(mediaSummary('videos', changes, true)).toBe(
+    expect(mediaSummary('videos', changes, 'applied')).toBe(
       'O vídeo atual foi substituído por um novo.',
+    );
+  });
+  it('speaks of an emptied list in the conditional once the proposal is closed', () => {
+    const changes = mediaChanges({ antes: list('a'), depois: [], removidos: [0], novos: [] });
+    expect(mediaSummary('anexos', changes, 'closed')).toBe(
+      'Sai 1 anexo. O produto ficaria sem anexos.',
     );
   });
   it('reads an addition, a removal and an emptied list', () => {

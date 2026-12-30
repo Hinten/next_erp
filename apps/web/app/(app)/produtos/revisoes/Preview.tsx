@@ -290,7 +290,7 @@ function NewMedia({ proposal: p }: { proposal: Proposal }) {
   return (['videos', 'anexos'] as const).map((kind) => {
     const novos = p.preview[kind];
     return Array.isArray(novos) && novos.length > 0 ? (
-      <MediaChanges key={kind} kind={kind} media={{ novos }} applied={p.status === 'applied'} />
+      <MediaChanges key={kind} kind={kind} media={{ novos }} status={p.status} />
     ) : null;
   });
 }
@@ -385,7 +385,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
           kind={p.preview.tipo === 'video' ? 'videos' : 'anexos'}
           media={p.preview}
           order={p.input.order}
-          applied={p.status === 'applied'}
+          status={p.status}
         />
       ) : hasDiff ? (
         <Diff before={plain(antes)} after={plain(depois)} />

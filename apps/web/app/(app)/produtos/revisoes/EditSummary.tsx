@@ -344,7 +344,7 @@ export function EditDetails({ proposal: p }: { proposal: Proposal }) {
             kind={area}
             media={media}
             order={object(asked) ? asked.order : undefined}
-            applied={p.status === 'applied'}
+            status={p.status}
           />
         ) : null;
       })}

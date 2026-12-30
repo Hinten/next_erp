@@ -20,16 +20,18 @@ import { useDocSnapshot } from '@delfrance/data/hooks';
 import { arquivoCollection } from '@delfrance/storage';
 import { useAuth } from '@/lib/auth';
 import { saveBlob } from '@/lib/download/saveBlob';
-import { consoleApi, errorMessage } from '@/lib/erp-mcp/console';
+import { consoleApi, errorMessage, type Proposal } from '@/lib/erp-mcp/console';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { isHttpUrl } from '@/lib/http/httpUrl';
 import {
   fileDetail,
   mediaChanges,
   mediaSummary,
+  phaseOf,
   type MediaKind,
   type MediaPreview,
   type MediaRow,
+  type Phase,
 } from './mediaDiff';
 
 const TITLE: Record<MediaKind, string> = { videos: 'Vídeos', anexos: 'Anexos' };
@@ -40,13 +42,19 @@ const CHANGE = {
   fica: { label: 'Fica', color: 'gray' },
 } satisfies Record<MediaRow['change'], { label: string; color: string }>;
 
-type RowProps = { row: MediaRow; kind: MediaKind; applied: boolean };
+const DELETION: Record<Phase, string> = {
+  open: 'O arquivo será excluído definitivamente.',
+  applied: 'Arquivo enviado para exclusão definitiva.',
+  closed: 'O arquivo seria excluído definitivamente.',
+};
+
+type RowProps = { row: MediaRow; kind: MediaKind; phase: Phase };
 
 function FileRow({
   row,
   name,
   detail,
-  applied,
+  phase,
   children,
 }: Omit<RowProps, 'kind'> & { name: string; detail: string; children: ReactNode }) {
   const { label, color } = CHANGE[row.change];
@@ -68,16 +76,13 @@ function FileRow({
             )}
             {row.movedFrom !== null && (
               <Text size="xs" c="dimmed">
-                Vai para a posição {row.position}. Antes na posição {row.movedFrom}.
+                {phase === 'closed' ? 'Iria' : 'Vai'} para a posição {row.position}. Antes na
+                posição {row.movedFrom}.
               </Text>
             )}
             {row.change === 'sai' && (
-              <Text size="sm" c={row.deleted ? 'red' : 'dimmed'}>
-                {!row.deleted
-                  ? 'O mesmo arquivo continua em outra posição.'
-                  : applied
-                    ? 'Arquivo enviado para exclusão definitiva.'
-                    : 'O arquivo será excluído definitivamente.'}
+              <Text size="sm" c={row.deleted && phase !== 'closed' ? 'red' : 'dimmed'}>
+                {row.deleted ? DELETION[phase] : 'O mesmo arquivo continua em outra posição.'}
               </Text>
             )}
           </div>
@@ -89,7 +94,7 @@ function FileRow({
 }
 
 /** A file already in the product. Its record holds the name it was sent with, when known. */
-function CatalogFile({ row, kind, applied }: RowProps) {
+function CatalogFile({ row, kind, phase }: RowProps) {
   const ref = useMemo(
     () =>
       row.arquivoId ? arquivoCollection.docRef(getFirebaseFirestore(), {}, row.arquivoId) : null,
@@ -101,7 +106,7 @@ function CatalogFile({ row, kind, applied }: RowProps) {
   return (
     <FileRow
       row={row}
-      applied={applied}
+      phase={phase}
       name={name}
       detail={fileDetail(arquivo?.contentType ?? row.tipo, row.tamanho, arquivo?.filename)}
     >
@@ -185,12 +190,12 @@ function StagedViewer({ uploadId, name }: { uploadId: string; name: string }) {
  * product's preview never learns the file's catalogue id, so its applied row stays here without
  * "Abrir": the staged copy expires in 7 days, and the file itself is in the product.
  */
-function StagedFile({ row, kind, applied }: RowProps) {
+function StagedFile({ row, kind, phase }: RowProps) {
   const [opened, setOpened] = useState(false);
-  const uploadId = applied ? null : row.uploadId;
+  const uploadId = phase === 'applied' ? null : row.uploadId;
   const name = row.nome ?? ONE[kind] + ' novo sem nome';
   return (
-    <FileRow row={row} applied={applied} name={name} detail={fileDetail(row.tipo, row.tamanho)}>
+    <FileRow row={row} phase={phase} name={name} detail={fileDetail(row.tipo, row.tamanho)}>
       {uploadId && (
         <>
           <Button
@@ -216,24 +221,27 @@ export function MediaChanges({
   kind,
   media,
   order,
-  applied,
+  status,
 }: {
   kind: MediaKind;
   media: MediaPreview;
   /** `order` of the proposal's input: it tells which new file is which. */
   order?: unknown;
-  applied: boolean;
+  status: Proposal['status'];
 }) {
+  const phase = phaseOf(status);
   const changes = mediaChanges(media, order);
   return (
     <Stack gap="xs">
       <Title order={5}>{TITLE[kind]}</Title>
-      <Text size="sm">{mediaSummary(kind, changes, applied)}</Text>
+      <Text size="sm">{mediaSummary(kind, changes, phase)}</Text>
       <Stack gap="xs" component="ul" m={0} p={0} aria-label={TITLE[kind]}>
         {changes.map((row) => {
           const File =
-            row.change === 'entra' && !(applied && row.arquivoId) ? StagedFile : CatalogFile;
-          return <File key={row.change + row.position} row={row} kind={kind} applied={applied} />;
+            row.change === 'entra' && !(phase === 'applied' && row.arquivoId)
+              ? StagedFile
+              : CatalogFile;
+          return <File key={row.change + row.position} row={row} kind={kind} phase={phase} />;
         })}
       </Stack>
     </Stack>

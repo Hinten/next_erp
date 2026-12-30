@@ -1,3 +1,4 @@
+import type { Proposal } from '@/lib/erp-mcp/console';
 import { object } from './presentation';
 
 export type MediaKind = 'videos' | 'anexos';
@@ -116,13 +117,22 @@ const NOUN: Record<MediaKind, [one: string, many: string]> = {
   anexos: ['anexo', 'anexos'],
 };
 
+/** Whether a proposal can still change the product, already did, or never will. */
+export type Phase = 'open' | 'applied' | 'closed';
+export const phaseOf = (status: Proposal['status']): Phase =>
+  status === 'applied'
+    ? 'applied'
+    : status === 'rejected' || status === 'withdrawn'
+      ? 'closed'
+      : 'open';
+
 /** The whole change in one sentence. */
-export function mediaSummary(kind: MediaKind, changes: MediaRow[], applied: boolean): string {
+export function mediaSummary(kind: MediaKind, changes: MediaRow[], phase: Phase): string {
   const [one, many] = NOUN[kind];
   const count = (change: MediaRow['change']) => changes.filter((r) => r.change === change).length;
   const [entering, leaving, staying] = [count('entra'), count('sai'), count('fica')];
   if (entering === 1 && leaving === 1 && !staying)
-    return `O ${one} atual ${applied ? 'foi' : 'será'} substituído por um novo.`;
+    return `O ${one} atual ${{ open: 'será', applied: 'foi', closed: 'seria' }[phase]} substituído por um novo.`;
   const parts = [
     ...(leaving ? [leaving === 1 ? `sai 1 ${one}` : `saem ${leaving} ${many}`] : []),
     ...(entering
@@ -137,7 +147,9 @@ export function mediaSummary(kind: MediaKind, changes: MediaRow[], applied: bool
     sentence[0]!.toUpperCase() +
     sentence.slice(1) +
     '.' +
-    (entering || staying ? '' : ` O produto fica sem ${many}.`)
+    (entering || staying
+      ? ''
+      : ` O produto ${phase === 'closed' ? 'ficaria' : 'fica'} sem ${many}.`)
   );
 }
 

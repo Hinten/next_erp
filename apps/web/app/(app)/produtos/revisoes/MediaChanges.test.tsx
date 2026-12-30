@@ -122,6 +122,21 @@ describe('a proposal that replaces an attachment', () => {
       'https://arquivos.example.test/novo',
     );
   });
+  it.each(['rejected', 'withdrawn'] as const)(
+    'does not say a %s proposal will delete the file',
+    (status) => {
+      mount({ ...replace, status });
+      expect(screen.getByText('O anexo atual seria substituído por um novo.')).toBeTruthy();
+      expect(files()[0]).toBe('SaiAnexo 1PDFO arquivo seria excluído definitivamente.Abrir');
+    },
+  );
+  it.each(['draft', 'changes', 'conflict'] as const)(
+    'still warns of the deletion while a %s proposal is open',
+    (status) => {
+      mount({ ...replace, status });
+      expect(files()[0]).toContain('O arquivo será excluído definitivamente.');
+    },
+  );
   it('opens a file of a new product only until it is applied: the staged copy expires', () => {
     const created: Proposal = {
       ...replace,
