@@ -737,6 +737,42 @@ it('creates nothing while a conflict is open, then keeps the agent’s decisions
   });
 });
 
+it('merges with an untouched product, or with a value already saved, without a false conflict', async () => {
+  const c = await cenario();
+  const id = await c.familia();
+  const tabela = (produtoId: string) =>
+    propor('propor_vinculo_tabela', { produtoId, tabMediId: c.tabMediId });
+  const kit = await propor(EDIT, {
+    produtoId: id,
+    kit: c.kit(id),
+    variacoes: { ordem: [id + '-m', id + '-p'] },
+  });
+  const junta = await juntar([kit, await tabela(id)]);
+  expect(junta).toMatchObject({ criada: true, status: 'review' });
+  await aprovar(junta);
+  expect(await ler(id + '-m')).toMatchObject({ ordem: 0, ehKit: true });
+
+  const outro = await c.familia();
+  const nome = await propor('propor_alteracao_produto', {
+    produtoId: outro,
+    alteracoes: { nome: 'Já salvo' },
+  });
+  const nova = await propor(EDIT, {
+    produtoId: outro,
+    novasVariacoes: {
+      variacoes: ['p', 'm', 'g'].map((varianteId) => ({ grupoId: c.grupoId, varianteId })),
+    },
+    variacoes: { ordem: [outro + '-m', outro + '-p'] },
+  });
+  await produto(outro).update({ nome: 'Já salvo' });
+  const segunda = await juntar([nome, nova, await tabela(outro)]);
+  expect(segunda).toMatchObject({ criada: true, status: 'review' });
+  expect(segunda.input).not.toHaveProperty('alteracoes');
+  expect(await aprovar(segunda)).toMatchObject({ status: 'applied' });
+  expect(await ler(segunda.id + '-v3')).toMatchObject({ paiId: outro, ordem: 2 });
+  expect(await ler(outro + '-m')).toMatchObject({ ordem: 0 });
+});
+
 it('lets exactly one side win when the operator decides an original during the merge', async () => {
   const c = await cenario();
   for (let i = 0; i < 3; i++) {
