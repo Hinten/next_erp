@@ -646,10 +646,16 @@ describe('publishProduto — legacy wire shape', () => {
     (mocks.updateItem!.mock.calls[0]![1] as { variations: Array<Record<string, unknown>> })
       .variations;
 
-  it('re-publish sends no price for the variations ML already has, and reads nothing', async () => {
+  it('re-publish sends no price for the variations ML already has', async () => {
     const db = new FakeDb();
     seedLegadoComVariacoes(db, { 'child-1': 555, 'child-2': 556 });
-    const getItem = vi.fn();
+    const getItem = vi.fn(async () => ({
+      ...ITEM_RESPONSE,
+      variations: [
+        { id: 555, price: 59.9, attribute_combinations: [{ id: 'SIZE', value_name: 'M' }] },
+        { id: 556, price: 59.9, attribute_combinations: [{ id: 'SIZE', value_name: 'G' }] },
+      ],
+    }));
     const { api, mocks } = makeApi({ getItem });
 
     await publishProduto(makeDeps(db, api), PROD);
@@ -658,7 +664,6 @@ describe('publishProduto — legacy wire shape', () => {
     expect(enviadas.map((v) => v.id)).toEqual([555, 556]);
     expect(enviadas.every((v) => !('price' in v))).toBe(true);
     expect(mocks.updateItem!.mock.calls[0]![1]).not.toHaveProperty('price');
-    expect(getItem).not.toHaveBeenCalled();
   });
 
   it("re-publish adds a variation at the listing's live price, never the ERP's", async () => {
@@ -666,7 +671,9 @@ describe('publishProduto — legacy wire shape', () => {
     seedLegadoComVariacoes(db, { 'child-1': 555, 'child-2': null });
     const getItem = vi.fn(async () => ({
       ...ITEM_RESPONSE,
-      variations: [{ id: 555, price: 59.9 }],
+      variations: [
+        { id: 555, price: 59.9, attribute_combinations: [{ id: 'SIZE', value_name: 'M' }] },
+      ],
     }));
     const { api, mocks } = makeApi({ getItem });
 
@@ -683,12 +690,14 @@ describe('publishProduto — legacy wire shape', () => {
     const db = new FakeDb();
     seedLegadoComVariacoes(db, { 'child-1': 555, 'child-2': null });
     const { api, mocks } = makeApi({
-      getItem: vi.fn(async () => ({ ...ITEM_RESPONSE, price: null, variations: [{ id: 555 }] })),
+      getItem: vi.fn(async () => ({
+        ...ITEM_RESPONSE,
+        price: null,
+        variations: [{ id: 555, attribute_combinations: [{ id: 'SIZE', value_name: 'M' }] }],
+      })),
     });
 
-    await expect(publishProduto(makeDeps(db, api), PROD)).rejects.toBeInstanceOf(
-      MercadoLivrePublishError,
-    );
+    await expect(publishProduto(makeDeps(db, api), PROD)).rejects.toThrow(/preço atual/);
     expect(mocks.updateItem).not.toHaveBeenCalled();
   });
 
@@ -1349,6 +1358,351 @@ describe('publishProduto — legacy wire shape', () => {
     expect(arquivo.externalIds).toEqual([
       { externalId: 'PIC-OTHER', integracaoPath: 'documents/integracao/outra-conta' },
     ]);
+  });
+});
+
+describe('publishProduto — a republish keeps the live combinations', () => {
+  const COR = 'documents/grupoDeVariacoes/g-cor/variacoes';
+  const TAM = 'documents/grupoDeVariacoes/g-tam/variacoes';
+
+  /** A published legacy listing. The ERP calls the colour "Branco"; `mlId: null` = not on ML yet. */
+  function seedAnuncio(
+    db: FakeDb,
+    filhos: Array<{ id: string; tamanho: 'm' | 'g'; mlId: number | string | null }>,
+  ): void {
+    seedBase(db, {
+      externalIds: [{ externalId: 'PIC-CACHED', integracaoPath: `documents/integracao/${CONTA}` }],
+    });
+    db.seed(LINKS_PATH, 'ML-DOC-1', { ...FLUTTER_LINK });
+    db.seed('grupoDeVariacoes', 'g-cor', {
+      nome: 'Cor',
+      tipo: 2,
+      variacoes: [{ id: 'v-branco', nome: 'Branco' }],
+    });
+    db.seed('grupoDeVariacoes', 'g-tam', {
+      nome: 'Tamanho',
+      tipo: 1,
+      variacoes: [
+        { id: 'v-m', nome: 'M' },
+        { id: 'v-g', nome: 'G' },
+      ],
+    });
+    filhos.forEach((f, i) => {
+      db.seed('produtos', f.id, {
+        nome: `Camiseta ${f.id}`,
+        sku: `SKU-${f.id}`,
+        paiId: PROD,
+        ordem: i,
+        precos: { 'lista-1': { valor: 79.9 } },
+        variacoesUid: [`${COR}/v-branco`, `${TAM}/v-${f.tamanho}`],
+      });
+      db.seed(`produtos/${f.id}/estoques`, 'est', {
+        depositoOuterRef: 'documents/depositos/dep-1',
+        quantidade: 4,
+        quantidadeReservada: 0,
+      });
+      if (f.mlId != null) {
+        db.seed(`produtos/${f.id}/variacaoMercadoLivre`, `var-${f.id}`, {
+          id: f.mlId,
+          produtoVariacaoOuterRef: `documents/produtos/${f.id}`,
+          produtoMercadoLivreOuterRef: `documents/produtos/${PROD}/produtoMercadoLivre/ML-DOC-1`,
+        });
+      }
+    });
+  }
+
+  const viva = (id: number, cor: string, tamanho: string) => ({
+    id,
+    price: 59.9,
+    available_quantity: 1,
+    attribute_combinations: [
+      { id: 'COLOR', name: 'Cor', value_id: null, value_name: cor },
+      { id: 'SIZE', name: 'Tamanho', value_id: null, value_name: tamanho },
+    ],
+  });
+  const leitura = (variations: unknown[], extra: DocData = {}) =>
+    vi.fn(async () => ({ ...ITEM_RESPONSE, ...extra, variations }));
+  const corpo = (mocks: Record<string, ReturnType<typeof vi.fn>>) =>
+    mocks.updateItem!.mock.calls[0]![1] as {
+      attributes: Array<Record<string, unknown>>;
+      variations: Array<Record<string, unknown>>;
+    };
+  const doisPublicados = [
+    { id: 'c-m', tamanho: 'm' as const, mlId: 555 },
+    { id: 'c-g', tamanho: 'g' as const, mlId: 556 },
+  ];
+
+  it('⛔ live "Branca", ERP "Branco": no combination is sent for either variation', async () => {
+    const db = new FakeDb();
+    seedAnuncio(db, doisPublicados);
+    const { api, mocks } = makeApi({
+      getItem: leitura([viva(555, 'Branca', 'M'), viva(556, 'Branca', 'G')]),
+    });
+
+    await publishProduto(makeDeps(db, api), PROD);
+
+    const { variations } = corpo(mocks);
+    expect(variations.map((v) => v.id)).toEqual([555, 556]);
+    for (const v of variations) {
+      expect(v).not.toHaveProperty('attribute_combinations');
+      // What the republish IS for still goes.
+      expect(v.picture_ids).toEqual(['PIC-CACHED']);
+      expect(v.attributes).toEqual([{ id: 'SELLER_SKU', value_name: expect.any(String) }]);
+      expect(v.available_quantity).toBe(4);
+    }
+    expect(JSON.stringify(corpo(mocks))).not.toContain('Branco');
+    expect(mocks.getItem).toHaveBeenCalledExactlyOnceWith('MLB777');
+  });
+
+  it('a live attribute the ERP does not vary by is still pruned from the parent', async () => {
+    const db = new FakeDb();
+    seedAnuncio(db, [doisPublicados[0]!]);
+    db.docs(LINKS_PATH).get('ML-DOC-1')!.attributes = [
+      { id: 'FABRIC_DESIGN', value_name: 'Liso' },
+      { id: 'MODEL', value_name: 'Básica' },
+    ];
+    const v = viva(555, 'Branca', 'M');
+    v.attribute_combinations.push({
+      id: 'FABRIC_DESIGN',
+      name: 'Desenho',
+      value_id: null,
+      value_name: 'Liso',
+    });
+    const { api, mocks } = makeApi({ getItem: leitura([v]) });
+
+    await publishProduto(makeDeps(db, api), PROD);
+
+    const ids = corpo(mocks).attributes.map((a) => a.id);
+    expect(ids).toContain('MODEL');
+    expect(ids).not.toContain('FABRIC_DESIGN');
+  });
+
+  it('a variation id stored as a string is the same variation, never a new one', async () => {
+    const db = new FakeDb();
+    seedAnuncio(db, [{ id: 'c-m', tamanho: 'm', mlId: '555' }]);
+    const { api, mocks } = makeApi({ getItem: leitura([viva(555, 'Branca', 'M')]) });
+
+    await publishProduto(makeDeps(db, api), PROD);
+
+    expect(corpo(mocks).variations).toHaveLength(1);
+    expect(corpo(mocks).variations[0]!.id).toBe(555);
+  });
+
+  it('a NEW size of the same shirt goes out with the live colour, price and one read', async () => {
+    const db = new FakeDb();
+    seedAnuncio(db, [doisPublicados[0]!, { id: 'c-g', tamanho: 'g', mlId: null }]);
+    const { api, mocks } = makeApi({ getItem: leitura([viva(555, 'Branca', 'M')]) });
+
+    await publishProduto(makeDeps(db, api), PROD);
+
+    const [publicada, nova] = corpo(mocks).variations;
+    expect(publicada).not.toHaveProperty('attribute_combinations');
+    expect(nova).not.toHaveProperty('id');
+    expect(nova).toMatchObject({
+      price: 59.9,
+      attribute_combinations: [
+        { id: 'COLOR', value_name: 'Branca' },
+        { id: 'SIZE', value_name: 'G' },
+      ],
+    });
+    expect(mocks.getItem).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a NEW variation whose attributes are not the live ones', async () => {
+    const db = new FakeDb();
+    seedAnuncio(db, [doisPublicados[0]!, { id: 'c-g', tamanho: 'g', mlId: null }]);
+    const soCor = viva(555, 'Branca', 'M');
+    soCor.attribute_combinations.pop();
+    const { api, mocks } = makeApi({ getItem: leitura([soCor]) });
+
+    await expect(publishProduto(makeDeps(db, api), PROD)).rejects.toThrow(
+      /nova variação "Camiseta c-g" precisa combinar os mesmos atributos.*sobra SIZE/,
+    );
+    expect(mocks.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('refuses a NEW variation that would repeat a live one', async () => {
+    const db = new FakeDb();
+    seedAnuncio(db, [doisPublicados[0]!, { id: 'c-m2', tamanho: 'm', mlId: null }]);
+    const { api, mocks } = makeApi({ getItem: leitura([viva(555, 'Branca', 'M')]) });
+
+    await expect(publishProduto(makeDeps(db, api), PROD)).rejects.toThrow(
+      /"Camiseta c-m2" ficaria igual à variação "Camiseta c-m".*Branca, M/,
+    );
+    expect(mocks.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('an ERP option that no longer resolves does not block a variation ML already has', async () => {
+    const db = new FakeDb();
+    seedAnuncio(db, doisPublicados);
+    db.docs('grupoDeVariacoes').delete('g-cor');
+    const { api, mocks } = makeApi({
+      getItem: leitura([viva(555, 'Branca', 'M'), viva(556, 'Branca', 'G')]),
+    });
+
+    await publishProduto(makeDeps(db, api), PROD);
+    expect(corpo(mocks).variations).toHaveLength(2);
+  });
+
+  /** Bind both sizes to a chart whose rows carry these SIZE labels. */
+  function seedGuia(db: FakeDb, tamanhos: { m: string; g: string }) {
+    db.docs('produtos').get(PROD)!.tabelaDeMedidasModaUid = 'documents/tabMedi/tm-1';
+    db.seed('tabMedi', 'tm-1', {
+      nome: 'Tabela camisetas',
+      codigo: null,
+      descricao: null,
+      fotos: [],
+      tabelasDeMedidasMercadoLivre: {
+        [CONTA]: {
+          tabelas: [
+            {
+              id: '900',
+              nome: 'Guia',
+              domain_id: 'MLB-T_SHIRTS',
+              attributes: [],
+              rows: (['m', 'g'] as const).map((t, i) => ({
+                varianteUid: `${TAM}/v-${t}`,
+                id: `900:${i + 1}`,
+                attributes: [{ id: 'SIZE', value_name: tamanhos[t] }],
+              })),
+            },
+          ],
+        },
+      },
+    });
+    return {
+      getCategory: vi.fn(async () => ({
+        id: 'MLB31447',
+        settings: { catalog_domain: 'MLB-T_SHIRTS' },
+      })),
+    };
+  }
+
+  it('a size chart still sends SIZE_GRID_ROW_ID, and never the SIZE of a live variation', async () => {
+    const db = new FakeDb();
+    seedAnuncio(db, doisPublicados);
+    const { api, mocks } = makeApi({
+      ...seedGuia(db, { m: 'M', g: 'G' }),
+      getItem: leitura([viva(555, 'Branca', 'M'), viva(556, 'Branca', 'G')]),
+    });
+
+    await publishProduto(makeDeps(db, api), PROD);
+
+    const { attributes, variations } = corpo(mocks);
+    expect(attributes).toContainEqual({ id: 'SIZE_GRID_ID', value_name: '900' });
+    expect(variations.map((v) => v.attributes)).toEqual([
+      expect.arrayContaining([{ id: 'SIZE_GRID_ROW_ID', value_name: '900:1' }]),
+      expect.arrayContaining([{ id: 'SIZE_GRID_ROW_ID', value_name: '900:2' }]),
+    ]);
+    expect(variations.every((v) => !('attribute_combinations' in v))).toBe(true);
+  });
+
+  it('refuses when the live size is not the size of its chart row, naming both', async () => {
+    const db = new FakeDb();
+    seedAnuncio(db, doisPublicados);
+    const { api, mocks } = makeApi({
+      ...seedGuia(db, { m: 'M (38-40)', g: 'G' }),
+      getItem: leitura([viva(555, 'Branca', 'M'), viva(556, 'Branca', 'G')]),
+    });
+
+    const err = await publishProduto(makeDeps(db, api), PROD).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(MercadoLivrePublishError);
+    const { issues } = err as MercadoLivrePublishError;
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatch(/"Camiseta c-m".*tamanho "M".*"M \(38-40\)"/);
+    expect(mocks.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('a listing with NO variations pays no read', async () => {
+    const db = new FakeDb();
+    seedAnuncio(db, []);
+    const { api, mocks } = makeApi();
+    await publishProduto(makeDeps(db, api), PROD);
+    expect(mocks.updateItem).toHaveBeenCalledOnce();
+    expect(mocks.getItem).not.toHaveBeenCalled();
+  });
+
+  it("a NEW listing pays no read and sends the ERP's own combinations", async () => {
+    const db = new FakeDb();
+    seedAnuncio(db, [{ id: 'c-m', tamanho: 'm', mlId: null }]);
+    db.docs(LINKS_PATH).get('ML-DOC-1')!.id = null;
+    const { api, mocks } = makeApi();
+
+    await publishProduto(makeDeps(db, api), PROD);
+
+    expect(mocks.getItem).not.toHaveBeenCalled();
+    const payload = mocks.createItem!.mock.calls[0]![0] as {
+      variations: Array<Record<string, unknown>>;
+    };
+    expect(payload.variations[0]!.attribute_combinations).toEqual([
+      { id: 'COLOR', value_name: 'Branco' },
+      { id: 'SIZE', value_name: 'M' },
+    ]);
+  });
+
+  it('⛔ a FAILED live read stops the publish and is stamped on the listing', async () => {
+    const db = new FakeDb();
+    seedAnuncio(db, doisPublicados);
+    const { api, mocks } = makeApi({
+      getItem: vi.fn(async () => {
+        throw new MercadoLivreHttpError('ML 503: indisponível', 503, null);
+      }),
+    });
+
+    await expect(publishProduto(makeDeps(db, api), PROD)).rejects.toBeInstanceOf(
+      MercadoLivreHttpError,
+    );
+    expect(mocks.updateItem).not.toHaveBeenCalled();
+    expect(db.docs(LINKS_PATH).get('ML-DOC-1')).toMatchObject({
+      estado: 'E',
+      errors: ['ML 503: indisponível'],
+    });
+  });
+
+  it.each([
+    [
+      'a variation with no combination',
+      [viva(555, 'Branca', 'M'), { id: 556 }],
+      {},
+      /não informou/,
+    ],
+    [
+      'a stored variation ML no longer has',
+      [viva(555, 'Branca', 'M')],
+      {},
+      /"Camiseta c-g" \(556\) não existe mais/,
+    ],
+    [
+      'a listing migrated to User Products',
+      [],
+      { family_name: 'Camiseta' },
+      /^(?!.*user products).*mudado o formato/i,
+    ],
+  ])('⛔ an unusable live read stops the publish: %s', async (_caso, vivas, extra, motivo) => {
+    const db = new FakeDb();
+    seedAnuncio(db, doisPublicados);
+    const { api, mocks } = makeApi({ getItem: leitura(vivas, extra) });
+
+    await expect(publishProduto(makeDeps(db, api), PROD)).rejects.toThrow(motivo);
+    expect(mocks.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('⚠️ a live variation with NO ERP link is left out of the PUT, exactly as before', async () => {
+    // ML deletes what the array omits, so this variation is lost. That risk is
+    // older than this rule: pinned here so that a change to it is deliberate.
+    const db = new FakeDb();
+    seedAnuncio(db, doisPublicados);
+    const { api, mocks } = makeApi({
+      getItem: leitura([
+        viva(555, 'Branca', 'M'),
+        viva(556, 'Branca', 'G'),
+        viva(557, 'Preta', 'M'),
+      ]),
+    });
+
+    await publishProduto(makeDeps(db, api), PROD);
+
+    expect(corpo(mocks).variations.map((v) => v.id)).toEqual([555, 556]);
   });
 });
 

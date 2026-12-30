@@ -202,6 +202,20 @@ export function resolveCampos(
   return [...campos];
 }
 
+/* ------------------------------ translation ------------------------------ */
+
+/**
+ * ML codes whose own message leaves the operator with nothing to act on, and what
+ * to show instead. Everything absent keeps ML's text. The `code` is persisted
+ * beside it either way, and the raw body is in the log.
+ */
+const MENSAGEM_POR_CODIGO: Readonly<Record<string, string>> = {
+  'item.variations.attribute_combinations.invalid.has_bids':
+    'O Mercado Livre não permite mudar os atributos (cor, tamanho…) de uma variação que já teve ' +
+    'vendas. Compare as variações do anúncio no Mercado Livre com as do produto no ERP; para ' +
+    'vender com outro valor, crie uma variação nova.',
+};
+
 /* -------------------------------- parsing -------------------------------- */
 
 /** A bare-string cause is a code only when it LOOKS like one (`nfeUpload.ts`). */
@@ -271,7 +285,7 @@ export function parseMlCausas(
         causaId: toCausaId(entry.cause_id),
         tipo: toTipo(entry.type),
         departamento: entry.department ?? null,
-        mensagem,
+        mensagem: (code != null ? MENSAGEM_POR_CODIGO[code] : undefined) ?? mensagem,
         referencias,
         campos: resolveCampos(referencias, mensagem, attributesSent),
       }),

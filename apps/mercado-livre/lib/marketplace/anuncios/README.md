@@ -9,6 +9,12 @@ its status and moderation state current. The inverse direction (ML → ERP) is
 - `publish.ts` — publish IO orchestration: load the graph, upload/cache
   pictures, call ML, write back.
 - `publishCore.ts` — pure `buildItemPayload` assembly from the loaded graph.
+- `combinacoesVivas.ts` — a republish of a legacy `variations[]` listing keeps
+  the live `attribute_combinations` of every variation ML already has (ML
+  refuses to change them once the variation sold). `publish.ts` reads the item
+  once; the builder sends no combination for those, and a variation being ADDED
+  is aligned with their attributes and spelling. ⚠️ No fallback: a failed or
+  unusable read stops the publish.
 - `publishUserProduct.ts` — User-Products fan-out (one ML item per variation,
   shared family).
 - `agrupamentoUp.ts` — the fan-out's pre-flight for ML's 21/12/2026 change:

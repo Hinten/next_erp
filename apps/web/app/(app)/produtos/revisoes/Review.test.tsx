@@ -15,6 +15,9 @@ const mocks = vi.hoisted(() => ({
   token: vi.fn(),
   sync: vi.fn(),
   migrate: vi.fn(),
+  attributes: vi.fn(),
+  specs: vi.fn(),
+  accounts: new Map<string, { nome: string }>(),
   allowed: true,
   credential: vi.fn(),
   reauth: vi.fn(),
@@ -55,7 +58,15 @@ vi.mock('@delfrance/data/hooks', async (original) => ({
 }));
 vi.mock('@/lib/mercado-livre/client', async (original) => ({
   ...(await original<typeof import('@/lib/mercado-livre/client')>()),
-  useMercadoLivreClient: () => ({ sizeChartSync: mocks.sync, migrarAnuncio: mocks.migrate }),
+  useMercadoLivreClient: () => ({
+    sizeChartSync: mocks.sync,
+    migrarAnuncio: mocks.migrate,
+    categoriaAtributos: mocks.attributes,
+    sizeChartSpecs: mocks.specs,
+  }),
+}));
+vi.mock('@/lib/data/useIntegracoes', () => ({
+  useIntegracoes: () => ({ byId: mocks.accounts, status: 'success' }),
 }));
 
 const id = 'c8802d3f-0a92-4a2f-9430-73e1284efdb1';
@@ -273,6 +284,346 @@ describe('UPtin review', () => {
     expect(screen.getByText('MLB222').closest('tr')?.textContent).toContain('CAM-G');
     expect(screen.getByText('MLB111').closest('tr')?.textContent).toContain('CAM-P');
     expect(screen.queryByRole('button', { name: launch })).toBeNull();
+  });
+});
+
+describe('Mercado Livre listing review', () => {
+  const group = { attribute_group_id: 'OTHERS', attribute_group_name: 'Outros' };
+  const brand = { id: 'BRAND', value_id: '10', name: 'Marca', value_name: 'Marca Teste', ...group };
+  const listing = (attributes: unknown) => ({
+    title: 'Camiseta',
+    descricao: 'Texto',
+    category_id: 'MLB1234',
+    listing_type_id: 'gold_special',
+    attributes,
+  });
+  const before = [
+    brand,
+    { id: 'COMPOSITION', name: 'Composição', value_name: '100% Algodão penteado', ...group },
+    {
+      id: 'FABRIC_TYPE',
+      value_id: '20',
+      name: 'Tipo de tecido',
+      value_name: 'Poliéster',
+      ...group,
+    },
+  ];
+  const named = [
+    brand,
+    { id: 'FABRIC_TYPE', value_name: 'Algodão' },
+    { id: 'COMPOSITION', value_name: '100% Algodão' },
+  ];
+  const listingProposal = (antes: unknown, depois: unknown, extra = {}): Proposal => ({
+    ...base,
+    tool: 'propor_anuncio',
+    input: {},
+    confirmations: [],
+    preview: {
+      produtoId: 'abc',
+      integracaoId: 'conta-1',
+      linkDocId: 'vinculo-1',
+      itemId: 'MLB4321',
+      sellerId: 786,
+      estado: 'pa',
+      status: 'paused',
+      motivo: 'Alinhar ao cadastro',
+      antes,
+      depois,
+      pendencias: [],
+      ...extra,
+    },
+  });
+  const cells = (row: HTMLElement) =>
+    within(row)
+      .getAllByRole('cell')
+      .map((c) => c.textContent);
+  const changed = () =>
+    within(screen.getByRole('table', { name: 'Atributos alterados' }))
+      .getAllByRole('row')
+      .slice(1);
+  beforeEach(() => {
+    mocks.accounts = new Map([['conta-1', { nome: 'Loja Azul' }]]);
+  });
+
+  it('shows only the changed attributes, by name, and asks for nothing when every name is known', () => {
+    mount(listingProposal(listing(before), listing(named)));
+    expect(changed().map(cells)).toEqual([
+      ['ComposiçãoAlterado', '100% Algodão penteado', '100% Algodão'],
+      ['Tipo de tecidoAlterado', 'Poliéster', 'Algodão'],
+    ]);
+    expect(screen.queryByRole('table', { name: 'Atributos sem alteração' })).toBeNull();
+    fireEvent.click(button('Ver 1 atributo sem alteração'));
+    const same = screen.getByRole('table', { name: 'Atributos sem alteração' });
+    expect(same.textContent).toContain('MarcaMarca Teste');
+    // The raw keys stay only under «Todos os dados da proposta».
+    expect(screen.queryByText(/attribute_group_id = /)).toBeNull();
+    expect(screen.queryByText(/value_id = /)).toBeNull();
+    expect(mocks.attributes).not.toHaveBeenCalled();
+  });
+
+  it('names the account and the states, and links the listing', () => {
+    mount(listingProposal(listing(before), listing(named)));
+    expect(screen.getByText('Loja Azul')).toBeTruthy();
+    expect(screen.getByText('Situação no ERP').parentElement!.textContent).toContain('Pausado');
+    expect(screen.getByText('Situação no Mercado Livre').parentElement!.textContent).toContain(
+      'Pausado',
+    );
+    expect(screen.getByRole('link', { name: 'MLB4321' }).getAttribute('href')).toBe(
+      'https://produto.mercadolivre.com.br/MLB-4321',
+    );
+    expect(screen.queryByText('vinculo-1')).toBeNull();
+  });
+
+  it('does not link a User Products family id', () => {
+    mount(listingProposal(listing(before), listing(named), { itemId: '998877' }));
+    expect(screen.getByText('998877')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: '998877' })).toBeNull();
+  });
+
+  it('takes a missing name from the category, also in the pending issues', async () => {
+    mocks.attributes.mockResolvedValue({
+      leaf: true,
+      omitidos: [],
+      atributos: [
+        { id: 'UNITS_PER_PACK', name: 'Unidades por pacote' },
+        { id: 'GENDER', name: 'Gênero' },
+      ],
+    });
+    mount(
+      listingProposal(
+        listing(before),
+        listing([...before, { id: 'UNITS_PER_PACK', value_name: '1' }]),
+        { pendencias: ['Atributo obrigatório: GENDER', 'Preencha o título.'] },
+      ),
+    );
+    expect(await screen.findByText('Unidades por pacote')).toBeTruthy();
+    expect(changed().map(cells)).toEqual([['Unidades por pacoteNovo', '—', '1']]);
+    expect(screen.getByText('Atributo obrigatório: Gênero')).toBeTruthy();
+    expect(screen.getByText('Preencha o título.')).toBeTruthy();
+    expect(mocks.attributes).toHaveBeenCalledExactlyOnceWith({
+      integracaoId: 'conta-1',
+      categoryId: 'MLB1234',
+    });
+  });
+
+  it('shows the code and still allows approval when the names cannot be read', async () => {
+    mocks.attributes.mockRejectedValue(
+      new MercadoLivreClientHttpError('reconecte', 409, 'ML_REAUTH_REQUIRED'),
+    );
+    mount(
+      listingProposal(
+        listing(before),
+        listing([...before, { id: 'UNITS_PER_PACK', value_name: '1' }]),
+      ),
+    );
+    expect(await screen.findByText(/Alguns nomes não estão disponíveis/)).toBeTruthy();
+    expect(screen.getByText('UNITS_PER_PACK')).toBeTruthy();
+    expect(button('Aprovar versão 8').disabled).toBe(false);
+  });
+
+  it('keeps an unreadable attribute list on the screen as raw data', () => {
+    const repeated = [brand, { ...brand, value_name: 'Outra marca' }];
+    mount(listingProposal(listing(before), listing(repeated)));
+    expect(screen.queryByRole('table', { name: 'Atributos alterados' })).toBeNull();
+    expect(screen.getByText(/value_name = Outra marca/)).toBeTruthy();
+  });
+
+  it('lists every attribute of a new listing without a column for the past', () => {
+    mount(listingProposal(null, listing([brand]), { itemId: null, estado: 'r', status: null }));
+    expect(
+      within(screen.getByRole('table', { name: 'Atributos do novo anúncio' })).getByText('Marca'),
+    ).toBeTruthy();
+    expect(screen.getByText('Ainda não publicado')).toBeTruthy();
+    expect(screen.getByText('Clássico')).toBeTruthy();
+    expect(screen.queryByRole('table', { name: 'Atributos alterados' })).toBeNull();
+  });
+});
+
+describe('size-guide review', () => {
+  const column = (id: string, name: string, tags: string[] = []) => ({
+    component: 'TEXT_INPUT',
+    label: name,
+    attributes: [{ id, name, value_type: 'string', tags }],
+  });
+  const domainSpec = {
+    input: {
+      groups: [
+        {
+          components: [
+            {
+              component: 'COMBO',
+              label: 'Gênero',
+              attributes: [
+                {
+                  id: 'GENDER',
+                  name: 'Gênero',
+                  value_type: 'list',
+                  tags: ['grid_template_required', 'grid_filter'],
+                  values: [{ id: '1', name: 'Feminino' }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const gridSpec = {
+    input: {
+      groups: [
+        {
+          components: [
+            {
+              component: 'GRID',
+              components: [
+                column('SIZE', 'Tamanho', ['main_attribute_candidate']),
+                column('CHEST', 'Contorno do peito', ['BODY_MEASURE']),
+                {
+                  component: 'LINKED_BY_CONNECTOR_INPUT',
+                  label: 'Altura',
+                  attributes: [
+                    { id: 'HEIGHT_FROM', name: 'Altura de', value_type: 'number_unit' },
+                    { id: 'HEIGHT_TO', name: 'Altura até', value_type: 'number_unit' },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const grupoDeVariacoesUid = '/grupoDeVariacoes/g1';
+  const guide = (chest: string, extra = {}) => ({
+    nome: 'Guia de blusas',
+    domain_id: 'MLB-T_SHIRTS',
+    tipo: 'BODY_MEASURE',
+    grupoDeVariacoesUid,
+    attributes: [{ id: 'GENDER', value_id: '1', value_name: 'Feminino' }],
+    rows: [
+      {
+        varianteUid: '/grupoDeVariacoes/g1/variante/v-p',
+        attributes: [
+          { id: 'SIZE', value_name: 'P' },
+          { id: 'CHEST', value_name: chest, unit_id: 'cm' },
+          { id: 'HEIGHT_FROM', value_name: '150', unit_id: 'cm' },
+          { id: 'HEIGHT_TO', value_name: '160', unit_id: 'cm' },
+        ],
+      },
+    ],
+    ...extra,
+  });
+  const guideProposal = (depois: unknown, antes: unknown = null, extra = {}): Proposal => ({
+    ...base,
+    tool: 'propor_alteracao_tabela',
+    input: {},
+    confirmations: [],
+    preview: {
+      tabMediId: 't1',
+      integracaoId: 'conta-1',
+      chartIndex: 0,
+      antes,
+      depois,
+      variantes: [{ id: 'v-p', nome: 'Pequeno' }],
+    },
+    ...extra,
+  });
+  const headings = () => screen.getAllByRole('columnheader').map((h) => h.textContent);
+  const answer = (input: { attributes?: unknown }) =>
+    Promise.resolve(input.attributes ? gridSpec : domainSpec);
+
+  it('names the columns, the guide attributes, the sizes and the measure type', async () => {
+    mocks.specs.mockImplementation(answer);
+    mount(guideProposal(guide('91'), guide('90,5')));
+    expect(await screen.findAllByText('Contorno do peito')).toHaveLength(2);
+    const columns = ['Variação', 'Tamanho', 'Contorno do peito', 'Altura de', 'Altura até'];
+    expect(headings()).toEqual([...columns, ...columns]);
+    expect(screen.getAllByText('Gênero:')[0]!.parentElement!.textContent).toBe('Gênero: Feminino');
+    expect(screen.getAllByText('1. Pequeno')).toHaveLength(2);
+    expect(screen.getByText('Tamanhos do grupo').parentElement!.textContent).toContain('Pequeno');
+    expect(screen.queryByText(/id = v-p/)).toBeNull();
+    expect(screen.getAllByText('Medidas do corpo')).toHaveLength(2);
+    expect(screen.getByText('90,5 cm')).toBeTruthy();
+    expect(screen.getByText('91 cm')).toBeTruthy();
+    expect(screen.queryByText(/Alguns nomes não/)).toBeNull();
+    // The two reads of the guide editor, whatever the number of guides on the screen.
+    expect(mocks.specs.mock.calls).toEqual([
+      [{ integracaoId: 'conta-1', domainId: 'MLB-T_SHIRTS' }],
+      [
+        {
+          integracaoId: 'conta-1',
+          domainId: 'MLB-T_SHIRTS',
+          attributes: [
+            {
+              id: 'GENDER',
+              value_id: '1',
+              value_name: 'Feminino',
+              values: [{ id: '1', name: 'Feminino' }],
+            },
+          ],
+        },
+      ],
+    ]);
+  });
+
+  it('asks for nothing when the guide already carries every name', () => {
+    mount(
+      guideProposal({
+        ...guide('91'),
+        attributes: [{ id: 'GENDER', name: 'Gênero', value_name: 'Feminino' }],
+        rows: [
+          { varianteUid: 'P', attributes: [{ id: 'SIZE', name: 'Tamanho', value_name: 'P' }] },
+        ],
+      }),
+    );
+    expect(headings()).toEqual(['Variação', 'Tamanho']);
+    expect(screen.getByText('1. P')).toBeTruthy();
+    expect(mocks.specs).not.toHaveBeenCalled();
+  });
+
+  it('names a choice stored as a code alone, even when every attribute has its name', async () => {
+    mocks.specs.mockImplementation(answer);
+    const coded = (code: string) => ({
+      ...guide('91'),
+      attributes: [{ id: 'GENDER', name: 'Gênero', value_id: code }],
+      rows: [{ varianteUid: 'P', attributes: [{ id: 'SIZE', name: 'Tamanho', value_name: 'P' }] }],
+    });
+    const view = mount(guideProposal(coded('1')));
+    expect(await screen.findByText('Feminino')).toBeTruthy();
+    expect(screen.queryByText(/Alguns nomes não/)).toBeNull();
+    view.unmount();
+    // An option the specification does not have keeps its code, and the screen says so.
+    mount(guideProposal(coded('99')));
+    expect(await screen.findByText(/Alguns nomes não estão disponíveis/)).toBeTruthy();
+    expect(screen.getByText('Gênero:').parentElement!.textContent).toBe('Gênero: 99');
+  });
+
+  it('shows the codes and still allows approval when the names cannot be read', async () => {
+    mocks.specs.mockRejectedValue(
+      new MercadoLivreClientHttpError('reconecte', 409, 'ML_REAUTH_REQUIRED'),
+    );
+    mount(guideProposal(guide('91')));
+    expect(await screen.findByText(/Alguns nomes não estão disponíveis/)).toBeTruthy();
+    expect(headings()).toEqual(['Variação', 'SIZE', 'CHEST', 'HEIGHT_FROM', 'HEIGHT_TO']);
+    expect(button('Aprovar versão 8').disabled).toBe(false);
+  });
+
+  it('keeps the code of a refused cell beside its column name', async () => {
+    mocks.specs.mockImplementation(answer);
+    mount(
+      guideProposal(guide('91'), null, {
+        status: 'validation',
+        comment: 'Linha 1 · CHEST · Medida inválida',
+      }),
+    );
+    expect(await screen.findByText('Contorno do peito')).toBeTruthy();
+    expect(headings()).toEqual([
+      'Variação',
+      'Tamanho',
+      'Contorno do peitoCHEST',
+      'Altura de',
+      'Altura até',
+    ]);
   });
 });
 

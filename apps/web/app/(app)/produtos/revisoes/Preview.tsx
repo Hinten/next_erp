@@ -4,8 +4,6 @@ import {
   Accordion,
   Alert,
   Anchor,
-  Badge,
-  Group,
   Paper,
   SimpleGrid,
   Stack,
@@ -13,11 +11,12 @@ import {
   Text,
   Title,
 } from '@mantine/core';
-import { mlSizeChartSchema, type MlSizeChart } from '@delfrance/schemas';
+import { mlSizeChartSchema } from '@delfrance/schemas';
 import type { Proposal } from '@/lib/erp-mcp/console';
 import { object, price, productEditHref, shown } from './presentation';
 import { PhotoOrder, photoOrderSchema, Photos } from './Photos';
 import { ChartCoverage, proposalSizeChart } from './ChartCoverage';
+import { GuideGrids, sizeList } from './GuideGrids';
 import { KitRecipes } from './KitRecipes';
 import { MediaChanges } from './MediaChanges';
 import { hasOptions, namedValue, useGrupos } from './variationNames';
@@ -58,6 +57,7 @@ export const fields: Record<string, string> = {
   tabMediId: 'Tabela de medidas',
   tabelaDeMedidasModaUid: 'Tabela de medidas',
   guias: 'Guias de tamanhos',
+  variantes: 'Tamanhos do grupo',
   integracaoId: 'Conta do Mercado Livre',
   chartIndex: 'Índice da guia',
   anuncioId: 'Anúncio',
@@ -147,60 +147,6 @@ export function Diff({ before, after }: { before: unknown; after: unknown }) {
         </Table.Tbody>
       </Table>
     </Table.ScrollContainer>
-  );
-}
-
-function Grid({ chart }: { chart: MlSizeChart }) {
-  const rows = chart.rows ?? [];
-  const columns = Array.from(
-    new Set(rows.flatMap((row) => (row.attributes ?? []).map((a) => a.id))),
-  );
-  return (
-    <Stack gap={6}>
-      <Group gap="sm">
-        <Text fw={600}>{chart.nome}</Text>
-        <Badge variant="outline">{chart.domain_id}</Badge>
-        <Text c="dimmed" size="xs">
-          {chart.tipo}
-        </Text>
-      </Group>
-      {chart.attributes?.length ? value(chart.attributes) : null}
-      <Table.ScrollContainer minWidth={360}>
-        <Table striped withTableBorder withColumnBorders>
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>Variação</Table.Th>
-              {columns.map((id) => (
-                <Table.Th key={id}>{id}</Table.Th>
-              ))}
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
-            {rows.map((row, i) => (
-              <Table.Tr key={i}>
-                <Table.Td>
-                  {i + 1}. {row.varianteUid || row.id || '—'}
-                </Table.Td>
-                {columns.map((id) => {
-                  const cell = row.attributes?.find((a) => a.id === id);
-                  return (
-                    <Table.Td key={id}>
-                      {cell ? (
-                        <>
-                          {shown(cell.value_name ?? cell.valueList ?? cell.value_id)} {cell.unit_id}
-                        </>
-                      ) : (
-                        '—'
-                      )}
-                    </Table.Td>
-                  );
-                })}
-              </Table.Tr>
-            ))}
-          </Table.Tbody>
-        </Table>
-      </Table.ScrollContainer>
-    </Stack>
   );
 }
 
@@ -314,10 +260,6 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
       : newProduct
         ? photoOrderSchema.safeParse(p.preview.fotos).data
         : null;
-  const pending =
-    p.tool === 'propor_anuncio' && Array.isArray(p.preview.pendencias)
-      ? p.preview.pendencias
-      : null;
   const sizeChart = proposalSizeChart(p);
   const details = Object.fromEntries(
     Object.entries(p.preview).filter(
@@ -342,7 +284,6 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
           // Said in words by `MediaChanges`. `removidos` holds positions, so a bare "0"
           // under "Itens removidos" read as "none" when it meant "the first one".
           ...(media ? ['nome', 'id', 'tipo', 'removidos', 'novos'] : []),
-          ...(pending ? ['pendencias'] : []),
           ...(sizeChart ? ['tabelaMedidas', 'guias'] : []),
         ].includes(k),
     ),
@@ -357,7 +298,13 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
                 {Object.hasOwn(fields, key) ? fields[key] : key}
               </Text>
               {value(
-                photos && key === 'owner' ? (v === 'product' ? 'Produto' : 'Tabela de medidas') : v,
+                photos && key === 'owner'
+                  ? v === 'product'
+                    ? 'Produto'
+                    : 'Tabela de medidas'
+                  : chart && key === 'variantes'
+                    ? sizeList(v)
+                    : v,
               )}
             </Paper>
           ))}
@@ -370,16 +317,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
       )}
       {newProduct && <NewMedia proposal={p} />}
       {chart ? (
-        <>
-          {previous && (
-            <>
-              <Title order={5}>Guia atual</Title>
-              <Grid chart={previous} />
-            </>
-          )}
-          <Title order={5}>Guia proposta</Title>
-          <Grid chart={chart} />
-        </>
+        <GuideGrids proposal={p} chart={chart} previous={previous ?? null} />
       ) : media ? (
         <MediaChanges
           kind={p.preview.tipo === 'video' ? 'videos' : 'anexos'}
@@ -398,21 +336,6 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
       )}
       {sizeChart && <ChartCoverage guides={sizeChart.guides} table={sizeChart.table} />}
       {prices && <Prices rows={alteracoes.filter(object)} />}
-      {pending && (
-        <Alert
-          color={pending.length ? 'yellow' : 'teal'}
-          title={pending.length ? 'Pendências no anúncio' : 'Sem pendências nos campos verificados'}
-        >
-          {pending.map((message, i) => (
-            <Text size="sm" key={i}>
-              {shown(message)}
-            </Text>
-          ))}
-          <Text size="sm">
-            Confira o anúncio completo no ERP antes de publicar no Mercado Livre.
-          </Text>
-        </Alert>
-      )}
       {Array.isArray(variacoes) && variacoes.length > 0 && (
         <Accordion variant="contained">
           <Accordion.Item value="variants">

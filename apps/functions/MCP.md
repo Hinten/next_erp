@@ -235,6 +235,38 @@ server reads the stored inputs, so the agent does not send the data again.
 creates its proposals. Rolling the Functions back to a version that lists only the
 tools it knows hides these proposals but keeps them stored.
 
+## Creating a Mercado Livre listing
+
+`propor_anuncio` with `novo: true` needs a final Mercado Livre category.
+`buscar_categorias_ml` (`src/mcp/mlCategories.ts`) finds one and reads what it asks for.
+The guide the agent reads (`guia_cadastro`) explains the whole path, from choosing the
+account to one proposal.
+
+- With `termo` it returns up to eight suggestions with their full path. Several
+  categories share a name, so the path tells them apart. With `categoria` it opens one
+  level of the tree or, for a final category, returns its attributes. With neither, it
+  lists the top categories. It needs no product, so the agent can use it while a new
+  product still waits for approval.
+- It needs `catalog.read` and the product and integration read permissions. The query
+  goes through the same internal route as the other listing reads. The Mercado Livre
+  tokens stay in that backend.
+- A search costs at most ten Mercado Livre calls: the account check, the search and one
+  read per suggestion. The other forms cost two or three. The ML backend keeps category
+  data for 15 minutes per instance, so repeating a query costs only the account check.
+- `auditar_anuncios` returns categories in the same compact form. Lists of fixed options
+  are complete. Suggestions for a free-text attribute stop at 50, with `totalOpcoes`: the
+  ERP matches typed text with the whole list when it saves.
+- `preenchidosPeloErp` names the attributes that come from the product (color, size,
+  GTIN, SKU, weight, package, brand, size chart) and where to edit each one.
+  `propor_anuncio` refuses them, and one refusal lists every wrong attribute.
+
+⚠️ **Rollout order.** Deploy the ML backend before the Functions codebase. An older
+backend refuses the new query, so only `buscar_categorias_ml` fails until it is live.
+An older Functions version works with the newer backend.
+
+⚠️ Do not reword the `pendencias` of a listing proposal. They are stored in the preview,
+and approval compares it, so a new text turns every open proposal into a conflict.
+
 ## Migrating a legacy Mercado Livre listing
 
 Use a single parent product and a single legacy listing per proposal.
@@ -433,6 +465,10 @@ existing migration queue and preserve the receipts.
   [#2528](https://github.com/Hinten/next_erp/issues/2528). Approved changes
   still use existing asynchronous catalog triggers. Inspect child prices
   and channel results after those triggers settle.
+- Ask for a listing of a test product that has none. The agent must search the category,
+  read its attributes and file one `propor_anuncio`. Check the category path, that no
+  color, size, GTIN or brand was sent, and that values missing from the sources were
+  reported instead of invented. After approval nothing is published.
 - Use a simulated seller for UPtin. Change the SKU or seller after review
   and verify that dispatch is blocked. Simulate a lost response and delayed
   completion. Verify a single start request and check the new IDs by variation.

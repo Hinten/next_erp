@@ -143,7 +143,7 @@ describe('resolveEtiquetaCartInput — a kit whose weight cannot be computed (#2
         filialIntegracaoFreteOuterRef: 'filiais/f1',
       },
       'filiais/f1': {},
-      'enderecos/destino': { estado: 'RJ' },
+      'enderecos/destino': { estado: 'RJ', nome: 'Destinatária de Teste' },
     };
   });
 
@@ -193,6 +193,23 @@ describe('resolveEtiquetaCartInput — a kit whose weight cannot be computed (#2
     const falha = new Error('unavailable');
     h.fetch.mockRejectedValue(falha);
     await expect(resolveEtiquetaCartInput(db, pedido, 'ped-1')).rejects.toBe(falha);
+  });
+
+  it('refuses a pedido with no cliente whose address names no recipient', async () => {
+    h.fetch.mockResolvedValue(lido({ k: medidas({ pesoBrutoKg: 0.5, alturaCm: 5 }) }));
+    h.docs['enderecos/destino'] = { estado: 'RJ', nome: ' ' };
+    expect(await resolveEtiquetaCartInput(db, pedido, 'ped-1')).toEqual({
+      ok: false,
+      error: 'Informe o cliente do pedido antes de comprar a etiqueta.',
+    });
+    // Near miss: the cliente alone is enough.
+    h.docs['clientes/c1'] = { nome: 'Cliente de Teste' };
+    const comCliente = {
+      ...pedido,
+      clientePedidoOuterRef: 'clientes/c1',
+      freteInicial: { ...pedido.freteInicial, externalOptionId: '3', volumes: [VOLUME_GRAVADO] },
+    } as unknown as Pedido;
+    expect((await resolveEtiquetaCartInput(db, comCliente, 'ped-1')).ok).toBe(true);
   });
 
   it('hands over the integration default agencies — but not on a reverse shipment', async () => {

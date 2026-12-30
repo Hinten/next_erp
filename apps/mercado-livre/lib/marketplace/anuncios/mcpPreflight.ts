@@ -39,7 +39,12 @@ import {
   type MlItem,
   type MlSizeChartApi,
 } from '@delfrance/integrations-mercado-livre';
-import { getCategoriaAtributosCached, getCategoriaCached } from '../categorias/mlMetadataCache';
+import {
+  getCategoriaAtributosCached,
+  getCategoriaCached,
+  getCategoriasRaizCached,
+} from '../categorias/mlMetadataCache';
+import { sugerirCategorias } from '../categorias/sugestoes';
 import {
   categoriaUsaGuiaDeTamanhos,
   isLeafCategory,
@@ -65,6 +70,8 @@ type Reader = Pick<
   | 'getGridTechnicalSpecs'
   | 'getCategory'
   | 'getCategoryAttributes'
+  | 'suggestCategories'
+  | 'listSiteCategories'
   | 'getItemsByIds'
   | 'getLastModeration'
 >;
@@ -162,6 +169,63 @@ async function grade(api: Reader, chart: MlSizeChart) {
     maximo: maxRows(grid),
     principais: mainAttributeCandidates(grid).map((v) => v.id),
     colunas: extractColumns(grid, tipo),
+  };
+}
+
+/** Names root-first, or null when ML sent no path. */
+const nomes = (path: readonly { id: string; name?: string | null }[] | null | undefined) =>
+  path?.length ? path.map((c) => c.name ?? c.id) : null;
+
+/** What one category asks of a listing. ML serves attributes for a leaf only. */
+async function categoryFacts(api: Reader, category_id: string) {
+  const category = await getCategoriaCached(api, category_id);
+  const leaf = isLeafCategory(category.children_categories);
+  const attrs = leaf ? await getCategoriaAtributosCached(api, category_id) : [];
+  return {
+    category_id,
+    leaf,
+    caminho: nomes(category.path_from_root),
+    dominio:
+      typeof category.settings?.catalog_domain === 'string'
+        ? category.settings.catalog_domain
+        : null,
+    usaGuia: categoriaUsaGuiaDeTamanhos(attrs),
+    ...projectCategoriaAtributos(attrs, 'item'),
+  };
+}
+
+/** Category research, with no product and no listing involved. */
+async function findCategories(
+  api: Reader,
+  q: Extract<Consulta, { tipo: 'categorias' }>,
+): Promise<Pick<MlPreflightResult, 'categorias' | 'navegacao'>> {
+  if (q.termo) {
+    const found = await sugerirCategorias(api, q.termo);
+    return {
+      navegacao: {
+        caminho: null,
+        itens: found.map((s) => ({
+          category_id: s.categoryId,
+          nome: s.categoryName,
+          caminho: nomes(s.pathFromRoot),
+          leaf: s.isLeaf,
+        })),
+      },
+    };
+  }
+  // ML does not say here whether a listed node is a leaf, and one read each would tell.
+  const itens = (list: readonly { id: string; name?: string | null }[]) =>
+    list.map((c) => ({ category_id: c.id, nome: c.name ?? null, caminho: null, leaf: null }));
+  if (!q.categoria)
+    return { navegacao: { caminho: null, itens: itens(await getCategoriasRaizCached(api)) } };
+  const node = await getCategoriaCached(api, q.categoria);
+  if (isLeafCategory(node.children_categories))
+    return { categorias: [await categoryFacts(api, q.categoria)] };
+  return {
+    navegacao: {
+      caminho: nomes(node.path_from_root),
+      itens: itens(node.children_categories ?? []),
+    },
   };
 }
 
@@ -289,21 +353,7 @@ async function listingAudit(
     });
   }
   const categorias = [];
-  for (const category_id of categories) {
-    const category = await getCategoriaCached(api, category_id);
-    const leaf = isLeafCategory(category.children_categories);
-    const attrs = leaf ? await getCategoriaAtributosCached(api, category_id) : [];
-    categorias.push({
-      category_id,
-      leaf,
-      dominio:
-        typeof category.settings?.catalog_domain === 'string'
-          ? category.settings.catalog_domain
-          : null,
-      usaGuia: categoriaUsaGuiaDeTamanhos(attrs),
-      ...projectCategoriaAtributos(attrs, 'item'),
-    });
-  }
+  for (const category_id of categories) categorias.push(await categoryFacts(api, category_id));
   if (!q.tabMediId) return { categorias, anuncios };
   const tabela = (await tabelaDeMedidasCollection.docRef(db, {}, q.tabMediId).get()).data();
   const saved = mlSizeChartsForConta(tabela?.tabelasDeMedidasMercadoLivre, integracaoId);
@@ -361,6 +411,7 @@ export async function readMlPreflight(
   }
   if (q.tipo === 'anuncios')
     Object.assign(result, await listingAudit(db, api, integracaoId, q, sellerId, modeloUP));
+  if (q.tipo === 'categorias') Object.assign(result, await findCategories(api, q));
   if (q.tipo === 'buscar') {
     const found = await api.searchSizeCharts({
       sellerId,

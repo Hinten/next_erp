@@ -37,7 +37,9 @@ import {
   type PedidoFormHandle,
 } from './frete/fields';
 
+import { cepCotadoDivergente, lembrarCepCotado, type CepCotado } from './frete/cepCotado';
 import { etiquetaPendente } from './frete/enderecoAteEtiqueta';
+import { formatCep } from './frete/faixaCep';
 import { isAtivacaoDeFrete, seedVolumePadrao } from './frete/seedVolumePadrao';
 import { prazoDespachoManual } from './frete/prazoDespacho';
 import {
@@ -66,6 +68,12 @@ export interface FreteTabProps {
    * (`etiquetaPendente`, not marketplace-owned) is taken here.
    */
   liberarEnderecoAteEtiqueta?: boolean;
+  /**
+   * The CEP the chosen freight option was quoted for, once the delivery address
+   * changed. Owned by `PedidoForm`: this tab unmounts on a tab switch.
+   */
+  cepCotado?: CepCotado | null;
+  onCepCotadoChange?: (next: CepCotado | null) => void;
 }
 
 /**
@@ -84,6 +92,8 @@ export function FreteTab({
   disabled,
   pedidoId,
   liberarEnderecoAteEtiqueta,
+  cepCotado,
+  onCepCotadoChange,
 }: FreteTabProps) {
   const freteInicial = form.watch('freteInicial');
   // The `??` covers the NO-BLOCK case only — a pedido whose `freteInicial` is
@@ -343,6 +353,20 @@ export function FreteTab({
     etiquetaPendente(freteInicial);
   const enderecoDisabled = headerDisabled && !enderecoLiberado;
 
+  const opcaoDeFrete = {
+    id: freteInicial?.externalOptionId,
+    escolhidaEm: freteInicial?.externalOptionSelectionDate,
+  };
+  const cepDaCotacao = cepCotadoDivergente(cepCotado, cepDestino, opcaoDeFrete, tipo);
+
+  function onEnderecoChange(docPath: string | null) {
+    onCepCotadoChange?.(lembrarCepCotado(cepCotado, cepDestino, opcaoDeFrete));
+    form.setValue(fretePath('enderecoFreteOuterReference'), docPath, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
+  }
+
   function renderTipoFields() {
     // BEFORE the `!integracaoRef` branch: ownership does not depend on the
     // integração doc existing.
@@ -502,14 +526,21 @@ export function FreteTab({
             db={db}
             clienteOuterRef={clientePedidoOuterRef}
             value={freteInicial.enderecoFreteOuterReference}
-            onChange={(docPath) =>
-              form.setValue(fretePath('enderecoFreteOuterReference'), docPath, {
-                shouldDirty: true,
-                shouldValidate: true,
-              })
-            }
+            onChange={onEnderecoChange}
             disabled={enderecoDisabled}
+            permitirSemCliente
           />
+          {cepDaCotacao && cepDestino && (
+            <Alert color="yellow" title="CEP alterado depois da cotação">
+              O CEP de entrega mudou de {formatCep(cepDaCotacao)} para {formatCep(cepDestino)}{' '}
+              depois da cotação.{' '}
+              {/* Past the estado lock the freight fields are read-only: do not
+                  ask for a new quote the operator cannot make here. */}
+              {disabled
+                ? 'O valor atual foi mantido. Confira o serviço e o custo ao comprar a etiqueta.'
+                : 'Calcule o frete novamente; o valor atual foi mantido.'}
+            </Alert>
+          )}
           {enderecoLiberado && (
             <Text size="xs" c="dimmed">
               Endereço de entrega liberado até a compra da etiqueta.

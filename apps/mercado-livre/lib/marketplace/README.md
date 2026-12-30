@@ -83,6 +83,9 @@ cross-theme edges this layout exists to expose. Same convention as
     and `anuncios/linksNaoEnumerados.test.ts` imports
     `preco/precoReconciliacao.ts` back, to prove the price module re-exports
     the walk rather than keeping a copy.
+- **`anuncios/combinacoesVivas.ts` → `importacao/taxonomiaCore.ts`**. One pure
+  function, `matchVariante`: a republish asks whether a live value is one the
+  importer would have linked to the ERP option, so the two must share the rule.
 - **`importacao/ → anuncios/moderacoes.ts`** (#1087). One-directional. The
   importer is the third writer of the link doc's `moderacoes`, beside the `items`
   sync and `reverificarAnuncio`, and it deliberately shares their module rather
