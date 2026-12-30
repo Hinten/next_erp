@@ -539,6 +539,7 @@ export function PedidoForm({
       if (incidenteResult === 'blocked') return;
       incidenteSaved = incidenteResult === 'saved';
 
+      const freteEditado = Boolean(form.formState.dirtyFields.freteInicial);
       const saved = await onSubmit(
         values,
         form.formState.dirtyFields as Readonly<Record<string, unknown>>,
@@ -559,7 +560,17 @@ export function PedidoForm({
       // commit (`false`: conflict / nothing changed) so edits stay dirty.
       if (continueEditing && saved !== false) {
         const current = form.getValues();
-        const rewritten = aplicarPlanoDeCopiaDeEndereco(values, preparation.enderecoCopyPlan);
+        // An untouched freight block was saved as it is stored, not as this form
+        // loaded it: a payment may have advanced it since. Keeping the old copy
+        // here would let the next freight edit write it back.
+        const freteInicial =
+          pedidoId !== undefined && defaultValues !== undefined && !freteEditado
+            ? (defaultValues.freteInicial ?? null)
+            : values.freteInicial;
+        const rewritten = aplicarPlanoDeCopiaDeEndereco(
+          { ...values, freteInicial },
+          preparation.enderecoCopyPlan,
+        );
         form.reset({
           ...current,
           enderecoFiscalOuterRef: rewritten.enderecoFiscalOuterRef,

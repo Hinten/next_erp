@@ -282,7 +282,7 @@ export const ALVOS: readonly Alvo[] = [
     forma: ordenadaDesc('ultima_modificacao', 1),
     leitores: [
       'apps/web/app/(app)/pedidos/_components/useLatestNfe.ts:278 — listener per NF cell of the /pedidos list',
-      'apps/web/app/(app)/pedidos/_components/PedidoForm.tsx:659 — listener, every pedido edit form',
+      'apps/web/app/(app)/pedidos/_components/PedidoForm.tsx:670 — listener, every pedido edit form',
     ],
   },
   {

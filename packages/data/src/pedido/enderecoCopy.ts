@@ -143,7 +143,12 @@ export function aplicarPlanoDeCopiaDeEndereco(
   let freteInicial = values.freteInicial;
   for (const copy of plan.copies) {
     if (copy.usos.includes('fiscal')) fiscalRef = copy.targetOuterRef;
-    if (copy.usos.includes('entrega') && freteInicial) {
+    // Only the block that still points at the address the operator confirmed: an
+    // edit can apply the plan to a stored block someone else has since changed.
+    if (
+      copy.usos.includes('entrega') &&
+      freteInicial?.enderecoFreteOuterReference === copy.sourceOuterRef
+    ) {
       freteInicial = { ...freteInicial, enderecoFreteOuterReference: copy.targetOuterRef };
     }
   }
@@ -165,7 +170,7 @@ export function aplicarPlanoDeCopiaAoPatch(
   if (plan.copies.some((copy) => copy.usos.includes('fiscal'))) {
     next.enderecoFiscalOuterRef = rewritten.enderecoFiscalOuterRef;
   }
-  if (plan.copies.some((copy) => copy.usos.includes('entrega'))) {
+  if (rewritten.freteInicial !== values.freteInicial) {
     next.freteInicial = rewritten.freteInicial;
   }
   return next;

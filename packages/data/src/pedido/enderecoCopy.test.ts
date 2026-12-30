@@ -86,6 +86,24 @@ describe('pedido endereço copy plan', () => {
     });
   });
 
+  it('leaves a delivery block that no longer points at the confirmed address', () => {
+    const plan = planejarCopiasDeEndereco(
+      pedido({
+        freteInicial: { enderecoFreteOuterReference: 'documents/clientes/antigo/enderecos/e1' },
+      }),
+      () => 'copy',
+    );
+    for (const freteInicial of [
+      { enderecoFreteOuterReference: 'documents/clientes/antigo/enderecos/e2' },
+      { enderecoFreteOuterReference: null },
+      null,
+    ]) {
+      const atual = pedido({ freteInicial });
+      expect(aplicarPlanoDeCopiaDeEndereco(atual, plan).freteInicial).toBe(atual.freteInicial);
+      expect(aplicarPlanoDeCopiaAoPatch({ numero: 'A' }, atual, plan)).toEqual({ numero: 'A' });
+    }
+  });
+
   it('treats NAO_INFORMADO exactly like any other different owner', () => {
     const values = pedido({
       enderecoFiscalOuterRef: 'documents/clientes/NAO_INFORMADO/enderecos/e1',

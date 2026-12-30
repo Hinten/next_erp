@@ -1150,6 +1150,36 @@ describe('PedidoForm — persistent lazy Incidentes tab', () => {
     expect(seen[1]?.enderecoFiscalOuterRef).toBe(destino);
     expect(seen[1]?.freteInicial?.enderecoFreteOuterReference).toBe(destino);
   });
+
+  it('⭐ after save-and-continue holds the STORED freight, not the one it loaded', async () => {
+    const seen: Pedido[] = [];
+    const onSubmit = vi.fn(async (values: Pedido) => {
+      seen.push(values);
+      return true;
+    });
+    const formulario = (codRastreio: string | null) => (
+      <MantineTestProvider>
+        <PedidoForm
+          defaultValues={{ ...existente, freteInicial: { codRastreio } } as unknown as Pedido}
+          pedidoId="ped-1"
+          ehSaida
+          onSubmit={onSubmit}
+        />
+      </MantineTestProvider>
+    );
+    const { rerender } = render(formulario(null));
+    // A payment advanced the freight while the editor was open.
+    rerender(formulario('BR1'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Trocar cliente' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar e continuar editando' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Trocar cliente' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar e continuar editando' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2));
+
+    expect(seen[1]?.freteInicial?.codRastreio).toBe('BR1');
+  });
 });
 
 describe('PedidoForm — the Amazon lines with no produto', () => {
