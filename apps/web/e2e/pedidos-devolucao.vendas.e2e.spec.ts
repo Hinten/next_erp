@@ -675,7 +675,8 @@ test.describe.serial('Entradas — lista + criação + distinção visual', () =
   test('entrada edit round-trip: "Entrada …" title, saves observações, returns to /pedidos/entradas', async ({
     page,
   }) => {
-    test.skip(!state.entradaId, 'Create step did not produce an entrada id.');
+    // Fail, never skip: a skip here reads as green with the entrada never edited.
+    expect(state.entradaId, 'no entrada id: the create step did not run before this').toBeTruthy();
     const entradaId = state.entradaId!;
 
     await page.goto(`/pedidos/entradas/${entradaId}/editar`);
