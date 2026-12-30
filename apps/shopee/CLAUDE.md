@@ -1201,6 +1201,13 @@ The first WRITER of a listing. Reasoning: `anuncios/README.md`.
   time). Follow-ups #2064 (narrow the walk), #2061 (ENSURE's fallback).
   Registers 307–320: `anuncios/README.md`.
 - **Unsent edits of a PUBLISHED listing**: `anuncios/README.md`, «Unsent ERP edits».
+- **Two writers share the edit rules**: `rascunho.ts` and the MCP
+  (`apps/functions/src/mcp/shopeeListings.ts`) both decide through
+  `shopeeEdicaoRascunho.ts` in `packages/schemas`. Change a rule there, never here.
+- `app/api/internal/mcp/preflight` (`anuncios/mcpPreflight.ts`) answers the MCP's
+  questions with the functions' Google identity, not an operator's token. READ-ONLY:
+  no state-changing Shopee call and no Firestore write (`mcpPreflight.test.ts`). Its three
+  `ERP_MCP_*` variables: `apphosting.yaml`; unset ⇒ 401.
 
 ## Stock sync (`lib/shopee/estoque/`, step 12)
 
