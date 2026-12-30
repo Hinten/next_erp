@@ -33,8 +33,8 @@ import type { Pedido } from '@delfrance/schemas';
 import { PedidoForm, type PedidoSubmitPreparation } from './PedidoForm';
 import { PedidoConflictModal } from './PedidoConflictModal';
 import { conflictFields } from './conflictFields';
+import { montarEdicaoDoPedido } from './montarEdicaoDoPedido';
 import { createClientPedidoPort } from '@/lib/pedidos/clientPort';
-import { marcarInteracaoDoUsuario } from '@/lib/pedidos/interacaoDoUsuario';
 import { reconciliarEstadoSeTotalMudou } from '@/lib/pedidos/reconciliarAposSalvarPedido';
 import { StatusBadge } from './StatusBadge';
 import { ReenviarNfeAmazonAction } from './ReenviarNfeAmazonAction';
@@ -173,17 +173,16 @@ export function EditarPedidoView() {
     },
   ): Promise<boolean> {
     const enderecoCopyPlan = opts.preparation.enderecoCopyPlan;
-    const pedidoPatch = aplicarPlanoDeCopiaAoPatch(
-      buildPedidoPatch(values, dirtyFields),
-      values,
-      enderecoCopyPlan,
-    );
 
     // The shared footer also commits Incidentes. When that is the only pending
     // work, there is no pedido write (and therefore no PedidoNothingChangedError)
     // but the action is still a successful save with the usual navigation
     // semantics.
-    if (Object.keys(pedidoPatch).length === 0 && opts.incidenteSaved) {
+    if (
+      opts.incidenteSaved &&
+      !enderecoCopyPlan &&
+      Object.keys(buildPedidoPatch(values, dirtyFields)).length === 0
+    ) {
       if (opts.continueEditing) {
         notifications.show({ color: 'green', message: cfg.savedToast });
       } else {
@@ -210,20 +209,18 @@ export function EditarPedidoView() {
       return false;
     }
     const loaded = baselineRef.current;
-    // The pagamento auto-reconcile advances `estado` / `freteInicial` in Firestore
-    // while the editor is open. For a field the user is NOT saving, refresh the
-    // concurrency baseline to the live snapshot so that auto-change doesn't read
-    // as a conflict — while a real concurrent edit to a field the user IS saving
-    // still trips the F3 guard.
     const live = (data?.data as Record<string, unknown> | undefined) ?? loaded;
-    const baseline: Record<string, unknown> = { ...loaded };
-    if (!dirtyFields.estado) baseline.estado = live.estado;
-    if (!dirtyFields.freteInicial) baseline.freteInicial = live.freteInicial;
-    // Mark the pedido as human-touched (see `marcarInteracaoDoUsuario`). It rides
-    // in the patch — rather than being appended by the port — so the "salvar e
-    // continuar editando" re-baseline below picks it up and the next save doesn't
+    // The patch also marks the pedido as human-touched (`hasUserInteraction`). It
+    // rides in the patch — rather than being appended by the port — so the "salvar
+    // e continuar editando" re-baseline below picks it up and the next save doesn't
     // read it as a remote change.
-    const patch = marcarInteracaoDoUsuario(pedidoPatch);
+    const { patch, baseline } = montarEdicaoDoPedido({
+      values,
+      dirtyFields,
+      loaded,
+      live,
+      plan: enderecoCopyPlan,
+    });
     const port = createClientPedidoPort(getFirebaseFirestore());
     try {
       // An estado change is recorded in `historicoEstadoPedido` by the
@@ -253,8 +250,13 @@ export function EditarPedidoView() {
         // server writer changed since load — and never will the patch mention —
         // would otherwise stay frozen at its pre-change value and conflict on
         // every later save in this session (#972).
-        const live = (data?.data as Record<string, unknown> | undefined) ?? baseline;
-        baselineRef.current = { ...live, ...patch };
+        const salvoLocal = { ...live, ...patch };
+        // The copy plan's refs, which `savePedido` wrote without the patch naming them.
+        baselineRef.current = aplicarPlanoDeCopiaAoPatch(
+          salvoLocal,
+          salvoLocal as unknown as Pedido,
+          enderecoCopyPlan,
+        );
         notifications.show({ color: 'green', message: cfg.savedToast });
         return true;
       }

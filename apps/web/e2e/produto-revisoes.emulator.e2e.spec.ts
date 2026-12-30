@@ -467,6 +467,16 @@ test.describe('Revisões do Mercado Livre', () => {
         },
       });
     });
+    // Reading the column names is not a write, so it stays out of `mlRequests`.
+    await page.route('**/api/marketplace/mercado-livre/size-charts/specs', async (route) => {
+      await route.fulfill({
+        headers: {
+          'access-control-allow-origin': (await route.request().headerValue('origin')) ?? '*',
+          vary: 'Origin',
+        },
+        json: {},
+      });
+    });
     await page.goto('/produtos/revisoes?upload=1');
     const modal = page.getByRole('dialog', { name: 'Enviar fotos privadas' });
     await expect(modal).toBeVisible({ timeout: 25_000 });
@@ -607,6 +617,7 @@ test.describe('Revisões do Mercado Livre', () => {
     const chart = {
       nome: 'Guia de calças',
       domain_id: 'MLB-PANTS',
+      attributes: [{ id: 'GENDER', value_id: '1', value_name: 'Feminino' }],
       rows: [{ varianteUid: 'P', attributes: [{ id: 'LARGO', value_name: '58 cm' }] }],
     };
     const send = {
@@ -661,6 +672,31 @@ test.describe('Revisões do Mercado Livre', () => {
         json: { result: data.action === 'list' ? { items: [proposal] } : proposal },
       });
     });
+    await page.route('**/api/marketplace/mercado-livre/size-charts/specs', async (route) => {
+      const request = route.request();
+      const { attributes } = request.postDataJSON() as { attributes?: unknown };
+      const gender = {
+        component: 'COMBO',
+        attributes: [{ id: 'GENDER', name: 'Gênero', tags: ['grid_template_required'] }],
+      };
+      const grid = {
+        component: 'GRID',
+        components: [
+          {
+            component: 'TEXT_INPUT',
+            label: 'Comprimento',
+            attributes: [{ id: 'LARGO', name: 'Comprimento' }],
+          },
+        ],
+      };
+      await route.fulfill({
+        headers: {
+          'access-control-allow-origin': (await request.headerValue('origin')) ?? '*',
+          vary: 'Origin',
+        },
+        json: { input: { groups: [{ components: [attributes ? grid : gender] }] } },
+      });
+    });
     await page.route('**/api/marketplace/mercado-livre/size-charts/sync', async (route) => {
       const request = route.request();
       requests.push(request.postDataJSON());
@@ -691,6 +727,7 @@ test.describe('Revisões do Mercado Livre', () => {
     await page.goto('/produtos/revisoes?id=' + id);
     await expect(page.getByText('58 cm', { exact: true })).toBeVisible({ timeout: 25_000 });
     await expect(page.getByText('Ficha técnica do fabricante', { exact: true })).toBeVisible();
+    await expect(page.getByRole('columnheader', { name: 'Comprimento' })).toBeVisible();
     const approve = page.getByRole('button', { name: 'Aprovar versão 1' });
     await expect(approve).toBeDisabled();
     await page.getByLabel(confirmation).check();
@@ -705,6 +742,8 @@ test.describe('Revisões do Mercado Livre', () => {
     const comment = 'Linha 1 · LARGO · Medida inválida';
     await expect(page.getByText('Confira as células recusadas')).toBeVisible();
     await expect(page.getByText(comment, { exact: true })).toBeVisible();
+    // The refused code stays beside the column's name, so the message can be followed.
+    await expect(page.getByRole('columnheader', { name: 'Comprimento LARGO' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Abrir tabela de medidas' })).toHaveAttribute(
       'href',
       '/medidas/t1',

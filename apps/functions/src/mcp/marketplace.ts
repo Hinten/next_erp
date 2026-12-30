@@ -4,6 +4,7 @@ import {
   mlPreflightResult,
   type MlPreflight,
 } from '@delfrance/schemas/mercado-livre';
+import { categoryRead, categoryTools } from './mlCategories';
 import { chartTools, chartRead } from './mlCharts';
 import { listingTools, listingRead } from './mlListings';
 import { uptinRead, uptinTools } from './mlUptin';
@@ -11,6 +12,7 @@ import { McpError, type Tool } from './types';
 
 export const marketplaceTools: Record<string, Tool> = {
   ...listingTools,
+  ...categoryTools,
   ...chartTools,
   ...uptinTools,
 };
@@ -27,7 +29,11 @@ export async function marketplaceRemote(
   const tool = marketplaceTools[name];
   if (!tool) throw new McpError('Consulta indisponível.');
   const checked = tool.schema.parse(input);
-  const read = listingRead(name, checked) ?? chartRead(name, checked) ?? uptinRead(name, checked);
+  const read =
+    listingRead(name, checked) ??
+    categoryRead(name, checked) ??
+    chartRead(name, checked) ??
+    uptinRead(name, checked);
   if (!read) return undefined;
   const payload: MlPreflight = mlPreflightSchema.parse({
     uid,
@@ -48,7 +54,7 @@ export async function marketplaceRemote(
   });
   if (!response.ok)
     throw new McpError(
-      'Não foi possível confirmar a conta, a guia ou os anúncios no Mercado Livre. Revise os identificadores e tente uma seleção menor.',
+      'Não foi possível confirmar a conta, a categoria, a guia ou os anúncios no Mercado Livre. Revise os identificadores e tente uma seleção menor.',
     );
   return mlPreflightResult.parse(await response.json());
 }

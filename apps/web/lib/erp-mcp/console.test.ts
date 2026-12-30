@@ -1,5 +1,51 @@
-import { describe, expect, it } from 'vitest';
-import { checkedCallback } from './console';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { chamarCallable } from '@/lib/firebase/callable';
+import { checkedCallback, consoleApi } from './console';
+
+vi.mock('@/lib/firebase/callable', async (original) => ({
+  ...(await original<typeof import('@/lib/firebase/callable')>()),
+  chamarCallable: vi.fn(),
+}));
+
+describe('a staged file', () => {
+  const call = vi.mocked(chamarCallable);
+  const answer = (partes: string[], contentType = 'application/pdf') =>
+    call.mockImplementation((_name, data, schema) =>
+      Promise.resolve(
+        schema.parse({
+          base64: btoa(partes[(data as { parte: number }).parte]!),
+          contentType,
+          partes: partes.length,
+        }),
+      ),
+    );
+  // Returned from the hook, the mock would be run as its cleanup.
+  beforeEach(() => {
+    call.mockReset();
+  });
+  /** jsdom's Blob has no `arrayBuffer`, and `Response` does not read it. */
+  const bytesOf = (blob: Blob) =>
+    new Promise<number[]>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve([...new Uint8Array(reader.result as ArrayBuffer)]);
+      reader.onerror = () => reject(reader.error ?? new Error('unreadable'));
+      reader.readAsArrayBuffer(blob);
+    });
+
+  it('joins every part, in order, with the type the server found', async () => {
+    answer(['%PDF-', '1.4', '\xff']);
+    const blob = await consoleApi.file('envio');
+    expect(blob.type).toBe('application/pdf');
+    expect(await bytesOf(blob)).toEqual([...'%PDF-1.4\xff'].map((c) => c.charCodeAt(0)));
+    expect(call.mock.calls.map(([, data]) => data)).toEqual(
+      [0, 1, 2].map((parte) => ({ action: 'arquivo', uploadId: 'envio', parte })),
+    );
+  });
+  it('refuses a type that could run in the page', async () => {
+    answer(['<script>'], 'text/html');
+    await expect(consoleApi.file('envio')).rejects.toThrow();
+  });
+});
 
 describe('OAuth confirmation redirect', () => {
   it('preserves the reviewed origin, port, path and registered query, including the consent refusal', () => {

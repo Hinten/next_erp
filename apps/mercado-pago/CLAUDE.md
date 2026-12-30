@@ -105,7 +105,8 @@ local work is the unit tests, then staging.
      fails. POST is never retried on a network throw; PUT/GET are.
   2. Every decision the write depends on is re-derived INSIDE the transaction from its
      own reads — pedido, all links, all pagamentos, the integração (`canalDecideOEstado`,
-     fails closed for marketplace pedidos) and the newest `nfev4` (an NF-e locks the
+     fails closed for pedidos imported from a marketplace; one created in the ERP is
+     allowed on any channel, `pedidoCriadoNoErp`) and the newest `nfev4` (an NF-e locks the
      pagamentos). The exposure rule (open links + new ones ≤ `restante`) lives there too,
      so two concurrent DIFFERENT batches cannot together overpay the pedido (an
      overpayment blocks the NF-e, cStat 866). The route's pre-check is advisory only.

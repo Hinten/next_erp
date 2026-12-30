@@ -84,6 +84,19 @@ function call<S extends z.ZodType>(data: Record<string, unknown>, schema: S) {
   return chamarCallable('erpMcpConsole', data, schema, labels, { timeout: 130_000 });
 }
 const ok = z.object({ ok: z.literal(true) });
+/** What the server accepts, by content. Shown from this origin, so never HTML. */
+const stagedPart = z.object({
+  base64: z.base64().min(1),
+  contentType: z.enum([
+    'application/pdf',
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'video/mp4',
+    'video/quicktime',
+  ]),
+  partes: z.number().int().positive(),
+});
 export const consoleApi = {
   list: () => call({ action: 'list' }, z.object({ items: z.array(proposalSchema) })),
   get: (id: string) => call({ action: 'get', id }, proposalSchema),
@@ -117,6 +130,19 @@ export const consoleApi = {
     call({ action: 'upload', base64 }, z.object({ uploadId: z.string().min(1) })),
   photo: (uploadId: string) =>
     call({ action: 'photo', uploadId }, z.object({ base64: z.base64().min(1) })),
+  /** A staged video or attachment. It arrives in parts: one answer cannot hold a large one. */
+  file: async (uploadId: string) => {
+    const parts: Uint8Array<ArrayBuffer>[] = [];
+    let type = '';
+    let total = 1;
+    for (let parte = 0; parte < total; parte++) {
+      const part = await call({ action: 'arquivo', uploadId, parte }, stagedPart);
+      parts.push(Uint8Array.from(atob(part.base64), (c) => c.charCodeAt(0)));
+      type = part.contentType;
+      total = part.partes;
+    }
+    return new Blob(parts, { type });
+  },
 };
 
 export function errorMessage(error: unknown): string {

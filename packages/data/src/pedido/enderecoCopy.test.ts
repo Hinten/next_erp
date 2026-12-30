@@ -6,6 +6,7 @@ import {
   aplicarPlanoDeCopiaDeEndereco,
   buildEnderecoCopyOps,
   detectarEnderecosDeOutroCliente,
+  ehEnderecoSemCliente,
   planejarCopiasDeEndereco,
 } from './enderecoCopy';
 
@@ -85,6 +86,24 @@ describe('pedido endereço copy plan', () => {
     });
   });
 
+  it('leaves a delivery block that no longer points at the confirmed address', () => {
+    const plan = planejarCopiasDeEndereco(
+      pedido({
+        freteInicial: { enderecoFreteOuterReference: 'documents/clientes/antigo/enderecos/e1' },
+      }),
+      () => 'copy',
+    );
+    for (const freteInicial of [
+      { enderecoFreteOuterReference: 'documents/clientes/antigo/enderecos/e2' },
+      { enderecoFreteOuterReference: null },
+      null,
+    ]) {
+      const atual = pedido({ freteInicial });
+      expect(aplicarPlanoDeCopiaDeEndereco(atual, plan).freteInicial).toBe(atual.freteInicial);
+      expect(aplicarPlanoDeCopiaAoPatch({ numero: 'A' }, atual, plan)).toEqual({ numero: 'A' });
+    }
+  });
+
   it('treats NAO_INFORMADO exactly like any other different owner', () => {
     const values = pedido({
       enderecoFiscalOuterRef: 'documents/clientes/NAO_INFORMADO/enderecos/e1',
@@ -92,6 +111,18 @@ describe('pedido endereço copy plan', () => {
     expect(detectarEnderecosDeOutroCliente(values)).toMatchObject([
       { uso: 'fiscal', ownerClienteId: 'NAO_INFORMADO' },
     ]);
+  });
+
+  it('recognises only a canonical address registered without a cliente', () => {
+    expect(ehEnderecoSemCliente('documents/clientes/NAO_INFORMADO/enderecos/e1')).toBe(true);
+    for (const ref of [
+      'documents/clientes/c1/enderecos/e1',
+      'documents/clientes/c1/enderecos/NAO_INFORMADO',
+      'documents/clientes/NAO_INFORMADO',
+      null,
+    ]) {
+      expect(ehEnderecoSemCliente(ref)).toBe(false);
+    }
   });
 
   it('preserves source data, stamps the copy in milliseconds, and emits no delete', () => {

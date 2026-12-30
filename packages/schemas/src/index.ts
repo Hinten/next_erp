@@ -165,6 +165,7 @@ export {
 } from './valorMascarado';
 
 export {
+  ENDERECO_SEM_CLIENTE_ID,
   endereco,
   enderecoSchema,
   enderecoMeta,
@@ -2329,7 +2330,13 @@ export {
   buscaNumeroPedido,
   type BuscaNumeroPedido,
 } from './pedido/buscaNumero';
-export { PEDIDO_NUMERO_WIDTH, formatPedidoNumero } from './pedido/numeroErp';
+export {
+  PEDIDO_NUMERO_WIDTH,
+  ehNumeroPedidoErp,
+  formatPedidoNumero,
+  pedidoCriadoNoErp,
+  type OrigemPedidoInput,
+} from './pedido/numeroErp';
 export * from './relatorios/filtros';
 export * from './relatorios/consulta';
 export * from './relatorios/maisVendidos';

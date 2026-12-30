@@ -354,6 +354,31 @@ describe('buildItemPayload — legacy variations', () => {
     expect(variations.map((v) => v.seller_custom_field)).toEqual(['sem-ordem', 'com-ordem']);
   });
 
+  it('an update sends no combination for a variation ML already has, only for an added one', () => {
+    const data = buildItemPayload({ ...base, isUpdate: true, precoDoAnuncio: 72.5 });
+    const [nova, publicada] = data.variations as Array<Record<string, unknown>>;
+    expect(nova).not.toHaveProperty('id');
+    expect(nova!.attribute_combinations).toEqual([{ id: 'COLOR', value_name: 'Preto' }]);
+    expect(publicada!.id).toBe(987);
+    expect(publicada).not.toHaveProperty('attribute_combinations');
+    // Everything else still rides, and nothing is left out of the array.
+    expect(publicada).toMatchObject({
+      available_quantity: 7,
+      picture_ids: ['VAR-IMG'],
+      attributes: [{ id: 'SELLER_SKU', value_name: 'SKU-2' }],
+    });
+  });
+
+  it('a combination that is not sent still prunes the overlapping parent attribute', () => {
+    const data = buildItemPayload({
+      ...base,
+      isUpdate: true,
+      attributes: [attrColor('Branco'), attrWeightKg(0.3)],
+      variations: [base.variations[1]!],
+    });
+    expect(data.attributes).toEqual([{ id: 'WEIGHT', value_name: '0.3 kg' }]);
+  });
+
   it('an update never reprices a variation ML already has', () => {
     const data = buildItemPayload({ ...base, isUpdate: true, precoDoAnuncio: 72.5 });
     expect(data).not.toHaveProperty('price');

@@ -31,6 +31,18 @@ export function estadoLabel(estado: string | null | undefined): string {
   return estado ?? 'Desconhecido';
 }
 
+const ML_STATUS_LABELS: ReadonlyMap<string, string> = new Map([
+  ['active', 'Ativo'],
+  ['paused', 'Pausado'],
+  ['under_review', 'Em revisão'],
+  ['closed', 'Encerrado'],
+]);
+
+/** Raw ML item status → what an operator reads. Unknown values fall back to the raw. */
+export function mlStatusLabel(status: string): string {
+  return ML_STATUS_LABELS.get(status) ?? status;
+}
+
 /** Which Mercado Livre listing model a link doc uses. */
 export type ListingModel = 'user-products' | 'legacy';
 

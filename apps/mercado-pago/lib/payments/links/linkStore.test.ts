@@ -500,6 +500,29 @@ describe('persistirLinks — the gates are re-derived from the transaction’s o
       expect(fake.writes).toEqual([]);
     });
 
+    it('allows a pedido created in the ERP on a marketplace channel, and flips it (VEN-000107)', async () => {
+      semear(
+        fake,
+        pedidoSalvo({ numero: 'VEN-000107', lastMarketplaceUpdate: null, marketplace: null }),
+      );
+      fake.seed('integracao/int1', { tipo: INTEGRACAO_TIPO.lojaIntegrada });
+
+      const resultado = como(await persistirLinks(db, pedido()), 'criado');
+
+      expect(resultado.transicao).toBe(ESTADO_PEDIDO.aguardandoConfirmacaoDePagamento);
+      expect(fake.read(P_PEDIDO)?.estado).toBe(ESTADO_PEDIDO.aguardandoConfirmacaoDePagamento);
+    });
+
+    it('NEAR-MISS: refuses the same channel when the order was imported', async () => {
+      semear(fake, pedidoSalvo({ numero: '25123', lastMarketplaceUpdate: AGORA_US }));
+      fake.seed('integracao/int1', { tipo: INTEGRACAO_TIPO.lojaIntegrada });
+
+      expect(como(await persistirLinks(db, pedido()), 'recusado').motivo).toBe(
+        MOTIVO_RECUSA_LINK.canal,
+      );
+      expect(fake.writes).toEqual([]);
+    });
+
     it('fails closed when the integração no longer exists', async () => {
       semear(fake);
       fake.seed(P_PEDIDO, pedidoSalvo({ integracaoPedidoOuterRef: 'documents/integracao/sumiu' }));
@@ -1111,6 +1134,13 @@ describe('liberarPedidoComLinksExpirados — releasing a pedido whose links laps
     fake.seed('integracao/int1', { tipo: INTEGRACAO_TIPO.mercadoLivre });
     expect(await liberar()).toEqual({ kind: 'manter', motivo: MOTIVO_MANTER_LINK_EXPIRADO.canal });
     expect(fake.writes).toEqual([]);
+  });
+
+  it('releases a pedido created in the ERP on a marketplace channel', async () => {
+    semearAguardando({ numero: 'VEN-000107' });
+    fake.seed('integracao/int1', { tipo: INTEGRACAO_TIPO.lojaIntegrada });
+    expect(await liberar()).toEqual({ kind: 'liberado', simulacao: false });
+    expect(fake.read(P_PEDIDO)?.estado).toBe(ESTADO_PEDIDO.pagamentoNaoRealizado);
   });
 
   it('keeps a pedido whose newest NF-e locks the pagamentos', async () => {
