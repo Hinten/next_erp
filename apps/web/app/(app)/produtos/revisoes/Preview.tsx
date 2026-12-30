@@ -314,10 +314,6 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
       : newProduct
         ? photoOrderSchema.safeParse(p.preview.fotos).data
         : null;
-  const pending =
-    p.tool === 'propor_anuncio' && Array.isArray(p.preview.pendencias)
-      ? p.preview.pendencias
-      : null;
   const sizeChart = proposalSizeChart(p);
   const details = Object.fromEntries(
     Object.entries(p.preview).filter(
@@ -338,7 +334,6 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
           ...(photos
             ? ['before', 'after', 'fotosNovas', 'removidas', 'arquivadas', 'restauradas', 'fotos']
             : []),
-          ...(pending ? ['pendencias'] : []),
           ...(sizeChart ? ['tabelaMedidas', 'guias'] : []),
         ].includes(k),
     ),
@@ -394,21 +389,6 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
       )}
       {sizeChart && <ChartCoverage guides={sizeChart.guides} table={sizeChart.table} />}
       {prices && <Prices rows={alteracoes.filter(object)} />}
-      {pending && (
-        <Alert
-          color={pending.length ? 'yellow' : 'teal'}
-          title={pending.length ? 'Pendências no anúncio' : 'Sem pendências nos campos verificados'}
-        >
-          {pending.map((message, i) => (
-            <Text size="sm" key={i}>
-              {shown(message)}
-            </Text>
-          ))}
-          <Text size="sm">
-            Confira o anúncio completo no ERP antes de publicar no Mercado Livre.
-          </Text>
-        </Alert>
-      )}
       {Array.isArray(variacoes) && variacoes.length > 0 && (
         <Accordion variant="contained">
           <Accordion.Item value="variants">
