@@ -18,14 +18,14 @@ import {
   readEmulatorAccessConfig,
   verifyEmulatorNamespaceAccess,
 } from './_helpers/verify-emulator-access';
-import { warmFirestoreTriggers } from './_helpers/warm-firestore-triggers';
+import { warmEmulatorFunctions } from './_helpers/warm-emulator-functions';
 
 /**
  * Playwright globalSetup: prepares the staging backend once per test run.
  *
  * Happy path:
- *   0. In emulator mode, start every Firestore trigger's process, so no spec
- *      waits behind another one's cold start (see `warmFirestoreTriggers`).
+ *   0. In emulator mode, start every Firestore trigger's and callable's
+ *      process, so no spec waits behind a cold start (see `warmEmulatorFunctions`).
  *   1. Sweep ephemeral e2e users leaked by crashed prior runs.
  *   2. Create an ephemeral Firebase Auth user for this run — unique email
  *      derived from the run id, random password — and grant it all permission
@@ -114,10 +114,10 @@ export default async function globalSetup(_config: FullConfig) {
   // --- Happy path --------------------------------------------------------
   if (emulatorMode) {
     const startedAt = Date.now();
-    const warmed = await warmFirestoreTriggers();
+    const warmed = await warmEmulatorFunctions();
     // eslint-disable-next-line no-console
     console.log(
-      `[globalSetup] warmed ${warmed.length} Firestore trigger(s) in ${Date.now() - startedAt} ms`,
+      `[globalSetup] warmed ${warmed.length} function(s) in ${Date.now() - startedAt} ms`,
     );
   }
 

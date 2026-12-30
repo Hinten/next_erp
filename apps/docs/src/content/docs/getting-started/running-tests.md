@@ -156,7 +156,8 @@ firebase emulators:exec --config firebase.e2e.json --project demo-erp \
 The emulator delivers Firestore triggers **one at a time**, in commit order, for
 the whole suite. A function's first event would also wait for its worker to
 start (5 to 13 seconds on a CI runner) and hold up every event behind it, so
-`globalSetup` starts all the Firestore triggers before the first test. A spec
+`globalSetup` starts all the Firestore triggers and callables before the first
+test. A spec
 that polls for what a trigger wrote is still waiting behind every write made
 before its own, by any worker. Keep fixtures in triggered collections (`pedidos`,
 `produtos`, …) small. A spec that needs hundreds of documents there and does

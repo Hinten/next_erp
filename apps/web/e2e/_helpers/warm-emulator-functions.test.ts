@@ -2,7 +2,7 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { warmFirestoreTriggers } from './warm-firestore-triggers';
+import { warmEmulatorFunctions } from './warm-emulator-functions';
 
 const firestore = (name: string) => ({
   name,
@@ -11,7 +11,7 @@ const firestore = (name: string) => ({
 });
 
 /** Stands in for both the emulator hub and the functions emulator. */
-describe('warmFirestoreTriggers', () => {
+describe('warmEmulatorFunctions', () => {
   let server: Server;
   let host: string;
   let healthPaths: string[];
@@ -49,11 +49,12 @@ describe('warmFirestoreTriggers', () => {
     FIREBASE_EMULATOR_HUB: host,
   });
 
-  it('asks every Firestore trigger for its health, and nothing else', async () => {
+  it('asks every Firestore trigger and callable for its health, and nothing else', async () => {
     const names = ['a', 'b', 'c', 'd', 'e', 'f'].map((s) => `on${s}Changed`);
     triggers = [
       ...names.map(firestore),
-      { name: 'aCallable', region: 'us-central1' },
+      { name: 'aCallable', region: 'us-central1', labels: { 'deployment-callable': 'true' } },
+      { name: 'anHttpFunction', region: 'us-central1', labels: {} },
       {
         name: 'onUpload',
         region: 'us-central1',
@@ -61,27 +62,28 @@ describe('warmFirestoreTriggers', () => {
       },
     ];
 
-    expect(await warmFirestoreTriggers(env())).toEqual(names);
-    expect(healthPaths.sort()).toEqual(
-      names.map((name) => `/demo-erp/us-central1/${name}-0/__/health`),
-    );
+    expect(await warmEmulatorFunctions(env())).toEqual([...names, 'aCallable']);
+    expect(healthPaths.sort()).toEqual([
+      '/demo-erp/us-central1/aCallable/__/health',
+      ...names.map((name) => `/demo-erp/us-central1/${name}-0/__/health`),
+    ]);
   });
 
   it('fails the setup, naming the trigger, when one does not start', async () => {
     triggers = [firestore('onPedidoChanged')];
     healthStatus = 500;
-    await expect(warmFirestoreTriggers(env())).rejects.toThrow(
+    await expect(warmEmulatorFunctions(env())).rejects.toThrow(
       /onPedidoChanged did not start: HTTP 500 worker says so/,
     );
   });
 
   it('has nothing to warm when the functions emulator is not running', async () => {
     hasFunctions = false;
-    expect(await warmFirestoreTriggers(env())).toEqual([]);
+    expect(await warmEmulatorFunctions(env())).toEqual([]);
   });
 
   it('refuses to skip silently when the hub address is missing', async () => {
-    await expect(warmFirestoreTriggers({ NODE_ENV: 'test' })).rejects.toThrow(
+    await expect(warmEmulatorFunctions({ NODE_ENV: 'test' })).rejects.toThrow(
       /FIREBASE_EMULATOR_HUB/,
     );
   });
