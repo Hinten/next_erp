@@ -1,0 +1,137 @@
+import { z } from 'zod';
+import type { CollectionMetadata } from './types';
+import { modoAtendimentoIaSchema, motivoTransferenciaIaSchema } from './atendimentoIa';
+import { millisSinceEpoch } from './shared/datetime';
+import { ttlExpiry } from './shared/ttl';
+
+// The `mensagem` bits: whoever reads the chat reads what the AI did in it.
+// Write/delete are inert, because the collection is `serverOwned`.
+const PERM_MENSAGEM_READ = 1n << 51n;
+const PERM_MENSAGEM_WRITE = 1n << 52n;
+const PERM_MENSAGEM_DELETE = 1n << 53n;
+
+export const estadoTurnoIaSchema = z.enum([
+  'gerando',
+  'sombra',
+  'sugerido',
+  'publicado',
+  'transferido',
+  'descartado',
+  'erro',
+]);
+export type EstadoTurnoIa = z.infer<typeof estadoTurnoIaSchema>;
+
+/** Named members of {@link estadoTurnoIaSchema}. */
+export const ESTADO_TURNO_IA = {
+  gerando: 'gerando',
+  /** Logged only: the account is in shadow mode. */
+  sombra: 'sombra',
+  /** Waiting for a person to send, edit or ignore it. */
+  sugerido: 'sugerido',
+  /** Became a mensagem. */
+  publicado: 'publicado',
+  /** Ended by calling a person. */
+  transferido: 'transferido',
+  /** Overtaken: a newer message, a person, a switch. */
+  descartado: 'descartado',
+  erro: 'erro',
+} as const satisfies Record<string, EstadoTurnoIa>;
+
+/** One tool call. Arguments and result are not stored: they carry customer data. */
+export const ferramentaTurnoIaSchema = z.object({
+  nome: z.string().min(1),
+  ok: z.boolean(),
+  duracaoMs: z.number().int().nonnegative(),
+});
+
+export const usoTurnoIaSchema = z.object({
+  chamadas: z.number().int().nonnegative().default(0),
+  tokensEntrada: z.number().int().nonnegative().default(0),
+  tokensCache: z.number().int().nonnegative().default(0),
+  tokensSaida: z.number().int().nonnegative().default(0),
+});
+export type UsoTurnoIa = z.infer<typeof usoTurnoIaSchema>;
+
+/**
+ * `chat/{conversaId}/turnosIa/{turnoId}` — one turn of the AI: what it read,
+ * what it wrote and why it stopped. Under the conversa, so `onConversaDeleted`
+ * deletes it too.
+ *
+ * It does not name the mensagem it became: `reanchor` (`apps/whatsapp` outbound)
+ * re-creates a sent mensagem under another id. The link is `mensagem.autorIa.turnoId`,
+ * which survives that.
+ */
+export const turnoIaSchema = z.object({
+  sessaoId: z.string().min(1),
+  seq: z.number().int().nonnegative(),
+  /** The mode it ran in (`modoEfetivo`). */
+  modo: modoAtendimentoIaSchema,
+  estado: estadoTurnoIaSchema,
+  versaoPrompt: z.number().int().nonnegative(),
+  modelo: z.string().min(1),
+  /** What the customer wrote, already through `mascararDadosPessoais`. */
+  entrada: z.string().default(''),
+  /** The answer as the customer would read it. */
+  resposta: z.string().nullable().default(null),
+  motivo: motivoTransferenciaIaSchema.nullable().default(null),
+  /** Technical detail of a block or a failure, for whoever investigates. */
+  detalhe: z.string().max(500).nullable().default(null),
+  ferramentas: z.array(ferramentaTurnoIaSchema).default([]),
+  uso: usoTurnoIaSchema.nullable().default(null),
+  criadoEm: millisSinceEpoch(),
+  concluidoEm: millisSinceEpoch().nullable().default(null),
+  /** TTL (`./shared/ttl`): `RETENCAO_TURNO_IA_DIAS` after `criadoEm`, on every turn. */
+  expiraEm: ttlExpiry().nullable().optional(),
+});
+export type TurnoIa = z.infer<typeof turnoIaSchema>;
+
+export const turnoIaMeta: CollectionMetadata = {
+  collectionPath: 'chat/{conversaId}/turnosIa',
+  permissions: {
+    read: PERM_MENSAGEM_READ,
+    write: PERM_MENSAGEM_WRITE,
+    delete: PERM_MENSAGEM_DELETE,
+  },
+  serverOwned: true,
+  // Every read is scoped to one conversa; the review list goes through a route.
+  noCollectionGroupRead: true,
+};
+
+export const turnoIa = { schema: turnoIaSchema, meta: turnoIaMeta };
+
+/** The single document id under `chat/{conversaId}/controleIa`. */
+export const CONTROLE_IA_DOC_ID = 'atual';
+
+/** ⚠️ Admin-only and default-deny: not a DomainSchema, not in `ALL_DOMAINS`. */
+export const CONTROLE_IA_COLLECTION_PATH = 'chat/{conversaId}/controleIa';
+
+/**
+ * `chat/{conversaId}/controleIa/atual` — the working state of the session. Apart
+ * from the conversa because it changes on every message, and each change of the
+ * conversa re-renders the inbox of every operator.
+ */
+export const controleIaSchema = z.object({
+  sessaoId: z.string().min(1),
+  /**
+   * Customer messages of this session. Rises in the transaction that CREATES the
+   * mensagem, so a redelivery does not count twice.
+   */
+  seq: z.number().int().nonnegative().default(0),
+  /** The last `seq` a turn finished with, whatever its outcome. */
+  seqAtendida: z.number().int().nonnegative().default(0),
+  turnos: z.number().int().nonnegative().default(0),
+  /** Fixed for the session, so the tone does not change midway. 0 = the prompt in code. */
+  versaoPrompt: z.number().int().nonnegative(),
+  modelo: z.string().min(1),
+  /**
+   * When the pending turn must have finished; null when none is pending. The
+   * sweep reads this and calls a person for whatever is overdue.
+   */
+  prazoTurno: millisSinceEpoch().nullable().default(null),
+  /** Who is generating, and until when nobody else may. */
+  lease: z
+    .object({ id: z.string().min(1), ate: millisSinceEpoch() })
+    .nullable()
+    .default(null),
+});
+export type ControleIa = z.infer<typeof controleIaSchema>;

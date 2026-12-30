@@ -74,6 +74,9 @@ export const RETENCAO_ENVIO_PRECO_SHOPEE_DIAS = 180;
 /** Processed `whatsappVinculos/*\/mensagens` — redundant copies already replayed into the chat. */
 export const RETENCAO_VINCULO_WHATSAPP_DIAS = 30;
 
+/** Turns of the AI attendant (`chat/*\/turnosIa`): masked, but still what a customer wrote. */
+export const RETENCAO_TURNO_IA_DIAS = 30;
+
 /** Amazon feed submission records (`feedsAmazon`). The in-flight lease is never stamped. */
 export const RETENCAO_FEED_AMAZON_DIAS = 180;
 
@@ -257,5 +260,9 @@ export const TTL_POLICIES: readonly TtlPolicy[] = [
     collectionGroup: 'contagensEnvioPrecoLojaIntegrada',
     motivo:
       'Loja Integrada "Atualizar preços": each run\'s send counter, 30 days after its last send.',
+  },
+  {
+    collectionGroup: 'turnosIa',
+    motivo: 'apps/whatsapp AI attendant: every turn, 30 days after it starts.',
   },
 ];

@@ -33,7 +33,7 @@ Today every WhatsApp customer waits for a person; the only automation is a fixed
 
 On the conversa:
 - `atendimentoIa` (server-owned): `sessaoId`, `status` (`ativa | aguardandoHumano | encerrada`), `modo`, `motivo`, `resumo`, `iniciadoEm`.
-- `iaPausadaEm` (client-writable): set by every human takeover, including bulk state changes. The rule only asks **whether it is null**; it never compares the operator's PC clock with the server's.
+- `iaPausadaEm` (client-writable): set by every human takeover, including bulk state changes and a template sent without entering the chat (that one in the transaction of the `template-message` route). The rule only asks **whether it is null**; it never compares the operator's PC clock with the server's.
 
 On the mensagem:
 - `autorIa` (server-owned): `sessaoId`, `seq`, `turnoId`, `versaoPrompt`, `clienteId`, `tipo` (`resposta | aviso`). `user_id` stays null, or `mensagemDoOperador` would count the AI as a person.
@@ -47,14 +47,14 @@ On the mensagem:
 - The button is disabled, with the reason shown, when the account is not in automatic mode, the 24 h window has closed, or the chat is not WhatsApp.
 - "Entrar na conversa" takes the chat back at any time.
 
-**Four pure rules in `packages/schemas`:**
+**Four pure rules in `packages/schemas/src/atendimentoIaRegras.ts`.** Each returns the reason it refuses, or null when it allows, so a log can say why the AI stayed quiet:
 
 | Rule | Used for | Requires |
 |---|---|---|
-| `podeGerarTurno` | shadow and suggestion | session, switch on; a person attending is fine |
-| `podeResponderSozinha` | starting and publishing an automatic reply | automatic mode, `ativa`, `naoRespondido`, not paused |
-| `podeEnviarMensagemIa` | `claimOutbound` | same session, `seq` and cliente; nobody took over; under 2 minutes old |
-| `podeEnviarAviso` | handoff text | same session, nobody took over |
+| `bloqueioTurno` | shadow and suggestion | session, switch on; a person attending is fine |
+| `bloqueioRespostaSozinha` | starting and publishing an automatic reply | automatic mode, `ativa`, `naoRespondido`, not paused |
+| `bloqueioEnvioResposta` | `claimOutbound` | same session, `seq` and cliente; nobody took over; under 2 minutes old |
+| `bloqueioEnvioAviso` | handoff text | automatic mode, the session waits for a person, same session and cliente, nobody took over; no age limit |
 
 Messages a person approved (orçamentos, accepted suggestions) carry that person's `user_id` and skip the AI rules. A refused AI message gets a final state at once, so the sweep cannot send it later.
 
@@ -202,7 +202,7 @@ New page **Configurações → Inteligência artificial → Atendente de WhatsAp
 3. A person edits it, tries it in **Testar**, and clicks **Publicar** with a short note.
 4. Each publication is a numbered version with author and date. Versions can be compared, and an old one restored in one click. Every AI message records the version that wrote it.
 
-**When changes apply:** switches, modes and limits at once; a new prompt or model from the next session, so an ongoing conversation does not change tone midway.
+**When changes apply:** switches, limits and a mode turned **down** at once. A mode turned **up**, a new prompt or a new model from the next session: an ongoing conversation does not change tone midway, and one that started in shadow, with a person in it, does not suddenly get an answer from the AI. The mode at the start of the session is a ceiling: an account lowered and raised again gives open sessions their mode back, except where a person took over.
 
 **Who can change it:** viewing needs `configuracoes.read` and saving needs `integracao.write`, as on the current page. Saving goes through the server, which validates and records who changed what. Two people editing at once get a warning, not a silent overwrite.
 
@@ -230,7 +230,7 @@ The repository is public: real chats, playbooks and prompts stay in Firestore or
 |---|---|---|---|
 | 0 | Plan and ADR 0017; draft privacy text (goes live after the lawyer) | `.master_plans/atendimento-ia/` | this PR |
 | 1 | Shared masker and mining tool | `packages/schemas`, `tools/migrations` | this PR |
-| 2 | Schemas, the four rules, indexes, TTL, prompt versions; both rulesets | `packages/schemas`, `packages/rules-gen` | |
+| 2 | Schemas of the session, settings, prompt versions and turn log; the four rules, indexes, TTL; both rulesets. The fields on the pedido and the return request come in steps 10 and 11, with the code that uses them | `packages/schemas`, `packages/rules-gen` | |
 | 3 | Agent loop with usage logging | `packages/ai/src/admin` | |
 | 4a | Move the shared MCP parts to a package, with no behaviour change | `apps/functions/src/mcp`, `packages/data/src/admin/catalogo` | |
 | 4b | Product, size and policy tools; move `precoDoProdutoNaLista` and `selectableFaixas` to schemas | `packages/data/src/admin/atendimento-ia` | |
@@ -239,7 +239,7 @@ The repository is public: real chats, playbooks and prompts stay in Firestore or
 | 5b | Testar tab, "Importar análise", "AI vs human" review list | same | |
 | 6 | Session start, turn queue, audio, sweep, **shadow mode** | `apps/whatsapp/{lib,functions}` | |
 | 7 | Evaluation runner and synthetic cases | `apps/whatsapp/scripts` | |
-| 8 | Suggestion card, queue tab, sound in the app shell, takeover stamps, aviso when overdue | `apps/web` | |
+| 8 | Suggestion card, queue tab, sound in the app shell, takeover stamps (the template route included), aviso when overdue. A message sent from a suggestion carries the turn id in its own field, not `autorIa` | `apps/web`, `apps/whatsapp` | |
 | 9 | Internal service route for quoting; freight tool | `apps/melhor-envio`, step 4 module | |
 | 10a | Server adapter for the pedido port; `criar_pedido` and `alterar_pedido` | `packages/data/src/pedido`, `packages/schemas` | |
 | 10b | Pedido ↔ conversa links on both screens, including manual linking (useful on its own; can go first) | `packages/schemas`, `apps/web` | |
