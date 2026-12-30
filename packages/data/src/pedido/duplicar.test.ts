@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ItemDoPedido } from '@delfrance/schemas';
+import { pedidoCriadoNoErp, type ItemDoPedido } from '@delfrance/schemas';
 import { createFakeDevolucaoPort } from './fakePort';
 import { PedidoConflictError } from './usecases';
 import {
@@ -159,6 +159,29 @@ describe('buildDuplicarPedidoSeed', () => {
       expect(values[key], `expected ${key} to be stripped`).toBeNull();
     }
   });
+
+  it.each(['shopee', 'amazon', 'tiktok'])(
+    'a duplicate of an imported %s order is an order created in the ERP',
+    async (tipo) => {
+      const importado = {
+        numero: 'NUMERO-DO-CANAL',
+        marketplace: { tipo, status: 'READY_TO_SHIP' },
+        capturaComprador: { estado: 'capturado' },
+      };
+      const { values } = await seed(importado);
+
+      expect(values.marketplace).toBeNull();
+      expect(values.capturaComprador).toBeNull();
+      // `createPedidoWithNumero` mints the copy's own number on save.
+      expect(
+        pedidoCriadoNoErp({
+          numero: 'VEN-000200',
+          lastMarketplaceUpdate: values.lastMarketplaceUpdate,
+          marketplace: values.marketplace,
+        }),
+      ).toBe(true);
+    },
+  );
 
   it('drops the four legacy money pass-throughs — they are not modeled at all (#1151)', async () => {
     // These were strip-list entries until #1151 removed them from

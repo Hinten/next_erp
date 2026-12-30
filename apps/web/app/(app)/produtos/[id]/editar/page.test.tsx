@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen } from '@testing-library/react';
 import { initializeApp } from 'firebase/app';
 import { getFirestore, queryEqual, type Query } from 'firebase/firestore';
+import { FormProvider, useForm } from 'react-hook-form';
 import { buildQuery, limit, whereEqual } from '@delfrance/data';
 import { AfterSaveBlockedError, type FieldConfig, type FieldRenderProps } from '@delfrance/ui';
 import { CAMPO_MUDANCAS_REFERENCIAS, CAMPO_REFERENCIAS } from '@/lib/produtos/fotosReferencia';
@@ -33,8 +34,8 @@ import { MENSAGEM_RASCUNHO_SHOPEE_PENDENTE } from '@/lib/produtos/rascunhoShopee
  * `onDirtyChange` arms `extraDirty`, and `onAfterSave` stops the navigation
  * AFTER the Mercado Livre flush — never flushing a draft.
  *
- * Plus the edit-only Amazon tab (step 9): its anchor never reaches the produto
- * write, and what the page hands it.
+ * Plus the edit-only Amazon (step 9) and Loja Integrada (step 11) tabs: their
+ * anchors never reach the produto write, and what the page hands them.
  *
  * `ObjectView` is stubbed to capture its props; only the I/O edges are doubled
  * (the snapshot hooks, the kit-status use-case, the Shopee link hook, the
@@ -42,6 +43,7 @@ import { MENSAGEM_RASCUNHO_SHOPEE_PENDENTE } from '@/lib/produtos/rascunhoShopee
  */
 
 interface Capturado {
+  title?: ReactNode;
   schema?: { shape: Record<string, unknown> };
   sections?: string[];
   excludedFields?: string[];
@@ -88,6 +90,10 @@ const h = vi.hoisted(() => ({
   mlTab: null as Record<string, unknown> | null,
   /** The props the page handed the (stubbed) Amazon tab, last render. */
   amazonTab: null as Record<string, unknown> | null,
+  /** The props the page handed the (stubbed) Loja Integrada tab, last render. */
+  liTab: null as Record<string, unknown> | null,
+  /** A new produto's doc is still loading: the hook keeps the last one's meanwhile. */
+  carregandoDoc: false,
   /**
    * The STORED variation children the page's `paiId == p1` query answers
    * (KNOWN #9 round 2); every other live query answers `[]`. Replace the
@@ -96,6 +102,8 @@ const h = vi.hoisted(() => ({
   filhos: [] as { id: string; data: Record<string, unknown> }[],
   /** Whether that children answer came from the browser's cache. */
   filhosDoCache: false,
+  /** That answer as last given: one object until it changes, as the hook keeps it. */
+  snapDosFilhos: null as { data: unknown; fromCache: boolean } | null,
   /** One instance each, as in the app: a new one per render would rebuild every memo. */
   vazio: [] as never[],
   storage: {},
@@ -131,9 +139,10 @@ vi.mock('@/lib/firebase/client', () => ({
 }));
 vi.mock('@delfrance/data/hooks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@delfrance/data/hooks')>()),
-  useSnapshot: (q: Query | null) => ({
-    data:
-      q && queryEqual(q, consultaDosFilhos())
+  useSnapshot: (q: Query | null) => {
+    const filhos = q !== null && queryEqual(q, consultaDosFilhos());
+    const snap = {
+      data: filhos
         ? h.filhos
         : q &&
             queryEqual(
@@ -142,15 +151,21 @@ vi.mock('@delfrance/data/hooks', async (importOriginal) => ({
             )
           ? h.parentChildren
           : h.vazio,
-    loading: false,
-    error: undefined,
-    fromCache: q !== null && queryEqual(q, consultaDosFilhos()) && h.filhosDoCache,
-  }),
+      loading: false,
+      error: undefined,
+      fromCache: filhos && h.filhosDoCache,
+    };
+    if (!filhos) return snap;
+    const antes = h.snapDosFilhos;
+    if (antes?.data === snap.data && antes.fromCache === snap.fromCache) return antes;
+    h.snapDosFilhos = snap;
+    return snap;
+  },
   useDocSnapshot: (ref: { path: string } | null): Snap => {
     const data = ref ? h.docs.get(ref.path) : undefined;
     return {
       data: ref && data ? { id: ref.path.split('/').at(-1)!, data } : null,
-      loading: false,
+      loading: h.carregandoDoc,
       error: undefined,
       fromCache: false,
     };
@@ -193,6 +208,12 @@ vi.mock('../../_components/amazon/AmazonVinculosTab', () => ({
     return <div data-testid="amazon-tab-stub" />;
   },
 }));
+vi.mock('../../_components/loja-integrada/LojaIntegradaTab', () => ({
+  LojaIntegradaTab: (props: Record<string, unknown>) => {
+    h.liTab = props;
+    return <div data-testid="li-tab-stub" />;
+  },
+}));
 vi.mock('@/lib/shopee/kitNativo', () => ({
   useKitNativoShopee: (_db: unknown, raiz: string | null) => {
     h.raizes.push(raiz);
@@ -212,6 +233,7 @@ import EditarProdutoPage from './page';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import {
   SECTION_AMAZON,
+  SECTION_LOJA_INTEGRADA,
   SECTION_SHOPEE,
   produtoObjectViewSchema,
 } from '../../_components/produtoFields';
@@ -265,6 +287,8 @@ beforeEach(() => {
   h.shopeeTab = null;
   h.mlTab = null;
   h.amazonTab = null;
+  h.liTab = null;
+  h.carregandoDoc = false;
   h.filhos = [];
   h.filhosDoCache = false;
   h.parentChildren = [];
@@ -283,6 +307,30 @@ it('opens with the product settings in Dados gerais and ends with Histórico', (
     ehUsado: { label: 'Produto usado', section: 'Dados gerais' },
     modificacoes: { label: 'Histórico', section: 'Histórico' },
   });
+});
+
+it('the heading names the produto only once its own document is there', () => {
+  function Cabecalho() {
+    const form = useForm({ defaultValues: { nome: 'Camisa', sku: 'SKU-A' } });
+    return <FormProvider {...form}>{capturado().title}</FormProvider>;
+  }
+  const titulo = () => {
+    const { container, unmount } = render(
+      <MantineTestProvider>
+        <Cabecalho />
+      </MantineTestProvider>,
+    );
+    const texto = container.querySelector('h2')?.textContent;
+    unmount();
+    return texto;
+  };
+  h.docs.set('produtos/p1', { nome: 'Camisa', sku: 'SKU-A', paiId: null });
+  const atualizar = montar();
+  expect(titulo()).toBe('Editar Camisa - SKU-A');
+  // The last produto's document is still in hand.
+  h.carregandoDoc = true;
+  atualizar();
+  expect(titulo()).toBe('Editar produto');
 });
 
 describe('direct variation editing', () => {
@@ -332,6 +380,7 @@ describe('produtos/[id]/editar — the Amazon tab (step 9)', () => {
     expect(daTela).toEqual([
       'modificacoes',
       'amazon',
+      'lojaIntegrada',
       CAMPO_REFERENCIAS,
       ...(ERP_MCP_ENABLED ? ['contextoMcp'] : []),
     ]);
@@ -398,6 +447,87 @@ describe('produtos/[id]/editar — the Amazon tab (step 9)', () => {
   it('NEAR-MISS: the produto doc not loaded ⇒ `null`, so the tab reads nothing', () => {
     montar();
     expect(abaAmazon()?.produto).toBeNull();
+  });
+});
+
+describe('produtos/[id]/editar — the Loja Integrada tab (step 11)', () => {
+  function abaLi() {
+    const campo = capturado().fields?.lojaIntegrada;
+    if (!campo?.renderInput) throw new Error('the page overrides no «lojaIntegrada» input');
+    expect(campo.section).toBe(SECTION_LOJA_INTEGRADA);
+    render(
+      <MantineTestProvider>
+        {campo.renderInput({} as FieldRenderProps) as ReactNode}
+      </MantineTestProvider>,
+    );
+    return h.liTab;
+  }
+
+  it('hands the tab the main product, the names and SKUs', () => {
+    h.docs.set('produtos/p1', { nome: 'Camisa', sku: 'SKU-A', paiId: null, ehKit: false });
+    h.filhos = [
+      { id: 'prod-filho-1', data: { nome: 'Camisa M', sku: 'SKU-A-M', paiId: 'p1' } },
+      { id: 'prod-filho-2', data: { nome: 'Camisa G', paiId: 'p1' } },
+    ];
+    montar();
+    expect(abaLi()).toEqual({
+      produtoId: 'p1',
+      db,
+      produto: { paiId: null, nome: 'Camisa', sku: 'SKU-A' },
+      filhos: [
+        { id: 'prod-filho-1', nome: 'Camisa M', sku: 'SKU-A-M' },
+        { id: 'prod-filho-2', nome: 'Camisa G', sku: null },
+      ],
+    });
+  });
+
+  it('a variation’s page says whose variation it is', () => {
+    h.docs.set('produtos/p1', { nome: 'Camisa M', sku: 'SKU-A-M', paiId: 'root' });
+    montar();
+    expect(abaLi()?.produto).toEqual({ paiId: 'root', nome: 'Camisa M', sku: 'SKU-A-M' });
+  });
+
+  it('a stored rename reaches the tab, the main product’s and a variation’s', () => {
+    h.docs.set('produtos/p1', { nome: 'Camisa', sku: 'SKU-A', paiId: null });
+    h.filhos = [{ id: 'prod-filho-1', data: { nome: 'Camisa M', sku: 'SKU-A-M', paiId: 'p1' } }];
+    const atualizar = montar();
+    abaLi();
+    h.docs.set('produtos/p1', { nome: 'Camisa Nova', sku: 'SKU-B', paiId: null });
+    atualizar();
+    expect(abaLi()?.produto).toEqual({ paiId: null, nome: 'Camisa Nova', sku: 'SKU-B' });
+    h.filhos = [
+      { id: 'prod-filho-1', data: { nome: 'Camisa Média', sku: 'SKU-B-M', paiId: 'p1' } },
+    ];
+    atualizar();
+    expect(abaLi()?.filhos).toEqual([{ id: 'prod-filho-1', nome: 'Camisa Média', sku: 'SKU-B-M' }]);
+  });
+
+  it('a raw document (it failed its schema) hands over no name the tab would trip on', () => {
+    h.docs.set('produtos/p1', { nome: 7, sku: 7001 });
+    h.filhos = [
+      { id: 'prod-filho-1', data: { nome: null, sku: 7002, paiId: 'p1' } },
+      { id: 'prod-filho-2', data: { nome: 8, sku: null, paiId: 'p1' } },
+    ];
+    montar();
+    expect(abaLi()).toMatchObject({
+      produto: { paiId: null, nome: null, sku: null },
+      filhos: [
+        { id: 'prod-filho-1', nome: null, sku: null },
+        { id: 'prod-filho-2', nome: null, sku: null },
+      ],
+    });
+  });
+
+  it('nothing to hand over yet: no document, or the last produto’s while this one loads', () => {
+    const atualizar = montar();
+    expect(abaLi()?.produto).toBeUndefined();
+    h.docs.set('produtos/p1', { nome: 'Camisa', sku: 'SKU-A', paiId: null });
+    atualizar();
+    expect(abaLi()?.produto).toEqual({ paiId: null, nome: 'Camisa', sku: 'SKU-A' });
+    // The same document, still in hand while the hook waits for another one.
+    h.carregandoDoc = true;
+    atualizar();
+    expect(abaLi()?.produto).toBeUndefined();
   });
 });
 

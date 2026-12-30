@@ -64,6 +64,7 @@ describe('the constants', () => {
       disponibilidade: 'fulfillmentAvailability',
       relacoes: 'relationships',
       issues: 'issues',
+      tiposDeProduto: 'productTypes',
     });
     // The offer (step 13).
     expect(barril.VERSAO_API_LISTINGS).toBe('2021-08-01');

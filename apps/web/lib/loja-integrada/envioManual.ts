@@ -1,9 +1,10 @@
 /**
- * What the two Loja Integrada `/produtos` push providers share — the manual stock
+ * What the three Loja Integrada `/produtos` push providers share — the manual stock
  * push (`lib/marketplace/estoque/providers/lojaIntegrada.ts`, master plan step
- * 12) and the manual price push (`lib/marketplace/preco/providers/lojaIntegrada.ts`,
- * step 13). Their routes answer the same row shape and only ENQUEUE, so both are
- * sliced, fail and are drawn in the same way. Written once here and
+ * 12), the manual price push (`lib/marketplace/preco/providers/lojaIntegrada.ts`,
+ * step 13) and the pause (`lib/marketplace/anuncioStatus/providers/lojaIntegrada.ts`,
+ * step 11). Their routes answer the same row shape and only ENQUEUE, so all three
+ * are sliced, fail and are drawn in the same way. Written once here and
  * parameterised by what differs per flow ({@link FluxoEnvioManualLi}) — the
  * `lib/amazon/envioManual.ts` precedent.
  *
@@ -13,9 +14,10 @@
  *   sent one after the other: a supported channel receives the WHOLE /produtos
  *   selection (`push/run.ts`), and the body's cap would otherwise make the
  *   client throw and break every conta after this one.
- * - ⚠️ **At most ONE slice per run may queue anything.** The backend bounds the
- *   children ONE request queues (`LI_SELECAO_EXCEDE_LIMITE` refuses a slice
- *   whole above it) so that a manual push never holds the flow's single-file
+ * - ⚠️ **At most ONE slice per run may queue anything.** The backend bounds what
+ *   ONE request queues (a push: its children, and `LI_SELECAO_EXCEDE_LIMITE`
+ *   refuses a slice whole above the bound; a pause: one job per main product,
+ *   within the body's cap) so that a manual push never holds the flow's single-file
  *   queue long enough to delay the other sends on it; that bound is per REQUEST,
  *   so N slices would queue N times it. Once a slice MAY have queued something —
  *   a row `enfileirado`, a `falha` row (it may have landed), or an outcome
@@ -45,7 +47,7 @@
  * 2. **`ZodError`** — a body the shared schema refused before any request ⇒
  *    `falha`, nothing queued;
  * 3. **an unreadable 2xx** (narrowed BEFORE its parent, the HTTP error) ⇒
- *    `falha` + the suffix: it may well have queued every child it was about to
+ *    `falha` + the suffix: it may well have queued everything it was about to
  *    describe;
  * 4. **a non-2xx**: a code of `codigosNaoTentado` ⇒ `nao-tentado` with the
  *    backend's sentence (nothing was queued); any other ⇒ `falha` with its
@@ -91,10 +93,10 @@ export const MENSAGEM_SELECAO_INVALIDA_LI =
  */
 export type LoteDaRodadaLi = 'enfileirado' | 'incerto';
 
-/** What a child's row says, in both flows. */
+/** What a row says, in every flow. */
 export type ResultadoEnvioManualLi = ResultadoEnvioEstoqueLi | ResultadoEnvioPrecoLi;
 
-/** The part of the two routes' 200 answers this module reads. */
+/** The part of the three routes' 200 answers this module reads. */
 export interface RespostaEnvioManualLi {
   readonly listings: readonly {
     readonly produtoId: string;
@@ -146,8 +148,8 @@ export interface CamposLinhaEnvioManualLi {
 
 /**
  * The row a route answer's `resultado` becomes. ⚠️ `enfileirado` stays itself,
- * NEVER `enviado`: the route only put the child's task on the queue, and its send
- * run decides later, from fresh reads, whether anything is written.
+ * NEVER `enviado`: the route only queued the work, and its run decides later, from
+ * fresh reads, whether anything is written.
  */
 const OUTCOME_DO_RESULTADO_LI: Readonly<Record<ResultadoEnvioManualLi, PushOutcome>> = {
   [RESULTADO_ENVIO_ESTOQUE_LI.enfileirado]: 'enfileirado',
@@ -262,11 +264,12 @@ export async function enviarEmFatiasLi<R extends { readonly produtoId: string }>
   const linhasDaResposta = (res: RespostaEnvioManualLi): R[] => {
     const rows = res.listings.map((l) =>
       linha({
-        // The CHILD — its own listing on this channel; the store product id
-        // tells two children of one family apart.
+        // A push answers per CHILD, its own listing on this channel (the store
+        // product id tells two children of one family apart); a pause answers
+        // per MAIN product.
         produtoId: l.produtoId,
-        // The child's own name when the backend read it; else the name of the
-        // id the operator SELECTED (its parent, or itself).
+        // The row's own name when the backend read it; else the name of the id
+        // the operator SELECTED (another one of the family, or itself).
         produtoNome:
           l.produtoNome ??
           nomePorProdutoId.get(l.solicitadoId) ??
@@ -278,8 +281,8 @@ export async function enviarEmFatiasLi<R extends { readonly produtoId: string }>
         mensagem: l.mensagem,
       }),
     );
-    // A selected id none of whose children made a row: ONE row, under the id
-    // the operator asked for.
+    // A selected id that led to no row: ONE row, under the id the operator asked
+    // for.
     for (const p of res.produtosSemEnvio) {
       rows.push(
         linha({

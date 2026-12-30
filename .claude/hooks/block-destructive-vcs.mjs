@@ -6,8 +6,9 @@
 // prefixes. This hook is the order-independent backstop for force-pushes,
 // history rewriting, destructive branch operations, direct mutation of
 // `main` and `production`, PR merges, workflow dispatches, secret
-// and variable changes, and writes made through `gh api`. The one exception
-// is answering and resolving a pull request review thread.
+// and variable changes, and writes made through `gh api`. The exceptions are
+// answering and resolving a pull request review thread and, in a cloud
+// session, opening a pull request.
 //
 // It guards against accidents and against the command shapes an agent types
 // by habit. It is not a sandbox: the branch rulesets on GitHub are the control
@@ -1415,18 +1416,71 @@ const REVIEW_COMMENTS_PATH = /(?:^|\/)pulls\/[^/?]+\/comments(?:[/?]|$)/;
 const REVIEW_THREAD_HINT =
   " Answering and resolving a pull request review thread are allowed through GraphQL instead: `gh api graphql -f query='mutation($thread: ID!, $body: String!) { addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) { comment { url } } }' -F thread=PRRT_… -f body='…'`, then the `resolveReviewThread(input: {threadId: $thread})` mutation the same way. The thread id (`PRRT_…`) comes from `pullRequest.reviewThreads` in a GraphQL query; it is not the comment id.";
 
-/** The hint, when the refused REST call was an answer to a review thread. */
-function reviewThreadHint(positionals, fields) {
+// A cloud session (Claude Code on the web) reaches GitHub through a proxy that
+// answers every GraphQL request with a 403. `gh pr create` and the two review
+// thread mutations are GraphQL, so there the same three actions exist only as
+// REST calls: two of GitHub's own, and a `ccr` route of the proxy. They are let
+// through in a cloud session alone (repository owner's decision). The session's
+// own environment says where it runs; a variable typed into the command does
+// not reach this process.
+const CLOUD_SESSION = process.env.CLAUDE_CODE_REMOTE === 'true';
+const CLOUD_POSTS = [
+  {
+    path: /^\/?repos\/\w[\w.-]*\/\w[\w.-]*\/pulls$/,
+    required: ['title', 'head', 'base'],
+    optional: ['body', 'draft'],
+  },
+  {
+    path: /^\/?repos\/\w[\w.-]*\/\w[\w.-]*\/pulls\/\d+\/comments\/\d+\/replies$/,
+    required: ['body'],
+    optional: [],
+  },
+  {
+    path: /^\/?repos\/\w[\w.-]*\/\w[\w.-]*\/pulls\/\d+\/ccr\/comments\/\d+\/resolve$/,
+    required: [],
+    optional: [],
+  },
+];
+
+/** Whether the call is one of CLOUD_POSTS, with its fields and no others. */
+function allowedCloudPost({ methods, fields, inputs, positionals }) {
+  if (!CLOUD_SESSION || inputs.length > 0 || positionals.length !== 1) return false;
+  if (methods.some((method) => method !== 'POST')) return false;
+  const post = CLOUD_POSTS.find(({ path }) => path.test(positionals[0]));
+  if (!post) return false;
+  const keys = fields.map((field) => field.split('=')[0]);
+  return (
+    post.required.every((key) => keys.includes(key)) &&
+    keys.every((key) => post.required.includes(key) || post.optional.includes(key))
+  );
+}
+
+// The path comes first in these commands: the deny rules in
+// .claude/settings.json refuse a `gh api` call that opens with `-X`.
+const PULLS_PATH = /(?:^|\/)repos\/[^/?]+\/[^/?]+\/pulls(?:\?|$)/;
+const THREAD_RESOLVE_PATH = /(?:^|\/)pulls\/[^/?]+\/ccr\/comments\/[^/?]+\/resolve(?:[/?]|$)/;
+const CREATE_HINT = ' Open a pull request with `gh pr create` instead.';
+const CLOUD_CREATE_HINT =
+  " In a cloud session a pull request is opened with exactly these fields: `gh api repos/OWNER/REPO/pulls -f title='…' -f head=BRANCH -f base=main -F draft=true -F body=@FILE`.";
+const CLOUD_THREAD_HINT =
+  " In a cloud session a review thread is answered with `gh api repos/OWNER/REPO/pulls/NUMBER/comments/COMMENT_ID/replies -f body='…'` and resolved with `gh api repos/OWNER/REPO/pulls/NUMBER/ccr/comments/COMMENT_ID/resolve -X POST`, with the numbers written out and no other field. The threads are listed by `gh api repos/OWNER/REPO/pulls/NUMBER/ccr/review_threads`.";
+
+/** The hint, when the refused REST call has a form that is allowed here. */
+function allowedFormHint(positionals, fields) {
   const [path = ''] = positionals;
-  const answers =
+  if (PULLS_PATH.test(path)) return CLOUD_SESSION ? CLOUD_CREATE_HINT : CREATE_HINT;
+  const thread =
     REVIEW_REPLY_PATH.test(path) ||
+    THREAD_RESOLVE_PATH.test(path) ||
     (REVIEW_COMMENTS_PATH.test(path) &&
       fields.some((field) => field.split('=')[0] === 'in_reply_to'));
-  return answers ? REVIEW_THREAD_HINT : '';
+  if (!thread) return '';
+  return CLOUD_SESSION ? CLOUD_THREAD_HINT : REVIEW_THREAD_HINT;
 }
 
 function dangerousGhApi(args, variables) {
-  const { help, methods, fields, inputs, positionals } = parseGhApi(args);
+  const parsed = parseGhApi(args);
+  const { help, methods, fields, inputs, positionals } = parsed;
   if (help) return null;
 
   if (positionals[0] === 'graphql') {
@@ -1461,7 +1515,8 @@ function dangerousGhApi(args, variables) {
     return null;
   }
 
-  const hint = reviewThreadHint(positionals, fields);
+  if (allowedCloudPost(parsed)) return null;
+  const hint = allowedFormHint(positionals, fields);
   if (methods.some((method) => method !== 'GET')) {
     return (
       'Agents may only read through `gh api`: requests with a method other than GET are forbidden.' +

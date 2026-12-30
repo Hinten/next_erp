@@ -63,6 +63,7 @@ import { AnexoManager } from '../../_components/AnexoManager';
 import { PhotoManager } from '@/components/photo-manager/PhotoManager';
 import { CustoField } from '../../_components/CustoField';
 import { EditarProdutoHeader, isProdutoPending } from '../../_components/EditarProdutoHeader';
+import { LojaIntegradaTab } from '../../_components/loja-integrada/LojaIntegradaTab';
 import { MercadoLivreTab } from '../../_components/mercado-livre/MercadoLivreTab';
 import { ShopeeTab } from '../../_components/shopee/ShopeeTab';
 import { EhKitField } from '../../_components/EhKitField';
@@ -102,6 +103,7 @@ import {
   SECTION_CONTEXT,
   SECTION_HISTORICO,
   SECTION_KIT,
+  SECTION_LOJA_INTEGRADA,
   SECTION_MERCADO_LIVRE,
   SECTION_SHOPEE,
   SECTION_VARIACOES,
@@ -119,13 +121,14 @@ const EMPTY_ASSISTANT_MARKS: ReadonlySet<string> = new Set();
  * the `mercadoLivre` and `shopee` tab anchors) plus edit-only UI-anchor keys
  * whose only job is giving each tab a field
  * descriptor — the tabs are self-contained; nothing is read from or written to
- * the form value. Edit-only because a modification history and an Amazon link
- * both need a SAVED produto, and there is nothing useful to show for one that
- * does not exist yet.
+ * the form value. Edit-only because a modification history, an Amazon link and a
+ * Loja Integrada listing all need a SAVED produto, and there is nothing useful to
+ * show for one that does not exist yet.
  */
 const produtoEditarSchema = produtoObjectViewSchema.extend({
   modificacoes: z.null().default(null),
   amazon: z.null().default(null),
+  lojaIntegrada: z.null().default(null),
   // The reference photos staged for deletion (ids): `FotosReferenciaPanel`.
   [CAMPO_REFERENCIAS]: z.array(z.string()).nullable().default(null),
   ...(ERP_MCP_ENABLED ? { contextoMcp: z.null().default(null) } : {}),
@@ -140,10 +143,16 @@ const PRODUTO_TRANSIENT_FIELDS_EDITAR = [
   ...PRODUTO_TRANSIENT_FIELDS,
   'modificacoes',
   'amazon',
+  'lojaIntegrada',
   'contextoMcp',
   CAMPO_REFERENCIAS,
   CAMPO_MUDANCAS_REFERENCIAS,
 ];
+
+/** A doc that fails its schema reaches this page raw, so its name may be anything at all. */
+function textoOuNulo(valor: unknown): string | null {
+  return typeof valor === 'string' ? valor : null;
+}
 
 /**
  * KNOWN #9 (#1911 P11 review, round 2): does a SAVED variation child, as the
@@ -282,7 +291,7 @@ export default function EditarProdutoPage() {
   // onto the child only by `flushKitVariacoesRef` in `onAfterSave`. Outside
   // this form like the variation price above, so it arms the same two things:
   // the leave-guard (`extraDirty`) and a Shopee draft's «Publicar» gate
-  // (`produtoSujoForaDoFormularioShopee`, KNOWN #9 round 3).
+  // (`produtoSujoForaDoFormulario`, KNOWN #9 round 3).
   const [kitVariacoesDirty, setKitVariacoesDirty] = useState(false);
   const produtoDocRef = useMemo(() => produtoCollection.docRef(db, {}, params.id), [db, params.id]);
   const produtoSnap = useDocSnapshot(produtoDocRef);
@@ -300,6 +309,31 @@ export default function EditarProdutoPage() {
   const familiaAmazon = useMemo(
     () => (produtoCarregado ? { paiId: familiaPaiId, filhoUnicoId: familiaFilhoUnicoId } : null),
     [produtoCarregado, familiaPaiId, familiaFilhoUnicoId],
+  );
+  // What the Loja Integrada tab reads off the produto and its live variations.
+  // Pending too while another produto's doc loads: the last one's is still in hand.
+  const produtoPendente = isProdutoPending(produtoSnap);
+  const nomeGravado = produto?.nome;
+  const skuGravado = produto?.sku;
+  const produtoLi = useMemo(
+    () =>
+      produtoPendente
+        ? undefined
+        : {
+            paiId: familiaPaiId ?? null,
+            nome: textoOuNulo(nomeGravado),
+            sku: textoOuNulo(skuGravado),
+          },
+    [produtoPendente, familiaPaiId, nomeGravado, skuGravado],
+  );
+  const filhosLi = useMemo(
+    () =>
+      (childrenSnap.data ?? []).map(({ id, data }) => ({
+        id,
+        nome: textoOuNulo(data.nome),
+        sku: textoOuNulo(data.sku),
+      })),
+    [childrenSnap.data],
   );
   const savedVariationRows = useMemo<VariationRow[]>(
     () =>
@@ -361,7 +395,7 @@ export default function EditarProdutoPage() {
     () => new Map(savedVariationRows.map((r) => [r.id, r])),
     [savedVariationRows],
   );
-  const produtoSujoForaDoFormularioShopee =
+  const produtoSujoForaDoFormulario =
     variationPriceDirty ||
     variationDraftDirty ||
     kitVariacoesDirty ||
@@ -705,6 +739,15 @@ export default function EditarProdutoPage() {
           />
         ),
       },
+      lojaIntegrada: {
+        label: SECTION_LOJA_INTEGRADA,
+        section: SECTION_LOJA_INTEGRADA,
+        // Self-contained tab (step 11): each click goes through apps/loja-integrada
+        // under its own permission, not under this form's `disabled`.
+        renderInput: () => (
+          <LojaIntegradaTab produtoId={params.id} db={db} produto={produtoLi} filhos={filhosLi} />
+        ),
+      },
       shopee: {
         label: 'Shopee',
         section: SECTION_SHOPEE,
@@ -716,7 +759,7 @@ export default function EditarProdutoPage() {
         // through `onDirtyChange` alone (`shopeeDirty` above); the other way,
         // the staged variation edits (the Kit tab's per-variation
         // compositions included) reach a draft's «Publicar» gate
-        // (`produtoSujoForaDoFormularioShopee`, KNOWN #9). Behind
+        // (`produtoSujoForaDoFormulario`, KNOWN #9). Behind
         // `ShopeeTab`, which defers the editor chunk until the tab is opened.
         renderInput: (p) => (
           <ShopeeTab
@@ -724,7 +767,7 @@ export default function EditarProdutoPage() {
             db={db}
             disabled={p.disabled}
             onDirtyChange={handleShopeeDirtyChange}
-            produtoSujoForaDoFormulario={produtoSujoForaDoFormularioShopee}
+            produtoSujoForaDoFormulario={produtoSujoForaDoFormulario}
           />
         ),
       },
@@ -822,9 +865,11 @@ export default function EditarProdutoPage() {
       kitNativoShopee,
       familiaAmazon,
       childrenSnap,
+      produtoLi,
+      filhosLi,
       handleMlDirtyChange,
       handleShopeeDirtyChange,
-      produtoSujoForaDoFormularioShopee,
+      produtoSujoForaDoFormulario,
     ],
   );
 
@@ -871,7 +916,7 @@ export default function EditarProdutoPage() {
     <ObjectView
       title={
         <Stack gap="xs">
-          <EditarProdutoHeader pending={isProdutoPending(produtoSnap)} />
+          <EditarProdutoHeader pending={produtoPendente} />
           {paiId && (
             <Anchor component={Link} href={`/produtos/${paiId}/editar`} size="sm">
               Abrir produto pai

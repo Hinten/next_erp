@@ -10,9 +10,9 @@ import type { RegraNaoSuportadaAmazon } from './regras';
 
 /**
  * How an Amazon product type schema is read: the table of every keyword this validator knows, the
- * local `$ref`, and two questions answered without any value: which rules are out of reach
- * ({@link regrasNaoSuportadasAmazon}) and which attributes a condition reads
- * ({@link atributosLidos}).
+ * local `$ref`, and three questions answered without any value: which rules are out of reach
+ * ({@link regrasNaoSuportadasAmazon}), which attributes a condition reads ({@link atributosLidos})
+ * and whether it can refuse something it does not name ({@link pedeSemNome}).
  *
  * A keyword is one of three things:
  * - INFORMATION: no effect on a verdict;
@@ -186,28 +186,75 @@ export function subEsquemas(
 }
 
 /**
- * The attributes a root-level sub-schema names, in `properties` or `required`, at any depth of
- * conditions, lists of schemas and `$ref`. Each name once, sorted.
+ * A schema and every other one that looks at the SAME value through it, at any depth of conditions,
+ * lists of schemas and `$ref`. Each once, the malformed ones too.
  */
-export function atributosLidos(raiz: unknown, esquema: unknown): readonly string[] {
-  const nomes = new Set<string>();
+function* noMesmoValor(raiz: unknown, esquema: unknown): Generator<unknown> {
   const vistos = new Set<unknown>();
   const pilha: unknown[] = [esquema];
   while (pilha.length > 0) {
     const no = pilha.pop();
-    if (!ehObjetoJson(no) || vistos.has(no)) continue;
+    if (vistos.has(no)) continue;
     vistos.add(no);
+    yield no;
+    if (!ehObjetoJson(no)) continue;
     for (const [palavra, argumento] of Object.entries(no)) {
-      if (palavra === 'required' && ehListaDeTextos(argumento)) {
-        for (const nome of argumento) nomes.add(nome);
-      } else if (palavra === 'properties' && ehObjetoJson(argumento)) {
-        for (const nome of Object.keys(argumento)) nomes.add(nome);
-      } else if (NO_MESMO_VALOR.has(palavra)) {
-        for (const filho of subEsquemas(raiz, palavra, argumento, '#')) pilha.push(filho.no);
-      }
+      if (!NO_MESMO_VALOR.has(palavra)) continue;
+      for (const filho of subEsquemas(raiz, palavra, argumento, '#')) pilha.push(filho.no);
     }
   }
+}
+
+/** The attributes a root-level sub-schema names, in `properties` or `required`. Each once, sorted. */
+export function atributosLidos(raiz: unknown, esquema: unknown): readonly string[] {
+  const nomes = new Set<string>();
+  for (const no of noMesmoValor(raiz, esquema)) {
+    const pedidos = lerPropria(no, 'required');
+    const descritos = lerPropria(no, 'properties');
+    if (ehListaDeTextos(pedidos)) for (const nome of pedidos) nomes.add(nome);
+    if (ehObjetoJson(descritos)) for (const nome of Object.keys(descritos)) nomes.add(nome);
+  }
   return [...nomes].sort();
+}
+
+/** What {@link atributosLidos} reads. */
+const COM_NOME: ReadonlySet<string> = new Set(['required', 'properties']);
+
+/** In these, a sub-schema that asks for nothing is what refuses the draft. */
+const INVERTEM: ReadonlySet<string> = new Set(['not', 'oneOf']);
+
+function exigeAlgo(no: unknown): boolean {
+  const pedidos = lerPropria(no, 'required');
+  return ehListaDeTextos(pedidos) && pedidos.length > 0;
+}
+
+/**
+ * Can a root-level sub-schema refuse a draft for something {@link atributosLidos} does not name?
+ * `false` can, and so can `additionalProperties`, `minProperties`, a `const` for the whole draft, a
+ * `not` of what every draft is, a keyword this validator does not know and another document. When in
+ * doubt it can: the only price is one line on the screen.
+ */
+export function pedeSemNome(raiz: unknown, esquema: unknown): boolean {
+  for (const no of noMesmoValor(raiz, esquema)) {
+    // `undefined`: a condition with no `else`.
+    if (no === true || no === undefined) continue;
+    if (!ehObjetoJson(no) || lerPropria(no, '$id') !== undefined) return true;
+    for (const [palavra, argumento] of Object.entries(no)) {
+      const linha = palavraDoEsquema(palavra);
+      if (argumento === undefined || linha === null) continue;
+      // A draft is an object: the rules of a text or of a list ask nothing of it.
+      if (linha?.tipo && linha.tipo !== 'object') continue;
+      if (!linha?.aceita(argumento)) return true;
+      if (palavra === '$ref' && resolverRef(raiz, argumento) === null) return true;
+      if (INVERTEM.has(palavra) && ![argumento].flat().every(exigeAlgo)) return true;
+      if (COM_NOME.has(palavra) || NO_MESMO_VALOR.has(palavra)) continue;
+      if (palavra === 'additionalProperties' && argumento === true) continue;
+      const ehTipo = palavra === 'type' && 'conferir' in linha;
+      if (ehTipo && linha.conferir(argumento, {}, no) === null) continue;
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

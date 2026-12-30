@@ -190,6 +190,20 @@ export const enderecoSchema = z.object({
 
 export type Endereco = z.infer<typeof enderecoSchema>;
 
+/**
+ * Parent id of an address registered on a pedido that has NO cliente yet — the
+ * freight quote needs only a destination, and the customer's data often comes
+ * later. Such an address lives at `clientes/NAO_INFORMADO/enderecos/{id}`.
+ *
+ * The value is the legacy wire id (`Endereco.ENDERECO_SEM_CLIENTE_UID`,
+ * `.old/packages/clientes/lib/src/models.dart`), so migrated pedidos already
+ * carry it: never rename it. There is no `clientes/NAO_INFORMADO` document.
+ *
+ * ⚠️ Never LIST this subcollection: it mixes the addresses of unrelated quotes.
+ * A pedido reaches its own one through its reference only.
+ */
+export const ENDERECO_SEM_CLIENTE_ID = 'NAO_INFORMADO';
+
 export const enderecoMeta: CollectionMetadata = {
   collectionPath: 'clientes/{clienteId}/enderecos',
   permissions: {

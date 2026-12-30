@@ -309,8 +309,8 @@ async function lerGruposPorIdLi(
 }
 
 /**
- * The main product's side of its edit: name, measures, the card, the composed description and the
- * grades its variations name. `null`: the produto is gone.
+ * The main product's side of its create or its edit: name, measures, the card, the composed
+ * description and the grades its variations name. `null`: the produto is gone.
  */
 export async function lerErpDoPaiLi(
   db: Firestore,
@@ -320,6 +320,8 @@ export async function lerErpDoPaiLi(
     readonly ficha: FichaAnuncioLi;
     /** The variations, as the run's first task found them. */
     readonly filhos: readonly string[];
+    /** The store does not have the product yet, so a size chart goes alone too. */
+    readonly primeira: boolean;
   },
 ): Promise<ErpDoPaiNoCorpoLi | null> {
   const dados = await lerProdutoBrutoLi(db, o.produtoId);
@@ -331,7 +333,7 @@ export async function lerErpDoPaiLi(
       erp: await lerDescricaoErpLi(db, o.produtoId),
       tabela: await lerTabelaDaDescricaoLi(db, dados),
     },
-    false,
+    o.primeira,
   );
   return {
     rotulo: rotuloDoProdutoErpLi({ id: o.produtoId, dados }),

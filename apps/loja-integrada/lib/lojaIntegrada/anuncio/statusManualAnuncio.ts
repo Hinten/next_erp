@@ -17,6 +17,7 @@ import {
   CODIGO_ANUNCIO_LI,
   type LinhaAnuncioStatusLi,
   MENSAGEM_INICIO_ANUNCIO_LI,
+  MOTIVO_SEM_CONFIRMACAO_LI,
   RESULTADO_ENVIO_PRECO_LI,
   type RespostaAnuncioStatusLi,
 } from '@delfrance/schemas';
@@ -129,7 +130,7 @@ async function lerProdutosLi(
 /** The start did not say what it did: its job may be queued. */
 const SEM_CONFIRMACAO: DesfechoDaLinhaLi = {
   resultado: RESULTADO_ENVIO_PRECO_LI.falha,
-  motivo: 'sem-confirmacao',
+  motivo: MOTIVO_SEM_CONFIRMACAO_LI,
   mensagem: MENSAGEM_INICIO_ANUNCIO_LI.semConfirmacao,
 };
 

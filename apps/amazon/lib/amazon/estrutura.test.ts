@@ -4520,12 +4520,14 @@ const TIPOS_PERMITIDOS_EM_ESTOQUE = ['../pedidos/vinculoProdutoAmazon', '../core
  * the listing gate, the partition helpers and the outcome watermark. Each is
  * held to the pure half's own allow-list (the 13-b listings guards), so a pure
  * stock module stays Firestore-free through them.
- * The flows' shared figures (`constantesListing.ts`, which imports nothing) are one more.
+ * The flows' shared figures (`constantesListing.ts`, which imports nothing) are one more, and so
+ * (step 11) is the reading of one live listing (`anuncioAoVivo.ts`).
  */
 const LISTINGS_PUROS = [
   '../listings/fluxoListing',
   '../listings/vinculoListing',
   '../listings/gateListing',
+  '../listings/anuncioAoVivo',
   '../listings/sondasVinculos',
   '../listings/envioListing',
   '../listings/constantesListing',
@@ -5217,6 +5219,7 @@ describe('the step-12 patch path guards (12-e1)', () => {
 
   it('★ listings/ is Next-free, reads no process environment, never imports the @/ alias, and reaches nothing of estoque/', () => {
     expect(listings.map(rel).sort()).toEqual([
+      'listings/anuncioAoVivo.ts',
       'listings/avaliacaoLoteVinculos.ts',
       'listings/constantesListing.ts',
       'listings/envioListing.ts',
