@@ -7,6 +7,11 @@ describe('ehNumeroPedidoErp', () => {
     'VEN-000107',
     'DEV-000001',
     'ÓLE-000042',
+    // Operações whose first three characters are not all letters.
+    'E-C-000042',
+    'À V-000042',
+    'NF--000042',
+    '510-000042',
     formatPedidoNumero('NUL', 1),
     formatPedidoNumero('VEN', 1_234_567),
   ])('accepts the ERP number %s', (numero) => {
@@ -17,7 +22,10 @@ describe('ehNumeroPedidoErp', () => {
     ['Mercado Livre', '2000006701726464'],
     ['Shopee', '261230ABCD1234'],
     ['Amazon', '701-1234567-1234567'],
-    ['the start of an Amazon number', '701-1234567'],
+    ['Magalu, as the legacy app stored it', 'LU-1234567890123456'],
+    ['Magalu, with its suffix', 'LU-1234567890123456-1'],
+    ['a padded sequence wider than the width', 'VEN-0000107'],
+    ['a prefix longer than three characters', 'VEND-000107'],
     ['Loja Integrada', '25123'],
     ['TikTok', '576461413038785752'],
     ['an ERP number without its zero padding', 'VEN-42'],

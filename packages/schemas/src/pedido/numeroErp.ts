@@ -38,14 +38,20 @@ export function formatPedidoNumero(prefix: string, value: number): string {
   return `${prefix}-${String(value).padStart(PEDIDO_NUMERO_WIDTH, '0')}`;
 }
 
-// A numeric prefix followed by a dash could be an incomplete Amazon ID, so it
-// doesn't qualify as an ERP ID.
-const NUMERO_ERP = /^(?![0-9]+-)[\p{L}0-9]{1,3}-[0-9]{6,}$/u;
+// The prefix is the operação name's first three characters, WHATEVER they are
+// (`operacaoNumeroPrefix`: `E-commerce` mints `E-C-000042`). The sequence is
+// zero-padded to PEDIDO_NUMERO_WIDTH, so past it there is no leading zero, and it
+// is capped at 9 digits because the legacy app stored Magalu numbers as `LU-` and
+// sixteen of them.
+const NUMERO_ERP = /^.{1,3}-(?:[0-9]{6}|[1-9][0-9]{6,8})$/u;
 
 /**
- * Whether `numero` has the full ERP-minted format ({@link formatPedidoNumero}).
- * No marketplace number does: Mercado Livre, Loja Integrada and TikTok are bare
- * digits, Shopee has no dash and Amazon's prefix is numeric.
+ * Whether a STORED `numero` is one the ERP minted ({@link formatPedidoNumero}).
+ * No marketplace number is: Mercado Livre, Loja Integrada and TikTok are bare
+ * digits, Shopee has no dash, Amazon has two and Magalu is `LU-` + 16 digits.
+ *
+ * ⚠️ Not the /pedidos search's `ERP` pattern (`buscaNumero.ts`), which classifies
+ * text still being TYPED: there `701-1234567` may be half an Amazon number.
  */
 export function ehNumeroPedidoErp(numero: unknown): boolean {
   return typeof numero === 'string' && NUMERO_ERP.test(numero);
