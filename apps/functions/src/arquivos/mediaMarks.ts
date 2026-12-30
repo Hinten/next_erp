@@ -9,8 +9,8 @@ import {
 } from '@delfrance/schemas';
 
 // Shared eager media-mark logic for the owner-scoped media triggers
-// (`onProdutoChanged` through `reconcileProdutoMediaMarks`, `onProdutoMediaChanged`
-// until it is removed, and `onTabMediMediaChanged`). It only ever touches
+// (`onProdutoChanged` through `reconcileProdutoMediaMarks`, and
+// `onTabMediMediaChanged`). It only ever touches
 // `arquivos` docs by RAW doc id + a partial `markedForDeletionAt` update (the
 // admin collection's full-schema parse would reject a one-field merge), so plain
 // `db.collection()`/`getAll()`/`batch.update()` is correct here — no

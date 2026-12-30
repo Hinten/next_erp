@@ -121,7 +121,11 @@ phase the work so the debris-producing deletes are covered first.
   create-first instead leaves a detectable phantom DOC.
 
 - **`onProdutoMediaChanged` (`onDocumentUpdated('produtos/{id}')`)** — the
-  produto-**edit** sibling of #136 (which covers produto-**delete**). When an edit
+  produto-**edit** sibling of #136 (which covers produto-**delete**). _Update,
+  2026-12: this step now runs inside `onProdutoChanged`
+  (`reconcileProdutoMediaMarks`) and the separate function was removed, so a produto
+  save starts one function less. The step decides from the STORED produto, because
+  that trigger retries; the rest of this paragraph still describes it._ When an edit
   removes a photo/video, the `fotos`/`videos` array is rewritten without the entry
   but the arquivo is left behind. Rather than wait for Phase 2 to *rediscover* this
   via the paged candidate scan + owner lookup, the trigger diffs `before`/`after` media
@@ -140,7 +144,7 @@ phase the work so the debris-producing deletes are covered first.
 `onSchedule`, every 48h, three bounded passes:
 
 - **Marked-for-deletion sweep** (`sweepMarkedForDeletion`) — the back half of the
-  eager reap above: delete arquivos `onProdutoMediaChanged` or `onMensagemDeleted` flagged
+  eager reap above: delete arquivos the produto media step or `onMensagemDeleted` flagged
   (`markedForDeletionAt < cutoff`, past a **short** `ARQUIVO_MARKED_GRACE_HOURS`
   grace, default 1h, oldest-first — single-field index `arquivos(markedForDeletionAt)`),
   **re-verifying** the owner document or global mensagem refcount (a missed unmark
@@ -254,9 +258,9 @@ not this one). No automated deploy workflow yet.
 ## Status
 
 Proposed (2026-06). Phasing: Phase 1 **arquivo side** done — `onArquivoDeleted`
-+ the create-first upload contract (#95/#202) — plus `onProdutoMediaChanged`, the
-produto-**edit** eager-reap trigger (marks an arquivo when a photo/video is edited out,
-clears it on re-add). The produto-**delete** `onDocumentDeleted('produtos/{id}')`
++ the create-first upload contract (#95/#202) — plus the produto-**edit** eager-reap
+step (marks an arquivo when a photo/video is edited out, clears it on re-add; first the
+`onProdutoMediaChanged` trigger, since 2026-12 a step of `onProdutoChanged`). The produto-**delete** `onDocumentDeleted('produtos/{id}')`
 cascade (`cascadeProdutoDeletion`) is now **shipped** — a whole-subtree walk on the
 produto doc ref reclaims every subcollection (#136) and a per-child walk cascades
 variation children (#199), retiring the client children cascade. That walk is
