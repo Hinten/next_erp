@@ -97,7 +97,7 @@ export function juntarFichaLi(card: RespostaAnuncioLi, edicao: EdicaoFichaLi): E
   };
 }
 
-/** What a person typed and chose on one card, and no Enviar took yet. */
+/** What a person typed and chose on one card. A started Enviar takes all of it but `mostrar`. */
 export interface RascunhoCartaoLi {
   readonly edicao: EdicaoFichaLi | null;
   /** "Mostrar na loja quando terminar"; `null`: nobody touched it. */
