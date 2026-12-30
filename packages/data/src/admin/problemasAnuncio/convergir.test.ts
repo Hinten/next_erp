@@ -38,8 +38,13 @@ describe('linksAVerificar — the free gate', () => {
     expect(ids(link('problema'), link('problema', { conta: 'c2' }))).toEqual(['A1@c1', 'A1@c2']);
   });
 
-  it('only a problem opens on creation, and a healthy listing closes nothing on deletion', () => {
+  it('a new link asks even when healthy: the row may be another link’s', () => {
     expect(ids(null, link('problema'))).toEqual(['A1@c1']);
+    expect(ids(null, link('saudavel'))).toEqual(['A1@c1']);
+    expect(ids(link('saudavel'), link('saudavel', { id: 'A2' }))).toEqual(['A2@c1']);
+  });
+
+  it('an unread new link and a deleted healthy one ask about nothing', () => {
     expect(ids(null, link('nao-lido'))).toEqual([]);
     expect(ids(link('saudavel'), null)).toEqual([]);
     expect(ids(link('encerrado'), null)).toEqual(['A1@c1']);
