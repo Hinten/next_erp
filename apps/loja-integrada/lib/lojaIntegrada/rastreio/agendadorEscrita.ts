@@ -3,7 +3,7 @@
  * onto `filaEscritaLojaIntegrada` means, with the transport handed in, and how a
  * write event is NAMED.
  *
- * The queue itself is bound by a composition root in the functions codebase,
+ * This producer's queue is bound by a composition root in the functions codebase,
  * never here (master plan step 7, PR 7-e): it resolves the region-qualified
  * queue path and reads the sweep-only valve, and passes both in as
  * {@link OpcoesAgendadorEscritaLi}. Nothing in this module reads the process
@@ -64,6 +64,14 @@ import {
 import type { PayloadTarefaEscritaLi } from './notificacaoEscrita';
 
 export { LiTarefasDesligadasError, LiTarefasTransitoriasError };
+
+/**
+ * The writes queue: the deployed `onTaskDispatched` function name, which is ALSO
+ * its auto-provisioned Cloud Tasks queue name — the producer's root builds the
+ * region-qualified queue path from it, and the functions codebase's export must
+ * be named exactly this. Fixed at the first deploy.
+ */
+export const FILA_ESCRITA_LI = 'filaEscritaLojaIntegrada';
 
 /** The event id of a freight history row (module header). */
 export function eventoDoHistoricoLi(pedidoId: string, historicoId: string): string {

@@ -132,8 +132,9 @@ export function situacaoValidadeTokenLi(dias: number): SituacaoValidadeTokenLi {
  * `GET …/pedidos/[pedidoId]/pagamento`, the paid re-check), the product import
  * routes (`…/conta/[id]/importacoes…`, step 9), the stock routes
  * (`POST …/enviar-estoque` and `POST …/conta/[id]/estoque/reconciliar`, step
- * 12) and the price routes (`POST …/enviar-precos` and
- * `POST …/conta/[id]/preco/atualizar`, step 13). The web keys its copy and its
+ * 12), the price routes (`POST …/enviar-precos` and
+ * `POST …/conta/[id]/preco/atualizar`, step 13) and the listing route
+ * (`POST …/publicar`, step 11). The web keys its copy and its
  * decisions on `code`, never on the status alone: a 422 can mean
  * "refused by Loja Integrada" or "malformed, never sent", and a 503 can mean
  * "retry" or "switched off until the cutover" — each needs its own advice.
@@ -286,6 +287,39 @@ export const CODIGO_ERRO_LI = {
    * enqueued nothing. It clears by itself when they have left.
    */
   precoDrenando: 'LI_PRECO_DRENANDO',
+  /**
+   * 503 — the listing valve (`LOJA_INTEGRADA_MODO_ANUNCIO`) is `off` on this backend: the listing
+   * route (step 11) reads, saves and enqueues nothing. The state of every environment until the
+   * cutover; retrying does not help.
+   */
+  anuncioDesligado: 'LI_ANUNCIO_DESLIGADO',
+  /** 409 — a listing job of this produto is running. Nothing was saved or enqueued. */
+  anuncioEmAndamento: 'LI_ANUNCIO_EM_ANDAMENTO',
+  /**
+   * 409 — another save changed the listing card after the page was opened. Nothing was saved; the
+   * envelope's `fichaEm` is the stored card's stamp.
+   */
+  fichaDesatualizada: 'LI_FICHA_DESATUALIZADA',
+  /**
+   * 422 — the produto cannot be sent as it is; the envelope's `recusas` says why. Nothing was
+   * enqueued. The typed card was saved exactly when `fichaEm` is there.
+   */
+  anuncioRecusado: 'LI_ANUNCIO_RECUSADO',
+  /**
+   * 503 — the card was saved (`fichaEm`), but the job's first task could not be queued: no job runs,
+   * and the next click may start one.
+   */
+  anuncioNaoIniciado: 'LI_ANUNCIO_NAO_INICIADO',
+  /**
+   * 503 — the write on the listing document lost to another writer on every attempt. Nothing was
+   * saved or enqueued; a retry decides from a fresh read.
+   */
+  anuncioEmConflito: 'LI_ANUNCIO_EM_CONFLITO',
+  /**
+   * 500 — the stored listing document does not read, so nothing can be decided on it. Nothing was
+   * saved or enqueued; retrying does not help.
+   */
+  anuncioIlegivel: 'LI_ANUNCIO_ILEGIVEL',
 } as const;
 export type CodigoErroLi = (typeof CODIGO_ERRO_LI)[keyof typeof CODIGO_ERRO_LI];
 
@@ -426,8 +460,9 @@ export type RespostaRemocaoCredencialLi = z.infer<typeof respostaRemocaoCredenci
  *   `LI_SELECAO_EXCEDE_LIMITE` only (step 12);
  * - `recusas` — why a listing cannot be sent, one entry per problem, on the 422 of
  *   `publicar` (step 11);
- * - `fichaEm` — when that click's card was saved, on every error that saved it
- *   (step 11).
+ * - `fichaEm` — when that click's card was saved, on every envelope of a click
+ *   that saved it (a 500 without this envelope may have saved it too); on
+ *   `LI_FICHA_DESATUALIZADA`, the stored card's own stamp (step 11).
  *
  * `code` is a plain string rather than {@link CODIGO_ERRO_LI}'s union: a code a
  * newer backend adds must still parse in an older browser.

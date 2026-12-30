@@ -5,6 +5,7 @@ import {
   CODIGO_ANUNCIO_LI,
   CODIGO_NOTA_ANUNCIO_LI,
   CODIGO_RECUSA_ANUNCIO_LI,
+  MENSAGEM_INICIO_ANUNCIO_LI,
   MOTIVO_NAO_CHEGOU_LI,
   ROTULO_CAMPO_PRODUTO_LI,
   avisoAnuncioDeStatusLi,
@@ -756,6 +757,16 @@ describe('how a job’s end is told', () => {
     expect(fim(ACAO_ANUNCIO_LI.pausar, C.credencial)).toBe(
       'A conta Loja 1 está sem credencial válida. Abra a conta em Canais de venda › Loja Integrada e confira a credencial. O produto ainda pode estar à venda.',
     );
+  });
+});
+
+it('what a click that began no job is told, whole', () => {
+  expect(MENSAGEM_INICIO_ANUNCIO_LI).toEqual({
+    emAndamento: 'Já existe um envio em andamento para este produto nesta loja.',
+    fichaDesatualizada: 'O cadastro deste cartão mudou. Recarregue a página.',
+    emConflito: 'O anúncio foi alterado por outra ação ao mesmo tempo. Tente de novo.',
+    documentoIlegivel:
+      'O registro deste anúncio não pode ser lido, e nada pode ser feito com ele. Avise o suporte.',
   });
 });
 

@@ -14,8 +14,8 @@
  *
  * ## The queue
  *
- * ONE writes queue, {@link FILA_ESCRITA_LI} (= the function name), at one
- * dispatch at a time — every write to Loja Integrada of this channel but stock
+ * ONE writes queue, `FILA_ESCRITA_LI` (`agendadorEscrita.ts`), at one dispatch
+ * at a time — every write to Loja Integrada of this channel but stock
  * and price goes through it, its sweep included, so retries stay single-file.
  * Stock and price each have a single-file queue of their own
  * (`functions/src/filaEstoque.ts`, master plan step 12;
@@ -121,14 +121,6 @@ import {
   type ResultadoRastreioLi,
   processarRastreioLi,
 } from './processarRastreio';
-
-/**
- * The writes queue: the deployed `onTaskDispatched` function name, which is ALSO
- * its auto-provisioned Cloud Tasks queue name — the producer's root builds the
- * region-qualified queue path from it, and the functions codebase's export must
- * be named exactly this. Fixed at the first deploy.
- */
-export const FILA_ESCRITA_LI = 'filaEscritaLojaIntegrada';
 
 /** The log prefix the shared core renders as `[loja-integrada] …`. */
 export const CANAL_LOG_ESCRITA_LI = 'loja-integrada';

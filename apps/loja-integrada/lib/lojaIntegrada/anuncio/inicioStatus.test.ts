@@ -383,11 +383,17 @@ describe('the start', () => {
 });
 
 describe('an unreadable listing document', () => {
-  it('keyed to another produto (no header) ⇒ TypeError, nothing written, nothing queued', async () => {
-    const m = montar({ doc: { produtoId: 'prod-outro' } });
-    await expect(m.iniciar(pausar)).rejects.toThrow(TypeError);
-    expect(m.db.escritas).toEqual([]);
-    expect(m.fila.chamadas).toEqual([]);
+  it.each([
+    ['keyed to another produto', { produtoId: 'prod-outro' }],
+    ['with a state this code does not know', { estado: 'estado-futuro' }],
+  ])('%s (no header) ⇒ documento-ilegivel, nothing written, nothing queued', async (_c, doc) => {
+    for (const acao of [pausar, reativar]) {
+      const m = montar({ doc });
+      // A click on a variation: the answer names the main product, whose document it is.
+      expect(await m.iniciar(acao, FILHO)).toEqual({ kind: 'documento-ilegivel', produtoId: RAIZ });
+      expect(m.db.escritas).toEqual([]);
+      expect(m.fila.chamadas).toEqual([]);
+    }
   });
 
   it('⚠️ NEAR-MISS: a step this code does not know, header readable ⇒ decided from the header', async () => {
@@ -543,10 +549,33 @@ describe('the enqueue fails', () => {
     expect(m.fila.chamadas).toHaveLength(1);
   });
 
-  it('a coding bug in the producer ⇒ rethrown, the document left running', async () => {
+  it.each([
+    ['a coding bug in the producer', new RangeError('agendador: bug')],
+    ['a queue this service may not use', falhaDoFunctions('permission-denied', 403)],
+  ])('%s ⇒ rethrown, the document `erro fila`; the next click ⇒ iniciado', async (_c, falha) => {
     const m = montar();
-    m.fila.falha = new RangeError('agendador: bug');
-    await expect(m.iniciar(pausar)).rejects.toThrow(RangeError);
-    expect(m.db.ler(DOC)).toMatchObject({ estado: 'executando', execucao: 'exec-novo-1' });
+    m.fila.falha = falha;
+    await expect(m.iniciar(pausar)).rejects.toBe(falha);
+    expect(m.db.ler(DOC)).toMatchObject({
+      estado: 'erro',
+      codigo: 'fila',
+      codigoDe: pausar,
+      execucao: 'exec-novo-1',
+    });
+    m.fila.falha = null;
+    expect((await m.iniciar(pausar)).kind).toBe('iniciado');
+    expect(m.db.ler(DOC)).toMatchObject({ estado: 'executando', execucao: 'exec-novo-2' });
+  });
+
+  it('⚠️ NEAR-MISS: such a failure of a task that ran ⇒ still rethrown, its decision untouched', async () => {
+    const m = montar();
+    const falha = falhaDoFunctions('permission-denied', 403);
+    m.fila.falha = falha;
+    const decisao = { despacho: 'despacho-da-tarefa', atualizadoEm: AGORA_MS + 1 };
+    m.fila.antes = () => {
+      escreverPorFora(m.db, decisao);
+    };
+    await expect(m.iniciar(pausar)).rejects.toBe(falha);
+    expect(m.db.ler(DOC)).toMatchObject({ ...decisao, estado: 'executando', codigo: null });
   });
 });

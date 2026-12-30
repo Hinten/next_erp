@@ -135,7 +135,7 @@ const {
   varrerEscritasLojaIntegrada,
 } = modulo;
 const notificacao = await import('../../lib/lojaIntegrada/notificacoes/notificacao');
-const notificacaoEscrita = await import('../../lib/lojaIntegrada/rastreio/notificacaoEscrita');
+const agendadorEscrita = await import('../../lib/lojaIntegrada/rastreio/agendadorEscrita');
 const { VARREDURA_ESCRITA_ORCAMENTO_MS } = await import('./filaEscrita');
 const expiracao = await import('../../lib/lojaIntegrada/conta/expiracaoSweep');
 
@@ -1282,8 +1282,8 @@ describe('every trigger of the codebase', () => {
   });
 
   it('the WRITES queue export key is exactly FILA_ESCRITA_LI — the writes producer’s target', () => {
-    expect(notificacaoEscrita.FILA_ESCRITA_LI in modulo).toBe(true);
-    expect(notificacaoEscrita.FILA_ESCRITA_LI).toBe('filaEscritaLojaIntegrada');
+    expect(agendadorEscrita.FILA_ESCRITA_LI in modulo).toBe(true);
+    expect(agendadorEscrita.FILA_ESCRITA_LI).toBe('filaEscritaLojaIntegrada');
   });
 
   it('and its own module-load assertion fires on a half-rename of the writes queue', async () => {
