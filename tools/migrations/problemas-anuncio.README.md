@@ -12,7 +12,8 @@ Amazon is not here; its daily stock reconcile fills its own rows.
 ## Before
 
 1. The `problemasAnuncio` indexes are READY and the rules are deployed.
-2. The new web is live: it is what shows these rows and hides the old avisos.
+2. The new web is live: it is what shows these rows. The old avisos stay in the bell
+   until `--apply` closes them, so no problem is ever out of sight in between.
 3. The Mercado Livre and Shopee functions **and** backends of the same release are
    live. Older ones still write the old aviso, and closing it would not last.
 

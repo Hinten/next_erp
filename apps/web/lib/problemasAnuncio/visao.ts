@@ -1,6 +1,5 @@
 import {
   CANAL_PROBLEMA_ANUNCIO,
-  EFEITO_PROBLEMA_ANUNCIO,
   EFEITO_PROBLEMA_ANUNCIO_LABELS,
   efeitoProblemaAnuncioSchema,
   type CanalProblemaAnuncio,
@@ -9,8 +8,9 @@ import {
 } from '@delfrance/schemas';
 import { mlbProductUrl } from '@/lib/mercado-livre/listingLinks';
 import { urlDoAnuncioShopee } from '@/lib/shopee/anuncioProduto';
+import { EFEITOS_PRINCIPAIS } from './efeitosPrincipais';
 
-/** What the page shows first: everything that is losing sales and can be fixed. */
+/** What the page shows first: `EFEITOS_PRINCIPAIS`. */
 export const FILTRO_EFEITO_PRINCIPAL = 'principais';
 export const FILTRO_EFEITO_TODOS = 'todos';
 export type FiltroEfeito =
@@ -42,7 +42,7 @@ export function predicadoDoEfeito(filtro: FiltroEfeito): QueryPredicate | undefi
     return {
       field: 'efeito',
       op: 'in',
-      value: [EFEITO_PROBLEMA_ANUNCIO.parado, EFEITO_PROBLEMA_ANUNCIO.penalizado],
+      value: [...EFEITOS_PRINCIPAIS],
       fanOut: true,
     };
   }
