@@ -22,7 +22,9 @@ class ServerAnswer extends Error {
  * nor wraps an error that is not a `FirebaseError`.
  *
  * Waits for this browser's own writes first: a delete still on its way would
- * otherwise read as a record that exists. Offline, it does not settle.
+ * otherwise read as a record that exists. Offline, it does not settle while such
+ * writes are pending; with none, it rejects (`unavailable`) after the SDK's retries,
+ * which is what the retry in `useRecordPresence` relies on.
  *
  * @throws FirebaseError when the server cannot be asked
  */
