@@ -473,9 +473,16 @@ export class FilaPrecoReconcileLi {
   /** The contas as read again in THIS slice, once (exact `on` only). */
   private revistas: Map<string, ContaPrecoRevistaLi> | null = null;
   private agendador: AgendadorPrecoLi | null = null;
+  /** MS. The last instant reserved for a send in this slice: for the request's progress only. */
+  private ultimoInicioMs: number | null = null;
 
   constructor(args: ArgsFilaPrecoReconcileLi) {
     this.args = args;
+  }
+
+  /** MS. When the last send this slice queued is due; `null` when it queued none. */
+  get ultimoEnvioPrevistoMs(): number | null {
+    return this.ultimoInicioMs;
   }
 
   private ids(conta: ContaDaFilaPrecoLi): Record<string, unknown> {
@@ -907,6 +914,7 @@ export class FilaPrecoReconcileLi {
     }
     if (reserva.escrito) estado.contar(C.reservasSlot);
     const enviar = lote.slice(0, reserva.inicios.length);
+    this.ultimoInicioMs = reserva.inicios.at(-1) ?? this.ultimoInicioMs;
     // The horizon cut: every row of the conta after the last instant is deferred.
     const adiados = enviar.length < lote.length ? lista.slice(enviar.length) : [];
 

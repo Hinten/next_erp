@@ -5,6 +5,8 @@ import {
   CAMINHO_RECEPTOR_AMAZON,
   CAMPO_CORPO_RELAY_AMAZON,
   MODELO_ENTRADA_RELAY_AMAZON,
+  NOME_DLQ_RELAY_AMAZON,
+  NOME_FILA_RELAY_AMAZON,
 } from './relayAmazon';
 
 /** RFC 9110 §5.6.2 `token`: what a header field name may be. */
@@ -16,6 +18,18 @@ describe('the relay ⇄ receiver contract', () => {
     expect(barrel.CAMPO_CORPO_RELAY_AMAZON).toBe(CAMPO_CORPO_RELAY_AMAZON);
     expect(barrel.MODELO_ENTRADA_RELAY_AMAZON).toBe(MODELO_ENTRADA_RELAY_AMAZON);
     expect(barrel.CAMINHO_RECEPTOR_AMAZON).toBe(CAMINHO_RECEPTOR_AMAZON);
+    expect(barrel.NOME_FILA_RELAY_AMAZON).toBe(NOME_FILA_RELAY_AMAZON);
+    expect(barrel.NOME_DLQ_RELAY_AMAZON).toBe(NOME_DLQ_RELAY_AMAZON);
+  });
+
+  it('names the source queue and its DLQ apart: the DLQ is the source name plus -dlq, never equal', () => {
+    expect(NOME_FILA_RELAY_AMAZON).toBe('amazon-relay-notificacoes');
+    expect(NOME_DLQ_RELAY_AMAZON).toBe('amazon-relay-notificacoes-dlq');
+    expect(NOME_DLQ_RELAY_AMAZON).not.toBe(NOME_FILA_RELAY_AMAZON);
+    // An SQS standard-queue name: 1–80 of [A-Za-z0-9_-], never `.fifo`.
+    for (const nome of [NOME_FILA_RELAY_AMAZON, NOME_DLQ_RELAY_AMAZON]) {
+      expect(nome).toMatch(/^[A-Za-z0-9_-]{1,80}$/);
+    }
   });
 
   it('wraps the body in a one-field object, so a JSON body stays JSON', () => {

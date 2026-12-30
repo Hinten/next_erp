@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -107,7 +107,7 @@ describe('executorReal', () => {
           cwd: 'repo',
           args: [
             '-e',
-            "require('fs').writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 60000)",
+            "require('fs').writeFileSync(process.argv[1], process.pid + '\\n'); setTimeout(() => {}, 60000)",
             arquivoPid,
           ],
         },
@@ -115,8 +115,18 @@ describe('executorReal', () => {
         5,
       );
       // The command itself (on Windows, through cmd.exe) — wait for it to be up.
-      await vi.waitFor(() => expect(existsSync(arquivoPid)).toBe(true), { timeout: 15_000 });
-      const neto = Number(readFileSync(arquivoPid, 'utf8'));
+      // Wait for the pid, never for the file: `writeFileSync` creates the file
+      // and only then writes it, so for a moment it exists EMPTY, and
+      // `Number('')` is 0 — a pid no probe finds alive. The trailing newline is
+      // what says the write is whole.
+      const neto = await vi.waitFor(
+        () => {
+          const conteudo = readFileSync(arquivoPid, 'utf8');
+          expect(conteudo).toMatch(/^[1-9]\d*\n$/);
+          return Number(conteudo);
+        },
+        { timeout: 15_000 },
+      );
       expect(vistos.at(-1)).toHaveLength(1);
       expect(processoVivo(neto)).toBe(true);
 

@@ -28,9 +28,12 @@ interface Row {
 /**
  * The parent and the REAL variations of a previewed family. The hidden member of
  * a simple produto is left out: it mirrors the parent, and the operator never
- * sees it as a variation anywhere else.
+ * sees it as a variation anywhere else. `unreadable` counts the variations that
+ * could not be read and are therefore in neither list.
  */
-export function kitRows(preview: Record<string, unknown>): { parent: Row; children: Row[] } | null {
+export function kitRows(
+  preview: Record<string, unknown>,
+): { parent: Row; children: Row[]; unreadable: number } | null {
   const read = (row: Record<string, unknown>): Row | null => {
     const after = side.safeParse(row.depois).data;
     if (typeof row.produtoId !== 'string' || !after) return null;
@@ -42,11 +45,14 @@ export function kitRows(preview: Record<string, unknown>): { parent: Row; childr
   };
   const parent = read(preview);
   if (!parent) return null;
-  const all = (Array.isArray(preview.variacoes) ? preview.variacoes.filter(object) : [])
+  const sent: unknown[] = Array.isArray(preview.variacoes) ? preview.variacoes : [];
+  const all = sent
+    .filter(object)
     .map(read)
     .filter((row): row is Row => row !== null);
   return {
     parent,
+    unreadable: sent.length - all.length,
     children: all.filter(
       (row) =>
         !ehMembroUnicoImplicito(

@@ -10,7 +10,13 @@ const CASOS: readonly (readonly [RegraFichaAmazon, unknown, unknown, string])[] 
     R.type,
     { type: ['string', 'number', 'boolean', 'array', 'object'] },
     null,
-    'Preencha com um texto ou um número ou sim ou não ou uma lista ou um grupo de campos.',
+    'Preencha com um texto ou um número ou sim ou não.',
+  ],
+  [
+    R.type,
+    { type: ['array', 'object'] },
+    'a',
+    'O valor guardado não cabe neste campo. Apague-o e preencha de novo.',
   ],
   [R.type, {}, NaN, 'Este valor não é válido. Preencha de novo.'],
   [R.enum, { enum: ['a'] }, 'b', 'Escolha um valor da lista.'],
@@ -26,10 +32,10 @@ const CASOS: readonly (readonly [RegraFichaAmazon, unknown, unknown, string])[] 
     { x: 1 },
     'Este campo não é aceito aqui. Apague o valor.',
   ],
-  [R.falseSchema, false, 1, '«Título» não pode ser preenchido aqui.'],
+  [R.falseSchema, false, 1, 'Apague «Título»: este campo não é aceito aqui.'],
   [R.minItems, { minItems: 2 }, [1], 'Adicione itens: 1 de no mínimo 2.'],
   [R.maxItems, { maxItems: 1 }, [1, 2], 'Remova itens: 2 de no máximo 1.'],
-  [R.maxItems, { maxItems: 0 }, [1], '«Título» não pode ser preenchido aqui.'],
+  [R.maxItems, { maxItems: 0 }, [1], 'Apague «Título»: este campo não é aceito aqui.'],
   [R.uniqueItems, { uniqueItems: true }, [1, 1], 'Há itens repetidos. Deixe só um de cada.'],
   [R.contains, { contains: false }, [1], 'Falta nesta lista um item com o valor exigido.'],
   [R.minLength, { minLength: 3 }, 'a', 'Escreva mais: 1 de no mínimo 3 caracteres.'],
@@ -99,7 +105,7 @@ const CASOS: readonly (readonly [RegraFichaAmazon, unknown, unknown, string])[] 
     R.maxUniqueItems,
     { maxUniqueItems: 1 },
     [{}, {}],
-    'Há mais de um item para a mesma opção, como o mesmo idioma. Deixe só um.',
+    'Há mais de um item para a mesma opção. Deixe só um.',
   ],
   [
     R.maxUniqueItems,
@@ -126,7 +132,9 @@ describe('how to fix each error, in Portuguese', () => {
   it.each(CASOS)('%s %j', (regra, esquema, valor, texto) => {
     const { erros } = validarFichaAmazon({ properties: { v: esquema } }, { v: valor });
     expect(erros.map((erro) => erro.regra)).toEqual([regra]);
-    for (const erro of erros) expect(textoComoCorrigirAmazon(erro, 'Título', 'EX')).toBe(texto);
+    for (const erro of erros) {
+      expect(textoComoCorrigirAmazon(erro, 'Título', { exemplo: 'EX' })).toBe(texto);
+    }
   });
 
   it('has a sentence for every rule', () => {
@@ -137,7 +145,7 @@ describe('how to fix each error, in Portuguese', () => {
   /** Every sentence of the draft `{ x: 1 }`, with no example and labels in capitals. */
   const textos = (esquema: Record<string, unknown>): string[] =>
     validarFichaAmazon(esquema, { x: 1 }).erros.map((erro) =>
-      textoComoCorrigirAmazon(erro, '', null, (nome) => nome.toUpperCase()),
+      textoComoCorrigirAmazon(erro, '', { tituloDe: (nome) => nome.toUpperCase() }),
     );
 
   it('an error of the whole draft has its own words, with the labels of the fields', () => {

@@ -3,6 +3,7 @@ import { millisSinceEpoch } from './shared/datetime';
 import type { CollectionMetadata } from './types';
 import { ufSchema } from './endereco';
 import { origemSchema, taxConfigFields } from './imposto/tribute';
+import { cAtivSNSchema } from './simplesNacional/cAtivSN';
 
 // Mirror `PERM.fiscal` (byte 9, bits 72-74) from @delfrance/auth.
 const PERM_FISCAL_READ = 1n << 72n;
@@ -212,6 +213,14 @@ export const operacaoSchema = z.object({
   // (rules B25.1 / B25.2). New fields: absent on every migrated operação.
   tpNFDebito: tpNFDebitoSchema.nullable().default(null),
   tpNFCredito: tpNFCreditoSchema.nullable().default(null),
+  /**
+   * NT 2026.005 — the Simples Nacional activity code (`prod/cAtivSN`) of every
+   * item under this operação, when it is not the filial's: `'90'` for an
+   * operação that is not taxed at all. `null` = the filial's code. Read only
+   * while the filial has `enviarIbsCbsNaNfe` on. A new field: absent on every
+   * existing operação.
+   */
+  cAtivSN: cAtivSNSchema.nullable().default(null),
   indPres: indPresOperacaoSchema.default(IND_PRES_OPERACAO.naoPresencialInternet),
   indIntermed: indIntermedOperacaoSchema.default(IND_INTERMED_OPERACAO.plataformaTerceiros),
 

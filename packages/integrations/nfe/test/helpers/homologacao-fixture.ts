@@ -26,6 +26,8 @@ import {
   type Imposto,
 } from '../../src/tribute';
 import {
+  CRT,
+  C_ATIV_SN,
   FIN_NFE_OPERACAO,
   IND_INTERMED_OPERACAO,
   IND_PRES_OPERACAO,
@@ -33,6 +35,9 @@ import {
   ORIGEM,
   TIPO_CLIENTE,
   UF_SIGLA,
+  ibsCbsSimplesDoItem,
+  type CAtivSN,
+  type IbsCbsSimplesItem,
   type ModoGruposImposto,
 } from '@delfrance/schemas';
 
@@ -160,6 +165,28 @@ export interface HomologacaoItem {
   readonly cfop?: string;
   /** `det/DFeReferenciado` — the origin item this line refers to. */
   readonly dfeReferenciado?: { readonly chaveAcesso: string; readonly nItem?: number };
+  /** The Simples Nacional's IBS/CBS of this line (NT 2026.005) — {@link simplesDaLinha}. */
+  readonly simples?: IbsCbsSimplesItem;
+}
+
+/**
+ * What a CRT 1 filial states on a line of `vProd` reais, by the shared rule, at
+ * an effective rate of 8,45 % (R$ 1.000.000 in 12 months): CBS 1,2954 %, IBS
+ * 0,0144 %.
+ */
+export function simplesDaLinha(
+  vProd: number,
+  cAtivSN: CAtivSN = C_ATIV_SN.mercadoriaAnexoI,
+): IbsCbsSimplesItem {
+  const r = ibsCbsSimplesDoItem({
+    nota: { cAtivSNPadrao: cAtivSN, pIBSSN: 0.0144, pCBSSN: 1.2954 },
+    cAtivSNOperacao: null,
+    crt: CRT.simplesNacional,
+    classificacao: null,
+    componentes: { vProd, vDesc: 0, vFrete: 0, vSeg: 0, vOutro: 0 },
+  });
+  if (!r.ok) throw new Error(`simplesDaLinha: ${r.motivo}`);
+  return r.item;
 }
 
 /** The fiscal address the devolução preset moves the destinatário to (idDest=2). */
@@ -186,7 +213,7 @@ export function buildHomologacaoFixture(opts: HomologacaoFixtureOpts): Generator
     // here exercise the per-item sanitization path.
     { cProd: 'SKU-A', xProd: 'Mercadoria com acentuação — ÁÉÍÓÚ@#$%', vUnCom: 1500 },
   ];
-  const itens = linhas.map((linha, i) => ({
+  const itensSemVItem = linhas.map((linha, i) => ({
     nItem: i + 1,
     cProd: linha.cProd,
     cEAN: 'SEM GTIN',
@@ -206,8 +233,14 @@ export function buildHomologacaoFixture(opts: HomologacaoFixtureOpts): Generator
     impostoXml: buildImpostoXml(
       imposto,
       { vProd: linha.vUnCom, qTrib: 1 },
-      { emitRtc, grupos, ...(ajuste != null ? { ajuste } : {}) },
+      {
+        emitRtc,
+        grupos,
+        ...(ajuste != null ? { ajuste } : {}),
+        ...(linha.simples != null ? { simples: linha.simples } : {}),
+      },
     ),
+    ...(linha.simples != null ? { cAtivSN: linha.simples.cAtivSN } : {}),
     ...(linha.dfeReferenciado != null ? { dfeReferenciado: linha.dfeReferenciado } : {}),
   }));
   // Every line is quantity 1 with no discount, freight or ST, so the note's
@@ -219,10 +252,14 @@ export function buildHomologacaoFixture(opts: HomologacaoFixtureOpts): Generator
       item: { vProd: linha.vUnCom, qTrib: 1 },
       imposto,
       ...(ajuste != null ? { ajuste } : {}),
+      ...(linha.simples != null ? { simples: linha.simples } : {}),
     })),
     {},
     { emitRtc, grupos },
   );
+  const vItens = totals.simples?.vItens;
+  const itens =
+    vItens == null ? itensSemVItem : itensSemVItem.map((it, i) => ({ ...it, vItem: vItens[i]! }));
 
   const fixture: GeneratorInput = {
     ambiente: 'homologacao',
@@ -295,6 +332,7 @@ export function buildHomologacaoFixture(opts: HomologacaoFixtureOpts): Generator
       finNFe: 1,
       tpNFDebito: null,
       tpNFCredito: null,
+      cAtivSN: null,
       indPres: IND_PRES_OPERACAO.naoPresencialInternet,
       // indIntermed='1' means the sale was brokered by a marketplace.
       // Pairs with the `infIntermed` block below (CNPJ + seller's

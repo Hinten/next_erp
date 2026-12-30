@@ -31,7 +31,12 @@
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import { arquivoCollection } from '@delfrance/data/admin/collections';
-import type { Arquivo, Foto } from '@delfrance/schemas';
+import {
+  arquivoObjectName,
+  normalizeContentType,
+  type Arquivo,
+  type Foto,
+} from '@delfrance/schemas';
 
 import type { AiInlineImage } from '../prompt';
 
@@ -69,7 +74,6 @@ const MB = 1024 * 1024;
  */
 const ORIGINAL_CONTENT_TYPES: ReadonlySet<string> = new Set([
   'image/jpeg',
-  'image/jpg',
   'image/png',
   'image/webp',
   'image/heic',
@@ -202,22 +206,28 @@ async function tryLoad(
   // The format gate, and it only bites on the ORIGINAL — every derivative is a
   // JPEG we produced. A PDF or a TIFF uploaded as a "photo" is rejected here
   // rather than by the provider, which would fail the whole suggestion.
-  const contentType = arquivo.contentType ?? 'image/jpeg';
-  if (source.allow && !source.allow.has(contentType.toLowerCase())) return null;
+  const contentType = imageMimeType(arquivo.contentType);
+  if (source.allow && !source.allow.has(contentType)) return null;
 
   // ⚠️ `filepath` is the Storage **directory**, never the object name —
   // `arquivo.ts:131` says so and both writers agree (`processOriginal.ts` splits
   // an upload into `filepath: path.slice(0, slash)` + `filename`). Downloading
   // `filepath` alone asks the bucket for `produtos/<id>/derivatives`, which is a
   // 404 for every record whose derivative has actually landed — the main case.
-  // The join, including the null-directory branch for a root-level object, is
-  // the same one `onArquivoDeleted.ts:49` and the orphan sweep already use.
-  const objectName = storageObjectName(arquivo);
+  // `arquivoObjectName` also adds the `media/` folder of the migrated corpus.
+  const objectName = arquivoObjectName(arquivo);
   if (!objectName) return null;
 
   // Downloading through the Admin SDK keeps this inside the project — no public
   // URL, no token, no outbound fetch to a value read out of a document.
-  const bytes = await deps.download(objectName);
+  let bytes: Uint8Array;
+  try {
+    bytes = await deps.download(objectName);
+  } catch (err) {
+    // The doc outlived its object: try the next variant, like any unreadable photo.
+    if (isObjectMissing(err)) return null;
+    throw err;
+  }
   if (bytes.byteLength === 0 || bytes.byteLength > source.maxBytes) return null;
 
   return {
@@ -226,15 +236,13 @@ async function tryLoad(
   };
 }
 
-/**
- * `filepath` (directory) + `filename` (object name), the repo's standard join.
- *
- * A null/blank `filepath` means the object sits at the bucket root, so the
- * filename alone is the object name — not a reason to skip the image.
- */
-function storageObjectName(arquivo: Arquivo): string | null {
-  const filename = arquivo.filename?.trim();
-  if (!filename) return null;
-  const dir = arquivo.filepath?.trim();
-  return dir ? `${dir}/${filename}` : filename;
+/** The stored type without parameters. The migrated corpus says `image/jpg`, which is no real type. */
+function imageMimeType(stored: string | null): string {
+  const type = stored ? normalizeContentType(stored) : 'image/jpeg';
+  return type === 'image/jpg' ? 'image/jpeg' : type;
+}
+
+/** Cloud Storage's answer for an object that does not exist (HTTP 404). */
+function isObjectMissing(err: unknown): boolean {
+  return err instanceof Error && 'code' in err && err.code === 404;
 }

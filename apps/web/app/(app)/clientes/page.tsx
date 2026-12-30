@@ -31,6 +31,7 @@ import {
   filtrosBuscaCliente,
   type ClienteBuscaModo,
 } from '@/lib/clientes/busca';
+import { pedidosDoClienteHref } from '@/lib/clientes/pedidosDoCliente';
 import { formatCpfCnpj, formatTelefone, obscure } from '@/lib/pedido-print/format';
 import { usePermission } from '@/lib/auth';
 import { clienteCollection } from '@/lib/data/clienteCollection';
@@ -130,10 +131,7 @@ export default function ClientesPage() {
         maxSelection: 1,
         run: ([cliente]) => {
           if (!cliente) return;
-          const params = new URLSearchParams({
-            clientePedidoOuterRef: `eq:documents/clientes/${cliente.id}`,
-          });
-          window.open(`${path}?${params}`, '_blank', 'noopener,noreferrer');
+          window.open(pedidosDoClienteHref(path, cliente.id), '_blank', 'noopener,noreferrer');
         },
       });
     }

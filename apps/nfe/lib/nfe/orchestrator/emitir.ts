@@ -94,6 +94,7 @@ import {
   swapAnchorForProc,
 } from './audit';
 import { assertNotaBuildable, buildGeneratorInput } from './generator-input';
+import { prepararIbsCbsSimples } from './ibs-cbs-simples';
 import { enviarEpecParaNota, epecPendenteDeConciliacao, transmitirPosEpec } from './epec';
 import { noopTaskScheduler, type TaskScheduler } from '../tasks';
 
@@ -309,12 +310,14 @@ export async function prepareEmission(
     { filialId: bundle.filialId },
     DEFAULT_NFE_CONFIG_DOC_ID,
   );
+  const emitRtc = cfg.emitirReformaTributaria === true;
+  const ibsCbsSimples = await prepararIbsCbsSimples(fs, bundle, items, emitRtc, ctx);
   return {
-    bundle,
+    bundle: ibsCbsSimples == null ? bundle : { ...bundle, ibsCbsSimples },
     items,
     tpEmis,
     contingencia,
-    emitRtc: cfg.emitirReformaTributaria === true,
+    emitRtc,
     nfeRef,
     nfeConfigRef,
   };
@@ -339,8 +342,9 @@ export async function prepareEmission(
  * that would allocate or regenerate may be failed by it (see
  * `runChunkAllocateTx`). Every stored-config defect the engine reports —
  * including a draft `configuracaoIBSCBS` while RTC is on — arrives as an
- * `NFeTributeError`/`TributeFormatError` that `buildGenItems` has already
- * turned into an `NFeOrchestratorError`, so it is carried like any other.
+ * `NFeTributeError`/`TributeFormatError` that `buildGenItems` or `somarNota`
+ * has already turned into an `NFeOrchestratorError`, so it is carried like any
+ * other.
  * Anything else is not operator-fixable and propagates (rule 6): a known
  * failure class fails the member in prep whatever its nfev4 doc holds, and any
  * other class aborts the whole batch (`toEmitError`) — so a new engine throw

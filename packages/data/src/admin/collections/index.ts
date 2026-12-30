@@ -41,6 +41,7 @@ export { historicoEstoqueCollection } from './historicoEstoqueCollection';
 export { fotoReferenciaCollection } from './fotoReferenciaCollection';
 export { historicoModificacaoCollection } from './historicoModificacaoCollection';
 export { historicoModificacaoPedidoCollection } from './historicoModificacaoPedidoCollection';
+export { historicoModificacaoOperacaoCollection } from './historicoModificacaoOperacaoCollection';
 export { tabelaDeMedidasCollection } from './tabelaDeMedidasCollection';
 export {
   mlChartSyncCollection,
@@ -86,6 +87,8 @@ export {
 } from './importacaoLojaIntegradaCollection';
 export { pedidoManualLojaIntegradaCollection } from './pedidoManualLojaIntegradaCollection';
 export { resultadoPrecoLojaIntegradaCollection } from './resultadoPrecoLojaIntegradaCollection';
+export { atualizacaoPrecoLojaIntegradaCollection } from './atualizacaoPrecoLojaIntegradaCollection';
+export { contagemEnvioPrecoLojaIntegradaCollection } from './contagemEnvioPrecoLojaIntegradaCollection';
 export { pedidoCollection } from './pedidoCollection';
 export {
   COMPRA_ETIQUETA_DOC_ID,

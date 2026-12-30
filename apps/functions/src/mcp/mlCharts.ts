@@ -625,9 +625,12 @@ export async function chartForNewProduct(
 }
 
 /** The one write of a chart link, whichever way it was checked. */
-const applyLink = (ctx: ToolContext, ref: DocumentReference, tabela: string) => () => {
-  ctx.tx.update(ref, { tabelaDeMedidasModaUid: tabela, ultimaModificacao: Date.now() });
-};
+const applyLink = (ctx: ToolContext, ref: DocumentReference, tabela: string) => ({
+  apply: () => {
+    ctx.tx.update(ref, { tabelaDeMedidasModaUid: tabela, ultimaModificacao: Date.now() });
+  },
+  projeta: [{ id: ref.id, data: { tabelaDeMedidasModaUid: tabela } }],
+});
 
 /**
  * A link checked from ERP data alone. A product already listed on Mercado Livre is
@@ -672,7 +675,7 @@ async function linkWithoutAccount(
     confirmations: propose ? [wholeProduct] : [],
     warnings: ['O vínculo não republica anúncios.', ...coverage.warnings],
     links: ['/produtos/' + produtoId, '/medidas/' + tabMediId],
-    ...(propose ? { apply: applyLink(ctx, parent.ref, depois) } : {}),
+    ...(propose ? applyLink(ctx, parent.ref, depois) : {}),
   };
 }
 
@@ -796,7 +799,7 @@ async function compatibility(
       ...(local?.warnings ?? []),
     ],
     links: ['/produtos/' + produtoId, '/medidas/' + tabMediId],
-    ...(propose ? { apply: applyLink(ctx, parent.ref, depois) } : {}),
+    ...(propose ? applyLink(ctx, parent.ref, depois) : {}),
   };
 }
 

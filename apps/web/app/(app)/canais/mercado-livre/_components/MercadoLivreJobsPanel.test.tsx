@@ -416,9 +416,17 @@ describe('MercadoLivreJobsPanel — o X de um envio de preços em andamento', ()
         ),
       },
     );
-    await screen.findByText(/7 \/ 30 enviados/);
+    await screen.findByText(/7 preços enviados/);
     return { dismiss };
   }
+
+  it('conta o planejado "até agora" enquanto o envio roda — nunca como o total', async () => {
+    await renderCartaoEmAndamento();
+
+    expect(
+      screen.getByText('Um preço por anúncio · 30 anúncios planejados até agora'),
+    ).toBeTruthy();
+  });
 
   it('pergunta em vez de dispensar em silêncio — o envio não para ao fechar o cartão', async () => {
     const { dismiss } = await renderCartaoEmAndamento();

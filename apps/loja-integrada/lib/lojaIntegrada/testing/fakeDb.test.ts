@@ -741,6 +741,24 @@ describe('FakeDb — the batch (step 5, the pedido and its pagamentos)', () => {
     expect(db.ler('integracao/b')).toBeUndefined();
   });
 
+  it('a merge-set in a batch upserts its flat fields, adds an increment (the SDK’s own too) and falls with the batch', async () => {
+    const db = new FakeDb();
+    const { a, b } = refsDe(db);
+    const contar = () => {
+      const lote = asDb(db).batch();
+      lote.create(a, { x: 1 });
+      lote.set(b, { n: increment(1), m: FieldValue.increment(2) }, { merge: true });
+      return lote.commit();
+    };
+    await b.create({ y: 1, n: 4 });
+    await contar();
+    expect(db.ler('integracao/b')).toEqual({ y: 1, n: 5, m: 2 });
+    expect(db.escritasEm('integracao/b').at(-1)).toMatchObject({ verbo: 'set', lote: 1 });
+    expect(db.escritasEm('integracao/b').at(-1)).not.toHaveProperty('sobrescrita');
+    await expect(contar()).rejects.toMatchObject({ code: 6 });
+    expect(db.ler('integracao/b')).toEqual({ y: 1, n: 5, m: 2 });
+  });
+
   it('an injected write failure on ANY path of the batch rejects it whole', async () => {
     const db = new FakeDb();
     const { a, b } = refsDe(db);
@@ -759,7 +777,16 @@ describe('FakeDb — the batch (step 5, the pedido and its pagamentos)', () => {
     dupla.create(a, { x: 1 });
     expect(() => dupla.create(a, { x: 2 })).toThrow(/duas escritas/);
     await expect(asDb(db).batch().commit()).rejects.toThrow(/lote vazio/);
-    expect(() => asDb(db).batch().set(a, { x: 1 }, { merge: true })).toThrow(/set\(\) num lote/);
+    expect(() =>
+      asDb(db)
+        .batch()
+        .set(a, { x: 1 }, { mergeFields: ['x'] }),
+    ).toThrow(/set\(\) num lote/);
+    expect(() =>
+      asDb(db)
+        .batch()
+        .set(a, { m: { a: 1 } }, { merge: true }),
+    ).toThrow(/mapa aninhado/);
     expect(() => asDb(db).batch().delete(a, { exists: true })).toThrow(
       /delete\(\) com precondição/,
     );
