@@ -271,11 +271,36 @@ jobs:
           if [ -n "$E2E_GREP" ]; then args+=("--grep=$E2E_GREP"); fi
           if [ -n "$E2E_GREP_INVERT" ]; then args+=("--grep-invert=$E2E_GREP_INVERT"); fi
           if [ "$E2E_USE_EMULATOR" = "true" ]; then
-            printf -v command '%q ' pnpm --filter @delfrance/web exec playwright test "${args[@]}"
+            printf -v command '%q ' pnpm --fail-if-no-match --filter @delfrance/web exec playwright test "${args[@]}"
             firebase emulators:exec --config firebase.e2e.json --project demo-erp \
               --only auth,firestore,storage,functions "$command"
           else
-            pnpm --filter @delfrance/web exec playwright test "${args[@]}"
+            pnpm --fail-if-no-match --filter @delfrance/web exec playwright test "${args[@]}"
+          fi
+
+      # Retries (2 in CI) turn a test that fails and then passes into a green
+      # job; this lists those tests on the run summary. Reporting only: it reads
+      # the JSON reporter's file and can never change the job's result.
+      #
+      # ⚠️ This YAML is the merge ref's and the checkout is the PR head's, so on a
+      # branch older than the script there is nothing to run: skip, never fail.
+      - name: Report retry-rescued tests — ${{ inputs.slug }}
+        if: always()
+        timeout-minutes: 2
+        continue-on-error: true
+        shell: bash
+        env:
+          E2E_SLUG: ${{ inputs.slug }}
+        run: |
+          report=apps/web/playwright-report/results.json
+          script=.github/scripts/e2e-flaky-summary.mjs
+          if [ ! -f "$report" ]; then
+            echo "No Playwright JSON report — the suite did not get far enough to write one."
+          elif [ ! -f "$script" ]; then
+            echo "$script is not on this branch (older than the script) — skipping."
+          else
+            node "$script" "$report" "$E2E_SLUG" ||
+              echo "::notice::e2e-flaky-summary exited $? — retry-rescued tests were not reported."
           fi
 
       # Playwright's own globalTeardown does NOT run when the job is cancelled,

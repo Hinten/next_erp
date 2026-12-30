@@ -522,15 +522,95 @@ export function scopeInvocations(source) {
 }
 
 /**
+ * Every `pnpm … --filter …` command of a workflow that RUNS TESTS, as
+ * `{ line, command, flagged }` — whatever shell surrounds it (a quoted
+ * `emulators:exec` script, a `printf -v`, a backslash continuation).
+ *
+ * A test command is a `test` / `test:*` script (with or without `run`), or
+ * `vitest` / `playwright test` with or without `exec` (pnpm falls back to exec
+ * for a word that is no script). `pnpm turbo` and `pnpm ls` are not commands
+ * pnpm filters itself, and builds or generators are not suites.
+ *
+ * ⚠️ `flagged` means the flag sits BEFORE the verb. After it, pnpm hands every
+ * option to the script: `pnpm --filter <no match> test --fail-if-no-match`
+ * exits 0 (measured on pnpm 11.29.0).
+ */
+export function filteredTestCommands(source) {
+  const lines = source.split('\n');
+  const found = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim().startsWith('#')) continue;
+    // `physical[k]` = [offset into `logical`, 1-based line] of each joined line.
+    const physical = [[0, i + 1]];
+    let logical = lines[i].trimEnd();
+    while (logical.endsWith('\\') && i + 1 < lines.length) {
+      logical = `${logical.slice(0, -1).trimEnd()} `;
+      physical.push([logical.length, ++i + 1]);
+      logical += lines[i].trim();
+    }
+    // One segment per `pnpm` word, so `pnpm a && pnpm b` is judged twice.
+    const starts = [...logical.matchAll(/(?<![\w./-])pnpm(?![\w-])/g)].map((m) => m.index);
+    starts.forEach((start, n) => {
+      const command = logical
+        .slice(start, starts[n + 1] ?? logical.length)
+        .trim()
+        .replace(/["']$/, '');
+      const words = command
+        .split(/\s+/)
+        .map((w) => w.replace(/["'`;|&)]+$/, ''))
+        .filter(Boolean);
+      const flags = [];
+      const positional = [];
+      let flagged = false;
+      for (let k = 1; k < words.length; k++) {
+        // A trailing shell comment may quote the flag; it does not pass it.
+        if (words[k].startsWith('#')) break;
+        if (!words[k].startsWith('-')) positional.push(words[k]);
+        else if (words[k] === '--filter' || words[k] === '-F') {
+          flags.push(`--filter ${words[++k] ?? ''}`);
+        } else {
+          if (words[k] === '--fail-if-no-match' && positional.length === 0) flagged = true;
+          flags.push(words[k]);
+        }
+      }
+      if (!flags.some((flag) => /^--filter[ =]/.test(flag))) return;
+      const [verb, ...rest] = positional;
+      const [tool, arg] = verb === 'exec' ? rest : positional;
+      const script = verb === 'run' ? rest[0] : verb;
+      const runsTests =
+        /^test(:|$)/.test(script ?? '') ||
+        tool === 'vitest' ||
+        (tool === 'playwright' && arg === 'test');
+      if (!runsTests) return;
+      const line = physical.findLast(([offset]) => offset <= start)[1];
+      found.push({ line, command, flagged });
+    });
+  }
+  return found;
+}
+
+/**
+ * Filtered test commands that predate assertion 19 and still lack the flag, as
+ * `file → exact count`. A ratchet, not an excuse: the count may only reach
+ * zero, and the row is deleted in the change that gets it there.
+ *
+ * Empty since the live SEFAZ homologação suites (`ci-nfe.yml`,
+ * `nfe-epec-scheduled.yml`) gained the flag. A new row is a regression.
+ * @type {Record<string, number>}
+ */
+const UNFLAGGED_TEST_COMMANDS = {};
+
+/**
  * The emulator round-trip lanes whose run step, read switch and regions
  * assertion 18 pins, one row each. Amazon's lane (step-3 plan PR 3-e) is the
  * first; another emulator lane joins by adding its row, once it already holds
- * the contract.
+ * the contract. The flag alone is pinned for EVERY workflow by assertion 19.
  *
  *  - `job`: the suite job id; `config`: its `--config`; `filter`: the ONE
  *    package its `pnpm --fail-if-no-match --filter` runs `test:tasks` in;
  *  - `switchVar`: the read switch its dispatched function reads — the job env
- *    must set it to a QUOTED `'off'`;
+ *    must set it to a QUOTED `'off'`. Omitted for a lane whose functions have
+ *    no such switch (Shopee);
  *  - `regionVar`: the variable its producers read — the job env must set it to
  *    the SAME value as `FUNCTIONS_REGION`, which is inlined into the bundle.
  */
@@ -541,6 +621,19 @@ const EMULATOR_LANES = {
     filter: '@delfrance/amazon-app',
     switchVar: 'AMAZON_CHAMADAS',
     regionVar: 'AMAZON_TASKS_REGION',
+  },
+  '.github/workflows/ci-loja-integrada.yml': {
+    job: 'loja-integrada-tasks-roundtrip',
+    config: 'firebase.loja-integrada.tasks.json',
+    filter: '@delfrance/loja-integrada-app',
+    switchVar: 'LOJA_INTEGRADA_CHAMADAS',
+    regionVar: 'LOJA_INTEGRADA_TASKS_REGION',
+  },
+  '.github/workflows/ci-shopee.yml': {
+    job: 'shopee-tasks-roundtrip',
+    config: 'firebase.shopee.tasks.json',
+    filter: '@delfrance/shopee-app',
+    regionVar: 'SHOPEE_TASKS_REGION',
   },
 };
 
@@ -659,8 +752,7 @@ function scanEmulatorLane(file, source, spec, referenceGateBody) {
     if (scripts.length !== 1 || scripts[0] !== expected) {
       bad.push(
         `${file} → the emulator script is ${JSON.stringify(scripts)}; it must be exactly ` +
-          `"${expected}" — a filter matching nothing, or a renamed script, exits 0 without ` +
-          '`--fail-if-no-match`',
+          `"${expected}" — a filter matching nothing exits 0 without \`--fail-if-no-match\``,
       );
     }
   }
@@ -671,7 +763,7 @@ function scanEmulatorLane(file, source, spec, referenceGateBody) {
     bad.push(`${file} → \`${spec.job}\` has no job-level \`env:\``);
   } else {
     const sw = env[spec.switchVar];
-    if (sw !== "'off'" && sw !== '"off"') {
+    if (spec.switchVar && sw !== "'off'" && sw !== '"off"') {
       bad.push(
         `${file} → ${spec.switchVar} is ${sw === undefined ? 'unset' : `\`${sw}\``}; it must be ` +
           "the QUOTED string 'off' (unquoted, `off` is a boolean to several YAML parsers)",
@@ -2712,8 +2804,8 @@ describe('CI lanes always report', () => {
     //   - a pipe or `|| true` after `emulators:exec` reports the pipeline's exit
     //     code, not the suite's — green over a red suite;
     //   - `pnpm --filter` without `--fail-if-no-match` exits 0 on a filter that
-    //     matches nothing or a renamed script (SKILL.md's measured table) — green
-    //     over a suite that never ran;
+    //     matches nothing (measured, see assertion 19) — green over a suite that
+    //     never ran;
     //   - FUNCTIONS_REGION (inlined into the bundle) and the producers' region
     //     disagreeing is #1108's silent drop: production enqueues "succeed" and
     //     never deliver;
@@ -2794,5 +2886,132 @@ describe('CI lanes always report', () => {
       expect(scanEmulatorLane(file, broken, spec, reference).length, label).toBeGreaterThan(0);
     }
     expect(scanEmulatorLane(file, real, spec, reference)).toEqual([]);
+  });
+
+  // ------------------------------------------------------------------
+  // 19. No filtered test command can exit 0 over a filter matching nothing.
+  // ------------------------------------------------------------------
+  it('every filtered pnpm test command carries --fail-if-no-match', () => {
+    // `pnpm --filter <name> <script>` prints "No projects matched the filters"
+    // and exits 0 when the name matches no workspace — measured on pnpm
+    // 11.29.0; with the flag it exits 1. A renamed package therefore turns the
+    // step, its `required` job and the gate green over a suite that never ran.
+
+    // Positive control on synthetic shapes: a scanner that matched nothing
+    // would report a clean sweep over every real file below.
+    const synthetic = [
+      '      # pnpm --filter @delfrance/a test',
+      '        run: pnpm --filter @delfrance/a test',
+      '        run: pnpm --fail-if-no-match --filter @delfrance/a run test:tasks',
+      '        run: pnpm --filter @delfrance/a --fail-if-no-match exec vitest run',
+      '          firebase emulators:exec --config x.json \\',
+      '            "pnpm --filter @delfrance/a test:rules"',
+      "            printf -v command '%q ' pnpm --filter @delfrance/a exec playwright test",
+      '          pnpm --filter @delfrance/a test \\',
+      '            one.homologacao \\',
+      '            two.homologacao',
+      '          pnpm --fail-if-no-match --filter @delfrance/a test && pnpm --filter @delfrance/b test',
+      '        run: pnpm --filter=@delfrance/a exec vitest run --shard=1/2',
+      '          pnpm --filter @delfrance/a test # --fail-if-no-match',
+      // After the verb the flag goes to the script, not to pnpm:
+      '        run: pnpm --filter @delfrance/a test --fail-if-no-match',
+      '        run: pnpm --filter @delfrance/a exec vitest run --fail-if-no-match',
+      // Other spellings of the same command:
+      '        run: pnpm -F @delfrance/a test',
+      '        run: pnpm --filter @delfrance/a vitest run',
+      '        run: pnpm --fail-if-no-match -F @delfrance/a playwright test',
+      // Not test commands, or not filtered by pnpm:
+      '        run: pnpm --filter @delfrance/a build',
+      '        run: pnpm --filter @delfrance/a exec playwright install chromium',
+      '        run: pnpm --filter @delfrance/a gen:rules:check',
+      '          pnpm turbo run test --filter @delfrance/a',
+      '          matched=$(pnpm ls --filter @delfrance/a --depth -1 --parseable | grep -c . || true)',
+      '        run: pnpm test',
+    ].join('\n');
+    expect(
+      filteredTestCommands(synthetic).map(({ line, flagged }) => `${line}:${flagged}`),
+    ).toEqual([
+      '2:false',
+      '3:true',
+      '4:true',
+      '6:false',
+      '7:false',
+      '8:false',
+      '11:true',
+      '11:false',
+      '12:false',
+      '13:false',
+      '14:false',
+      '15:false',
+      '16:false',
+      '17:false',
+      '18:true',
+    ]);
+    expect(filteredTestCommands(synthetic)[3].command).toBe(
+      'pnpm --filter @delfrance/a test:rules',
+    );
+    expect(filteredTestCommands(synthetic)[5].command).toBe(
+      'pnpm --filter @delfrance/a test one.homologacao two.homologacao',
+    );
+
+    const files = findByPathspec(':(glob).github/workflows/*.y*ml').sort();
+    const offenders = [];
+    const perFile = {};
+    for (const file of files) {
+      const source = read(file);
+      const commands = filteredTestCommands(source);
+      perFile[file] = commands.length;
+      const unflagged = commands.filter((c) => !c.flagged);
+      const allowed = UNFLAGGED_TEST_COMMANDS[file];
+      if (allowed === undefined) {
+        offenders.push(...unflagged.map((c) => `${file}:${c.line} → ${c.command}`));
+      } else if (unflagged.length !== allowed) {
+        offenders.push(
+          `${file} → ${unflagged.length} unflagged test commands, UNFLAGGED_TEST_COMMANDS says ` +
+            `${allowed}: flag the new one, or lower the count (delete the row at zero)`,
+        );
+      }
+
+      // Each real command is seen on its own: with the flag stripped from the
+      // whole file, every one of them must come back unflagged.
+      const stripped = filteredTestCommands(source.replaceAll('--fail-if-no-match', ''));
+      expect(stripped.filter((c) => !c.flagged).length, file).toBe(commands.length);
+    }
+
+    // The real lanes FIRST, as in assertion 18.
+    expect(
+      offenders,
+      [
+        'A workflow runs tests through `pnpm --filter` without `--fail-if-no-match`.',
+        '',
+        'If the filter ever matches no package (a rename, a typo), pnpm prints',
+        '"No projects matched the filters" and exits 0: a green step that ran',
+        'nothing. Spell it as `ci.yml` does:',
+        '',
+        '  pnpm --fail-if-no-match --filter <package> <test script>',
+        '',
+        ...offenders.map((o) => `  - ${o}`),
+      ].join('\n'),
+    ).toEqual([]);
+
+    // Anti-vacuity on the real files: the emulator suites and the Playwright
+    // engine are found at all, and no ratchet row names a file that is gone.
+    for (const file of [
+      '.github/workflows/ci-storage.yml',
+      '.github/workflows/ci-rules.yml',
+      '.github/workflows/ci-mercado-livre.yml',
+      '.github/workflows/ci-amazon.yml',
+      '.github/workflows/ci-shopee.yml',
+      '.github/workflows/ci-loja-integrada.yml',
+      '.github/workflows/ci-freight.yml',
+      '.github/workflows/e2e-emulator.yml',
+      '.github/workflows/e2e-reusable.yml',
+      '.github/workflows/ci.yml',
+    ]) {
+      expect(perFile[file], `no filtered test command found in ${file}`).toBeGreaterThanOrEqual(1);
+    }
+    for (const file of Object.keys(UNFLAGGED_TEST_COMMANDS)) {
+      expect(files, `UNFLAGGED_TEST_COMMANDS names a missing workflow`).toContain(file);
+    }
   });
 });

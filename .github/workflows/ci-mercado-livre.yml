@@ -481,7 +481,7 @@ jobs:
             --config firebase.mercado-livre.json \
             --project demo-erp \
             --only firestore \
-            "pnpm --filter @delfrance/mercado-livre-app test:firestore"
+            "pnpm --fail-if-no-match --filter @delfrance/mercado-livre-app test:firestore"
 
   ml-tasks-roundtrip:
     name: ML Cloud Tasks round trip
@@ -576,7 +576,7 @@ jobs:
             --config firebase.mercado-livre.tasks.json \
             --project demo-erp \
             --only firestore,functions,tasks \
-            "pnpm --filter @delfrance/mercado-livre-app test:tasks"
+            "pnpm --fail-if-no-match --filter @delfrance/mercado-livre-app test:tasks"
 
   # The fourth suite, and the only one that leaves the runner: the
   # `*.staging.test.ts` files (`test:staging`) against the REAL staging Firestore,
