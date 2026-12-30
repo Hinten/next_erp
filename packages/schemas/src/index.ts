@@ -1918,6 +1918,7 @@ export {
   type MotivoPrecoParadoLi,
   type SituacaoAnuncioForaDaSincronizacao,
 } from './aviso';
+export * from './problemaAnuncio';
 export * from './shared/inicio';
 export * from './shared/vendasPeriodo';
 

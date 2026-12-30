@@ -166,4 +166,5 @@ export {
   relatorioEnvioPrecoShopeeCollection,
 } from './envioPrecoShopeeCollection';
 export { avisoCollection } from './avisoCollection';
+export { problemaAnuncioCollection } from './problemaAnuncioCollection';
 export * from './whatsappContatoCollection';

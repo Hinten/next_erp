@@ -104,6 +104,7 @@ describe('MARKETPLACE_TIPO_CAPS — the Shopee row', () => {
       reclamacoes: 'sim',
       auditoriaTarifasDevolucao: 'sim',
       auditoriaReputacaoDevolucao: 'sim',
+      problemasDeAnuncio: 'sim',
       origensConversa: [],
     });
   });
@@ -161,6 +162,7 @@ describe('MARKETPLACE_TIPO_CAPS — unbuilt channels', () => {
       reclamacoes: 'nao',
       auditoriaTarifasDevolucao: 'nao',
       auditoriaReputacaoDevolucao: 'nao',
+      problemasDeAnuncio: 'nao',
       origensConversa: [],
     });
 
@@ -243,6 +245,7 @@ describe('MARKETPLACE_TIPO_CAPS — unbuilt channels', () => {
       reclamacoes: 'desconhecido',
       auditoriaTarifasDevolucao: 'sim',
       auditoriaReputacaoDevolucao: 'nao',
+      problemasDeAnuncio: 'sim',
       origensConversa: [],
     });
   });
@@ -315,6 +318,7 @@ const CAMPOS_SUPORTE = [
   'reclamacoes',
   'auditoriaTarifasDevolucao',
   'auditoriaReputacaoDevolucao',
+  'problemasDeAnuncio',
 ] as const satisfies ReadonlyArray<keyof MarketplaceCapabilities>;
 
 describe('MARKETPLACE_TIPO_CAPS — structural rules', () => {
