@@ -2,7 +2,7 @@ import { PEDIDO_AMAZON_REGEX } from '../notificacaoAmazon';
 import { INTEGRACAO_FRETE } from '../shared/frete';
 import type { QueryPredicate } from '../shared/inicio';
 import { ehNumeroPedidoTikTok } from '../tiktokCsv';
-import { PEDIDO_NUMERO_WIDTH, formatPedidoNumero } from './numeroErp';
+import { PEDIDO_NUMERO_WIDTH, ehNumeroPedidoErp, formatPedidoNumero } from './numeroErp';
 
 /**
  * What the /pedidos "Inteligente" number search asks Firestore for.
@@ -23,9 +23,6 @@ export type BuscaNumeroPedido =
   | { op: 'eq'; value: string }
   | { op: 'between'; value: string; valueTo: string };
 
-// A numeric prefix followed by a dash could be an incomplete Amazon ID, so it
-// doesn't qualify as an ERP ID.
-const ERP = /^(?![0-9]+-)[\p{L}0-9]{1,3}-[0-9]{6,}$/u;
 // `VEN-42` — the sequence typed without its zero padding. A leading zero means
 // the operator is typing the padded form (`VEN-0004`), which stays a prefix.
 const ERP_CURTO = /^(?![0-9]+-)([\p{L}0-9]{1,3})-([1-9][0-9]*)$/u;
@@ -53,7 +50,8 @@ const FIM_DO_PREFIXO = '\uf8ff';
  */
 export function buscaNumeroPedido(input: string): BuscaNumeroPedido {
   const value = input.trim();
-  if (ERP.test(value) || SHOPEE.test(value)) return { op: 'eq', value: value.toUpperCase() };
+  if (ehNumeroPedidoErp(value) || SHOPEE.test(value))
+    return { op: 'eq', value: value.toUpperCase() };
   if (
     LOJA_INTEGRADA.test(value) ||
     PEDIDO_AMAZON_REGEX.test(value) ||

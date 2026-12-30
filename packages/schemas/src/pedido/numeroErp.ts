@@ -37,3 +37,42 @@ export const PEDIDO_NUMERO_WIDTH = 6;
 export function formatPedidoNumero(prefix: string, value: number): string {
   return `${prefix}-${String(value).padStart(PEDIDO_NUMERO_WIDTH, '0')}`;
 }
+
+// A numeric prefix followed by a dash could be an incomplete Amazon ID, so it
+// doesn't qualify as an ERP ID.
+const NUMERO_ERP = /^(?![0-9]+-)[\p{L}0-9]{1,3}-[0-9]{6,}$/u;
+
+/**
+ * Whether `numero` has the full ERP-minted format ({@link formatPedidoNumero}).
+ * No marketplace number does: Mercado Livre, Loja Integrada and TikTok are bare
+ * digits, Shopee has no dash and Amazon's prefix is numeric.
+ */
+export function ehNumeroPedidoErp(numero: unknown): boolean {
+  return typeof numero === 'string' && NUMERO_ERP.test(numero);
+}
+
+/** The stored fields {@link pedidoCriadoNoErp} reads, RAW — nothing is parsed. */
+export interface OrigemPedidoInput {
+  numero: unknown;
+  /** The order importers' watermark; an order typed here never has one. */
+  lastMarketplaceUpdate: unknown;
+  /** The Shopee / Amazon / TikTok importers' block; same. */
+  marketplace: unknown;
+}
+
+/**
+ * Whether the pedido was created in the ERP (typed, duplicated, a troca or a
+ * devolução) rather than written by a marketplace importer.
+ *
+ * ⚠️ The pedido's integração cannot answer this: the order form REQUIRES one, so
+ * a manual sale may well name a marketplace (VEN-000107, a Loja Integrada channel).
+ *
+ * Positive evidence only: an ERP number AND no importer mark. Anything else, a
+ * missing number included, answers `false`, so a caller that protects imported
+ * orders keeps protecting whatever this cannot recognise. Neither half is enough
+ * alone: `lastMarketplaceUpdate` is also null on the orders the legacy app
+ * imported and on every TikTok one.
+ */
+export function pedidoCriadoNoErp(p: OrigemPedidoInput): boolean {
+  return ehNumeroPedidoErp(p.numero) && p.lastMarketplaceUpdate == null && p.marketplace == null;
+}
