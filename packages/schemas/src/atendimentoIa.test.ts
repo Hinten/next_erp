@@ -4,7 +4,12 @@ import {
   CONTROLE_IA_COLLECTION_PATH,
   MODO_ATENDIMENTO_IA,
   configAtendimentoIaMeta,
+  configAtendimentoIaParaEditar,
   configAtendimentoIaSchema,
+  faltaParaLigarIa,
+  INTEGRACAO_TIPO,
+  PROMPT_PADRAO_ATENDIMENTO_IA,
+  promptAtendimentoIaSchema,
   controleIaSchema,
   conversaMeta,
   conversaSchema,
@@ -18,6 +23,47 @@ import {
   turnoIaSchema,
   versaoPromptIaMeta,
 } from './index';
+
+describe('configAtendimentoIaParaEditar', () => {
+  it('drops only the broken field, and says so', () => {
+    const raw = { ativo: true, temperatura: 'quente', revisao: 7, campoAntigo: 1 };
+    expect(configAtendimentoIaParaEditar(raw)).toMatchObject({
+      quebrada: true,
+      config: { ativo: true, temperatura: 0.3, revisao: 7 },
+    });
+    expect(configAtendimentoIaParaEditar({ ...raw, temperatura: 1 })).toMatchObject({
+      quebrada: false,
+      config: { temperatura: 1 },
+    });
+    expect(configAtendimentoIaParaEditar(undefined)).toEqual({
+      quebrada: false,
+      config: configAtendimentoIaSchema.parse({}),
+    });
+  });
+});
+
+it('lists what an account needs before the AI can work on it', () => {
+  const conta = {
+    tipo: INTEGRACAO_TIPO.whatsapp,
+    ativo: true,
+    wa_id: '1',
+    tabelaNormalOuterRef: 'documents/listaDePrecos/a',
+    depositoOuterRef: 'documents/depositos/a',
+    operacaoOuterRef: 'documents/operacoes/a',
+  };
+  expect(faltaParaLigarIa(conta)).toEqual([]);
+  expect(faltaParaLigarIa({ ...conta, tabelaNormalOuterRef: null, ativo: false })).toEqual([
+    'conta inativa',
+    'sem lista de preços',
+  ]);
+  expect(faltaParaLigarIa({ ...conta, tipo: INTEGRACAO_TIPO.balcao })).toHaveLength(1);
+});
+
+it('ships a default prompt that fits its own limits', () => {
+  expect(promptAtendimentoIaSchema.parse(PROMPT_PADRAO_ATENDIMENTO_IA)).toEqual(
+    PROMPT_PADRAO_ATENDIMENTO_IA,
+  );
+});
 
 describe('lerConfigAtendimentoIa', () => {
   it('is null for a missing document', () => {

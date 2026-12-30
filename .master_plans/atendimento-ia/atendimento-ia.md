@@ -256,6 +256,8 @@ The repository is public: real chats, playbooks and prompts stay in Firestore or
 - A product with no options is quoted by its parent's id. `criar_pedido` (10a) turns it into the unit that is sold, with `unidadeVendavel`.
 - The `melhor-envio` routes accept only user tokens. The internal route copies the Google service-token pattern in `apps/mercado-livre/app/api/internal/mcp/preflight/route.ts`.
 - An order the AI created for a customer nobody confirmed must not prove who that customer is (10a, 10c): its number and address came from the chat. `confirmar_cliente` ignores drafts; once `atendimentoIa` exists on the pedido, it must ignore those orders too, unless the session that made them was confirmed. The same for an e-mail the AI writes on a cliente.
+- The settings page offers only the modes in `MODOS_DISPONIVEIS_IA`. Steps 6, 8 and 12 each add theirs with the code that runs it. Discount, order value and the tool switches join the page in 10a, and the Devoluções tab in 11.
+- `REGRAS_FIXAS_ATENDIMENTO_IA` does not teach the model the `{{produto:id}}` block yet. Step 6 adds that line together with the code that renders it.
 - Step 2 must be in production before step 6, or the function can start without its indexes.
 - New transactions go in `firestore-transaction-inventory.test.js`.
 

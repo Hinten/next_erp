@@ -36,6 +36,13 @@ consent URL / code exchange / refresh here (no `oauth` routes, no `state.ts`).
 - `app/api/whatsapp/health` — `PERM.integracao.read`. **GET** `?integracaoId=` →
   the account-health aggregation (`lib/whatsapp/health.ts`) behind the "Saúde da
   conta" card. See the "PIN registration + account health" section below.
+- `app/api/whatsapp/ia/{config,publicar,modelos}` — settings of the AI attendant (ADR
+  0017), for `/configuracoes/ia/atendimento`. The two POSTs need `PERM.integracao.write`,
+  carry the `revisao` the page was opened with and answer 409 `IA_CONFIG_CONFLITO` to an
+  older one. `lib/ia/config.ts` is the only writer of `configAtendimentoIa`. An account can
+  only be raised to a mode in `MODOS_DISPONIVEIS_IA`: add a mode there in the PR that makes
+  it work. GET `modelos` needs Vertex access on this backend's service account; without it
+  the page shows the shipped list.
 - GET /api/whatsapp/templates?conversaId=… and POST /api/whatsapp/template-message
   require PERM.chat.write. See “Approved WhatsApp templates” below.
 - `app/api/webhooks/whatsapp` — the inbound webhook receiver (#527). **GET** is

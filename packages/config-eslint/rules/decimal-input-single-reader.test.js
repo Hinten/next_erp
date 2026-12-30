@@ -105,6 +105,8 @@ const CARVE_OUTS = {
     'série and the nNF range — allowDecimal={false}',
   'apps/web/app/(app)/configuracoes/ia/_components/ConfigIaPanel.tsx':
     'máximo de tokens — allowDecimal={false} (temperatura uses DecimalInput)',
+  'apps/web/app/(app)/configuracoes/ia/atendimento/_components/campos.tsx':
+    'limites e tokens, all integers — allowDecimal={false} (o gasto em dólares uses DecimalInput)',
   'apps/web/app/(app)/relatorios/produtos/page.tsx': 'top N — allowDecimal={false}',
   'apps/web/app/(app)/relatorios/mais-vendidos/page.tsx':
     'top N, integer rank limit from 1 to 50 — allowDecimal={false}',

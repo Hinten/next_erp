@@ -179,6 +179,8 @@ const INVENTARIO = {
     'Class B — commitKitStatus receives the intended flags and candidate child IDs. Every attempt checks the fresh parent still has those flags, verifies child ownership, and reads the current pointer and taxonomy before copying the current parent recipe to a simple member.',
   'apps/web/lib/pedidos/clientPort.ts':
     'Two sites, both class A by construction. `:97` calls `apply(current)` on the `tx.get` snapshot; `:125` reads every path up front (JS SDK: all reads before the first write) and calls `apply(docs)` on that map. The multi-doc port now also protects pagamento edits (only patch keys are compared against their baseline) and deletes (the entire confirmed baseline is compared); both decisions are re-derived from the tx-fresh map before any update/delete. The port shape is what makes a stale closure unrepresentable.',
+  'apps/whatsapp/lib/ia/config.ts':
+    'Two sites, tier 3: `abrir` re-reads the settings in the transaction and throws `ConfigIaConflitoError` when `revisao` is not the one the page was opened with; every save raises it. The accounts and the version to restore are read in the same transaction, and a version is written with `tx.create`.',
   'apps/web/app/(app)/configuracoes/ia/_components/ConfigIaPanel.tsx':
     'Tier 3. Re-reads the config, compares it against what the form was seeded with and throws `ConfigIaConflictError` on divergence; the write is `{...fresh, ...next}`, so untouched fields come from the tx-fresh doc.',
   'apps/mercado-livre/lib/marketplace/core/tokenStore.ts':

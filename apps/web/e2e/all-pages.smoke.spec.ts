@@ -92,6 +92,7 @@ const STATIC_ROUTES: string[] = [
   '/relatorios/vendas-estampas',
   '/configuracoes',
   '/configuracoes/ia',
+  '/configuracoes/ia/atendimento',
   '/configuracoes/filiais',
   '/configuracoes/filiais/novo',
   '/configuracoes/cargos',

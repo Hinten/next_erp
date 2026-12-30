@@ -1,6 +1,7 @@
 'use client';
 
-import { Divider, Stack, Title } from '@mantine/core';
+import { Anchor, Divider, Stack, Text, Title } from '@mantine/core';
+import Link from 'next/link';
 import {
   CONFIG_IA_ML_ATRIBUTOS_DOC_ID,
   CONFIG_IA_ML_MEDIDAS_DOC_ID,
@@ -31,6 +32,15 @@ export default function ConfiguracoesIaPage() {
   return (
     <Stack>
       <Title order={2}>Inteligência artificial</Title>
+      <Stack gap={4}>
+        <Anchor component={Link} href="/configuracoes/ia/atendimento" fw={600}>
+          Atendente de WhatsApp
+        </Anchor>
+        <Text size="sm" c="dimmed">
+          Instruções, políticas, limites e contas em que a IA atende os clientes.
+        </Text>
+      </Stack>
+      <Divider my="md" />
       {showMcp && (
         <>
           <McpSessions />

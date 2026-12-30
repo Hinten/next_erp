@@ -63,11 +63,15 @@ export interface UseIntegracoesResult {
  * a cadastro with a handful of rows and this is cached for 5 minutes, so the
  * whole table costs one read.
  */
-export function useIntegracoes(db: Firestore): UseIntegracoesResult {
+export function useIntegracoes(
+  db: Firestore,
+  { staleTime = 5 * 60 * 1000 }: { staleTime?: number } = {},
+): UseIntegracoesResult {
   const query = useQuery({
     queryKey: ['integracoes'],
-    // Channels are created once and edited rarely.
-    staleTime: 5 * 60 * 1000,
+    // Channels are created once and edited rarely. Per observer: a page that must see an
+    // edit at once asks for 0 and leaves the others alone.
+    staleTime,
     queryFn: async (): Promise<IntegracaoRow[]> => {
       const snap = await getDocs(
         buildQuery(integracaoCollection.ref(db, {}), [orderByField('nome', 'asc')]),

@@ -462,13 +462,14 @@ function PromptPadrao({
  * overrides the dropdown and the operator has no other way to find out. Showing
  * the stored value alone would be a lie of omission.
  */
-function EfetivoAlert({
+export function EfetivoAlert({
   lista,
   loading,
   onRetry,
   retrying,
   servico,
   env,
+  salvaSemBackend = true,
 }: {
   onRetry?: () => void;
   retrying?: boolean;
@@ -481,7 +482,10 @@ function EfetivoAlert({
     | undefined;
   loading: boolean;
   servico: string;
-  env: string;
+  /** Left out by an agent that has no such variable. */
+  env?: string;
+  /** False when saving goes through the same backend as this list. */
+  salvaSemBackend?: boolean;
 }) {
   if (loading) return <Loader size="xs" />;
   if (!lista) {
@@ -489,7 +493,7 @@ function EfetivoAlert({
       <RetryAlert
         color="gray"
         title={`Não foi possível consultar o backend ${servico}`}
-        message="A lista de modelos e o valor em uso não puderam ser lidos. As configurações abaixo ainda podem ser salvas."
+        message={`A lista de modelos e o valor em uso não puderam ser lidos.${salvaSemBackend ? ' As configurações abaixo ainda podem ser salvas.' : ''}`}
         onRetry={onRetry}
         retrying={retrying}
       />
@@ -520,7 +524,7 @@ function EfetivoAlert({
           </Text>
         )}
         {lista.fonte === 'fallback' && (
-          <Text size="sm" c="dimmed">
+          <Text size="sm" c="dimmed" style={{ overflowWrap: 'anywhere' }}>
             Mostrando a lista que acompanha o sistema — não foi possível consultar o catálogo do
             provedor{lista.erro ? `: ${lista.erro}` : '.'}
           </Text>
@@ -537,7 +541,7 @@ function EfetivoAlert({
  * a Select that blanks it hides both the setting and the reason the suggestion
  * is behaving unexpectedly.
  */
-function buildOptions(
+export function buildOptions(
   modelos: readonly { id: string; label: string }[],
   stored: string,
 ): Array<{ value: string; label: string }> {
