@@ -1191,12 +1191,14 @@ describe('canalDecideOEstado — exported for the payment-link route (#367)', ()
   const decide = (
     ref: unknown,
     integracao: Record<string, unknown> | null = null,
+    pedido: Record<string, unknown> = {},
   ): Promise<boolean> => {
     const { db } = makeDb({
       'pedidos/p1': {
         estado: 'carrinho',
         valorCobrado: 10,
         ...(ref === undefined ? {} : { integracaoPedidoOuterRef: ref }),
+        ...pedido,
       },
       ...(integracao === null ? {} : { 'integracao/int1': integracao }),
     });
@@ -1238,6 +1240,30 @@ describe('canalDecideOEstado — exported for the payment-link route (#367)', ()
     // A ref that is SET but cannot be resolved is not the same as "no integração":
     // the sibling test above answers false for that, this one answers true.
     await expect(decide(REF_INT1, integracao)).resolves.toBe(true);
+  });
+
+  describe('a pedido created in the ERP owns its estado whatever its channel (VEN-000107)', () => {
+    const manual = { numero: 'VEN-000107', lastMarketplaceUpdate: null, marketplace: null };
+
+    it.each([
+      ['lojaIntegrada', INTEGRACAO_TIPO.lojaIntegrada],
+      ['magalu', INTEGRACAO_TIPO.magalu],
+      ['tiktok', INTEGRACAO_TIPO.tiktok],
+      ['mercadoLivre', INTEGRACAO_TIPO.mercadoLivre],
+    ])('the %s channel does not decide it', async (_canal, tipo) => {
+      await expect(decide(REF_INT1, { tipo }, manual)).resolves.toBe(false);
+    });
+
+    it.each([
+      ['its number is the marketplace one', { numero: '25123' }],
+      ['it has no number', { numero: null }],
+      ['an importer stamped its clock', { lastMarketplaceUpdate: 1_790_000_000_000_000 }],
+      ['an importer wrote its marketplace block', { marketplace: { tipo: 'tiktok' } }],
+    ])('NEAR-MISS: the channel still decides when %s', async (_caso, sobra) => {
+      await expect(
+        decide(REF_INT1, { tipo: INTEGRACAO_TIPO.lojaIntegrada }, { ...manual, ...sobra }),
+      ).resolves.toBe(true);
+    });
   });
 });
 
@@ -1385,6 +1411,22 @@ describe('reconcilePedidoEstado', () => {
 
       it('NEAR-MISS: settles the same pedido when its channel is the balcão', async () => {
         const { db, store } = makeDb(carrinhoPagoVia({ tipo: 7 })); // balcao
+
+        const result = await reconcilePedidoEstado(db, {
+          pedidoId: PEDIDO_ID,
+          aposAlterarTotal: true,
+        });
+
+        expect(result).toEqual({ transition: 'pago' });
+        expect(store['pedidos/p1']!.estado).toBe('pago');
+      });
+
+      it('NEAR-MISS: settles a pedido created in the ERP on a marketplace channel', async () => {
+        const seed = carrinhoPagoVia({ tipo: INTEGRACAO_TIPO.lojaIntegrada });
+        const { db, store } = makeDb({
+          ...seed,
+          'pedidos/p1': { ...seed['pedidos/p1'], numero: 'VEN-000107' },
+        });
 
         const result = await reconcilePedidoEstado(db, {
           pedidoId: PEDIDO_ID,

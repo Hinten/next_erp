@@ -19,6 +19,7 @@ import { object, price, productEditHref, shown } from './presentation';
 import { PhotoOrder, photoOrderSchema, Photos } from './Photos';
 import { ChartCoverage, proposalSizeChart } from './ChartCoverage';
 import { KitRecipes } from './KitRecipes';
+import { MediaChanges } from './MediaChanges';
 import { hasOptions, namedValue, useGrupos } from './variationNames';
 
 export const fields: Record<string, string> = {
@@ -86,10 +87,7 @@ export const fields: Record<string, string> = {
   metaDescricao: 'Metadescrição',
   keyWords: 'Palavras-chave',
   tipo: 'Tipo',
-  itens: 'Itens',
-  removidos: 'Itens removidos',
   removidas: 'Fotos removidas',
-  novos: 'Arquivos novos',
   ordemAntes: 'Ordem atual',
   ordemDepois: 'Ordem proposta',
   dimensoesDoKit: 'Peso e medidas pelos componentes',
@@ -100,14 +98,6 @@ export const fields: Record<string, string> = {
   itensNoKit: 'Itens no kit',
   categoriaId: 'Categoria',
 };
-
-export function mediaLabels(list: unknown) {
-  return Array.isArray(list)
-    ? list
-        .filter(object)
-        .map((item, i) => i + 1 + '. ' + shown(item.nome ?? item.arquivoId ?? item.uploadId))
-    : [];
-}
 
 function populated(v: unknown) {
   return v != null && (!Array.isArray(v) || v.length > 0);
@@ -295,6 +285,16 @@ function withoutRecipe(side: unknown) {
   return rest;
 }
 
+/** The videos and attachments a new product is created with. */
+function NewMedia({ proposal: p }: { proposal: Proposal }) {
+  return (['videos', 'anexos'] as const).map((kind) => {
+    const novos = p.preview[kind];
+    return Array.isArray(novos) && novos.length > 0 ? (
+      <MediaChanges key={kind} kind={kind} media={{ novos }} status={p.status} />
+    ) : null;
+  });
+}
+
 export function Preview({ proposal: p }: { proposal: Proposal }) {
   const { antes, depois, variacoes, alteracoes } = p.preview;
   const chart =
@@ -338,6 +338,10 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
           ...(photos
             ? ['before', 'after', 'fotosNovas', 'removidas', 'arquivadas', 'restauradas', 'fotos']
             : []),
+          ...(newProduct ? ['videos', 'anexos'] : []),
+          // Said in words by `MediaChanges`. `removidos` holds positions, so a bare "0"
+          // under "Itens removidos" read as "none" when it meant "the first one".
+          ...(media ? ['nome', 'id', 'tipo', 'removidos', 'novos'] : []),
           ...(pending ? ['pendencias'] : []),
           ...(sizeChart ? ['tabelaMedidas', 'guias'] : []),
         ].includes(k),
@@ -353,13 +357,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
                 {Object.hasOwn(fields, key) ? fields[key] : key}
               </Text>
               {value(
-                photos && key === 'owner'
-                  ? v === 'product'
-                    ? 'Produto'
-                    : 'Tabela de medidas'
-                  : newProduct && (key === 'videos' || key === 'anexos')
-                    ? mediaLabels(v).join('\n')
-                    : v,
+                photos && key === 'owner' ? (v === 'product' ? 'Produto' : 'Tabela de medidas') : v,
               )}
             </Paper>
           ))}
@@ -370,6 +368,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
       ) : (
         p.tool !== 'organizar_fotos' && ids.length > 0 && <Photos ids={ids} />
       )}
+      {newProduct && <NewMedia proposal={p} />}
       {chart ? (
         <>
           {previous && (
@@ -382,7 +381,12 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
           <Grid chart={chart} />
         </>
       ) : media ? (
-        <Diff before={{ itens: mediaLabels(antes) }} after={{ itens: mediaLabels(depois) }} />
+        <MediaChanges
+          kind={p.preview.tipo === 'video' ? 'videos' : 'anexos'}
+          media={p.preview}
+          order={p.input.order}
+          status={p.status}
+        />
       ) : hasDiff ? (
         <Diff before={plain(antes)} after={plain(depois)} />
       ) : null}
@@ -446,27 +450,10 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
 export function ProductMedia({ proposal: p }: { proposal: Proposal }) {
   const photos = photoOrderSchema.safeParse(p.preview.fotos).data;
   const ids = photos ? [] : photoIds(p);
-  const lists = (
-    [
-      ['videos', mediaLabels(p.preview.videos)],
-      ['anexos', mediaLabels(p.preview.anexos)],
-    ] as const
-  ).filter(([, labels]) => labels.length > 0);
   return (
     <>
       {photos ? <PhotoOrder order={photos} /> : ids.length > 0 && <Photos ids={ids} />}
-      {lists.length > 0 && (
-        <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs">
-          {lists.map(([key, labels]) => (
-            <Paper p="xs" radius="sm" withBorder key={key}>
-              <Text size="xs" fw={600} c="dimmed">
-                {fields[key]}
-              </Text>
-              {value(labels.join('\n'))}
-            </Paper>
-          ))}
-        </SimpleGrid>
-      )}
+      <NewMedia proposal={p} />
     </>
   );
 }

@@ -108,6 +108,36 @@ describe('putArquivoAdmin — create-first', () => {
   });
 });
 
+describe('putArquivoAdmin — original file name', () => {
+  const put = async (stored: DocData | null, originalFilename?: string | null) => {
+    const db = new FakeDb();
+    if (stored) db.seed('arquivos', DOC, { filename: 'HASH.pdf', ...stored });
+    await putArquivoAdmin({
+      db: asDb(db),
+      bucket: asBucket(new FakeBucket()),
+      docId: DOC,
+      storagePath: PATH,
+      bytes: Buffer.from('pdf'),
+      contentType: 'application/pdf',
+      filetype: FILETYPE.document,
+      originalFilename,
+    });
+    return db.docData('arquivos', DOC)!.originalFilename;
+  };
+  it('is kept on a new file, and null when there is none', async () => {
+    expect(await put(null, 'ficha.pdf')).toBe('ficha.pdf');
+    expect(await put(null, null)).toBeNull();
+    expect(await put(null)).toBeNull();
+  });
+  it('fills a nameless unfinished anchor but never replaces a stored name', async () => {
+    expect(await put({ url: null, originalFilename: null }, 'ficha.pdf')).toBe('ficha.pdf');
+    expect(await put({ url: null, originalFilename: 'antes.pdf' }, 'ficha.pdf')).toBe('antes.pdf');
+    expect(await put({ url: 'https://x/y', originalFilename: 'antes.pdf' }, 'z.pdf')).toBe(
+      'antes.pdf',
+    );
+  });
+});
+
 describe('putArquivoAdmin — content-addressed dedup', () => {
   it('HEALTHY existing doc (has a url) → no re-upload; arrayUnions the new externalIds', async () => {
     const db = new FakeDb();
@@ -178,6 +208,7 @@ describe('putArquivoAdmin — content-addressed dedup', () => {
     expect(bucket.saved).toHaveLength(1); // …but the object was (re-)uploaded (healed)
     const doc = db.docData('arquivos', DOC)!;
     expect(typeof doc.url).toBe('string'); // url now patched
+    expect(doc).not.toHaveProperty('originalFilename'); // no name given, none written
     // externalIds recorded via arrayUnion during the heal
     const upd = db.updates.find(
       (u) => u.path === `arquivos/${DOC}` && u.patch.externalIds !== undefined,
