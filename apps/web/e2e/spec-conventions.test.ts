@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { SMOKE_EXCLUDED_ROUTES, STATIC_ROUTES } from './helpers/static-routes';
 
 /**
  * #722: an e2e spec must assert a BEHAVIOUR, never a DEPLOYMENT STATE.
@@ -47,6 +48,15 @@ function specFiles(dir: string): string[] {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) return specFiles(full);
     return entry.isFile() && entry.name.endsWith('.spec.ts') ? [full] : [];
+  });
+}
+
+/** Every file below a directory, as a `/`-separated path relative to it. */
+function filesBelow(dir: string, prefix = ''): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const relative = prefix + entry.name;
+    if (entry.isDirectory()) return filesBelow(path.join(dir, entry.name), relative + '/');
+    return entry.isFile() ? [relative] : [];
   });
 }
 
@@ -123,6 +133,172 @@ describe('specs that run on the paid staging project', () => {
         'STAGING_ONLY_SPECS with the reason; remove the entry when the file goes.',
       ].join('\n'),
     ).toEqual(Object.keys(STAGING_ONLY_SPECS).sort());
+  });
+});
+
+/**
+ * The filename suffix is the only wiring from a spec to a Playwright project, and
+ * Playwright ignores a file no project matches without a word: a typo such as
+ * `.cadastro.e2e.spec.ts` is a spec that runs nowhere while every gate is green.
+ * The patterns come from `playwright.config.ts` itself, so they cannot drift;
+ * `ci-lane-gates.test.js` owns the other half, project to lane.
+ */
+
+/**
+ * Specs that run in no CI lane on purpose, each with the reason. An entry must
+ * still match a project that `playwright.config.ts` adds on request.
+ */
+export const LOCAL_ONLY_SPECS: Record<string, string> = {
+  'despacho-checkout-1000.local.spec.ts':
+    'machine-dependent 1000-scan timing against the dev-only harness route ' +
+    '(CHECKOUT_PERF=1, project local-perf); CI gates the scan algorithm in ' +
+    'checkoutEngine.perf.test.ts',
+};
+
+type ProjectPatterns = { name: string; testMatch: RegExp[]; testIgnore: RegExp[] };
+
+/** Only regular expressions are modelled: a glob here must fail, not match nothing. */
+function regExps(value: unknown, what: string): RegExp[] {
+  return (value === undefined ? [] : [value].flat()).map((pattern) => {
+    if (pattern instanceof RegExp) return pattern;
+    throw new Error(`${what} is not a RegExp: teach spec-conventions.test.ts to read it`);
+  });
+}
+
+/** The projects `playwright.config.ts` declares under one `CHECKOUT_PERF` value. */
+async function playwrightProjects(checkoutPerf: '' | '1'): Promise<ProjectPatterns[]> {
+  vi.stubEnv('CHECKOUT_PERF', checkoutPerf);
+  vi.resetModules();
+  const { default: config } = await import('../playwright.config');
+  // A top-level pattern applies to every project and is not modelled here.
+  if (config.testMatch !== undefined || config.testIgnore !== undefined) {
+    throw new Error('playwright.config.ts gained a top-level testMatch/testIgnore');
+  }
+  return (config.projects ?? []).map((project) => {
+    const name = project.name ?? '';
+    // Without its own testMatch a project collects every spec, and this guard says nothing.
+    if (project.testMatch === undefined) throw new Error(`project "${name}" has no testMatch`);
+    // The patterns are applied to files under e2e/ only.
+    if (project.testDir !== undefined) throw new Error(`project "${name}" has its own testDir`);
+    return {
+      name,
+      testMatch: regExps(project.testMatch, `testMatch of "${name}"`),
+      testIgnore: regExps(project.testIgnore, `testIgnore of "${name}"`),
+    };
+  });
+}
+
+/** The projects that collect a spec file, by Playwright's own match-then-ignore rule. */
+function projectsRunning(file: string, projects: ProjectPatterns[]): string[] {
+  return projects
+    .filter(
+      ({ testMatch, testIgnore }) =>
+        testMatch.some((pattern) => pattern.test(file)) &&
+        !testIgnore.some((pattern) => pattern.test(file)),
+    )
+    .map(({ name }) => name);
+}
+
+function specsNoProjectRuns(files: string[], projects: ProjectPatterns[]): string[] {
+  return files.filter((file) => projectsRunning(file, projects).length === 0);
+}
+
+/**
+ * Named like a Playwright spec, whatever the extension: `x.spec.tsx` and
+ * `x.cadastros.e2e.ts` match no project either. Vitest runs the `.test.` ones.
+ */
+function looksLikeSpec(name: string): boolean {
+  return /\.(?:spec|e2e|smoke)\./.test(name) && !/\.test\.tsx?$/.test(name);
+}
+
+describe('spec filename suffixes', () => {
+  const files = filesBelow(E2E_DIR)
+    .filter((file) => looksLikeSpec(path.basename(file)))
+    .map((file) => path.join(E2E_DIR, file));
+  /** What every plain run and every CI lane can select. */
+  let laneProjects: ProjectPatterns[] = [];
+  /** What exists only when asked for (`local-perf`). */
+  let optInProjects: ProjectPatterns[] = [];
+
+  beforeAll(async () => {
+    laneProjects = await playwrightProjects('');
+    const always = new Set(laneProjects.map(({ name }) => name));
+    optInProjects = (await playwrightProjects('1')).filter(({ name }) => !always.has(name));
+  });
+
+  afterAll(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('reads the projects it is supposed to police out of playwright.config.ts', () => {
+    expect(laneProjects.length).toBeGreaterThan(3);
+  });
+
+  it('matches then ignores, and one matching project is enough', () => {
+    const projects: ProjectPatterns[] = [
+      { name: 'a', testMatch: [/\.a\.spec\.ts$/], testIgnore: [/slow\.a\.spec\.ts$/] },
+      { name: 'a-slow', testMatch: [/slow\.a\.spec\.ts$/], testIgnore: [] },
+      { name: 'b', testMatch: [/\.b\.spec\.ts$/, /\.a\.spec\.ts$/], testIgnore: [] },
+    ];
+    expect(projectsRunning('/e2e/x.a.spec.ts', projects)).toEqual(['a', 'b']);
+    expect(projectsRunning('/e2e/slow.a.spec.ts', projects)).toEqual(['a-slow', 'b']);
+    // Near-misses: a typo in the suffix, and a file only an ignore pattern names.
+    expect(projectsRunning('/e2e/x.aa.spec.ts', projects)).toEqual([]);
+    expect(
+      specsNoProjectRuns(['/e2e/slow.a.spec.ts', '/e2e/x.b.spec.ts'], projects.slice(0, 1)),
+    ).toEqual(['/e2e/slow.a.spec.ts', '/e2e/x.b.spec.ts']);
+  });
+
+  it('polices every file named like a spec, not only the well-formed ones', () => {
+    expect(files).toEqual(expect.arrayContaining(specFiles(E2E_DIR)));
+    expect(files.length).toBeGreaterThan(30);
+    for (const name of ['x.cadastros.e2e.spec.tsx', 'x.cadastros.e2e.ts', 'x.smoke.spec.js']) {
+      expect(looksLikeSpec(name), name).toBe(true);
+    }
+    // Near-misses: a helper, a setup module, and a Vitest file about specs.
+    for (const name of ['table-view.ts', 'global-setup.ts', 'x.smoke.test.ts', 'spec-x.test.ts']) {
+      expect(looksLikeSpec(name), name).toBe(false);
+    }
+  });
+
+  it('flags a misspelt suffix against the real config, and not a real spec', () => {
+    const real = files.find((file) => !(path.basename(file) in LOCAL_ONLY_SPECS)) ?? '';
+    const typos = [
+      path.join(E2E_DIR, 'x.cadastro.e2e.spec.ts'),
+      path.join(E2E_DIR, 'x.e2e.spec.ts'),
+      path.join(E2E_DIR, 'x.spec.ts'),
+      path.join(E2E_DIR, 'x.cadastros.e2e.spec.tsx'),
+      path.join(E2E_DIR, 'x.cadastros.e2e.ts'),
+    ];
+    expect(specsNoProjectRuns([real, ...typos], laneProjects)).toEqual(typos);
+  });
+
+  it('route every spec to a project, except the ones in LOCAL_ONLY_SPECS', () => {
+    const unrouted = specsNoProjectRuns(files, laneProjects)
+      .map((file) => path.relative(E2E_DIR, file))
+      .sort();
+
+    expect(
+      unrouted,
+      [
+        'A spec whose filename matches no project in playwright.config.ts runs in NO',
+        'lane, and nothing else fails. Name it `<x>.cadastros.e2e.spec.ts`,',
+        '`<x>.vendas.e2e.spec.ts`, `<x>.emulator.e2e.spec.ts` or `<x>.smoke.spec.ts`.',
+        'If it is meant to run only by hand, list it in LOCAL_ONLY_SPECS with the',
+        'reason; remove the entry when the file goes.',
+      ].join('\n'),
+    ).toEqual(Object.keys(LOCAL_ONLY_SPECS).sort());
+  });
+
+  it('keeps every LOCAL_ONLY_SPECS entry runnable by hand, with a reason', () => {
+    const dead = Object.entries(LOCAL_ONLY_SPECS)
+      .filter(
+        ([name, reason]) =>
+          reason.trim() === '' ||
+          projectsRunning(path.join(E2E_DIR, name), optInProjects).length === 0,
+      )
+      .map(([name]) => name);
+    expect(dead, 'no opt-in project in playwright.config.ts collects these').toEqual([]);
   });
 });
 
@@ -378,5 +554,79 @@ describe('e2e cleanup cost', () => {
         'assert its `failedDeletes === 0` and `truncated === false`.',
       ].join('\n'),
     ).toEqual([]);
+  });
+});
+
+/**
+ * `all-pages.smoke.spec.ts` is the only load, permission, page-error and theme
+ * check some screens get, and its route list is written by hand: five pages were
+ * added without it and nothing failed. Tie the list to the `app/(app)` tree.
+ */
+const APP_GROUP_DIR = path.join(E2E_DIR, '..', 'app', '(app)');
+
+/**
+ * The URL an App Router page file serves when it needs no parameter, else null.
+ * Route groups `(x)` do not reach the URL; a `_private` folder is not routable.
+ */
+function staticRouteOf(file: string): string | null {
+  const segments = file.split('/');
+  if (!/^page\.(?:tsx|ts|jsx|js)$/.test(segments.pop() ?? '')) return null;
+  if (segments.some((segment) => segment.startsWith('[') || segment.startsWith('_'))) return null;
+  return '/' + segments.filter((segment) => !/^\(.*\)$/.test(segment)).join('/');
+}
+
+describe('all-pages smoke route list', () => {
+  const onDisk = filesBelow(APP_GROUP_DIR)
+    .map(staticRouteOf)
+    .filter((route): route is string => route !== null)
+    .sort();
+  const excluded = Object.keys(SMOKE_EXCLUDED_ROUTES);
+
+  it('finds the static (app) pages it is supposed to police', () => {
+    expect(onDisk.length).toBeGreaterThan(50);
+  });
+
+  it('derives a route from a page file, and only from a static one', () => {
+    expect(staticRouteOf('clientes/page.tsx')).toBe('/clientes');
+    expect(staticRouteOf('nfe/(nfe)/exportar/page.tsx')).toBe('/nfe/exportar');
+    // Near-misses: a parameter anywhere in the path, a test beside the page, a
+    // private folder, and a component that is not a page.
+    expect(staticRouteOf('clientes/[id]/page.tsx')).toBeNull();
+    expect(staticRouteOf('produtos/[id]/editar/page.tsx')).toBeNull();
+    expect(staticRouteOf('clientes/page.test.tsx')).toBeNull();
+    expect(staticRouteOf('clientes/_components/page.tsx')).toBeNull();
+    expect(staticRouteOf('clientes/layout.tsx')).toBeNull();
+  });
+
+  it('visits every static (app) route that is not excluded with a reason', () => {
+    const expected = onDisk.filter((route) => !excluded.includes(route));
+    const drift = {
+      'missing from STATIC_ROUTES': expected.filter((route) => !STATIC_ROUTES.includes(route)),
+      'in STATIC_ROUTES with no static page (or also excluded)': STATIC_ROUTES.filter(
+        (route) => !expected.includes(route),
+      ),
+      'listed twice': STATIC_ROUTES.filter((route, i) => STATIC_ROUTES.indexOf(route) !== i),
+    };
+
+    expect(
+      drift,
+      [
+        'e2e/helpers/static-routes.ts must list every page.tsx under app/(app) that',
+        'renders without a parameter. Add a new page to STATIC_ROUTES so the smoke',
+        'loads it; if the smoke cannot visit it, add it to SMOKE_EXCLUDED_ROUTES with',
+        'the reason instead.',
+      ].join('\n'),
+    ).toEqual({
+      'missing from STATIC_ROUTES': [],
+      'in STATIC_ROUTES with no static page (or also excluded)': [],
+      'listed twice': [],
+    });
+  });
+
+  it('excludes only routes that exist, each with a reason', () => {
+    const stale = Object.entries(SMOKE_EXCLUDED_ROUTES)
+      .filter(([route, reason]) => !onDisk.includes(route) || reason.trim() === '')
+      .map(([route]) => route);
+    expect(stale, 'remove the entry when its page goes').toEqual([]);
   });
 });
