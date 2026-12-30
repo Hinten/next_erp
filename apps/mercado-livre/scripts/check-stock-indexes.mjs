@@ -88,8 +88,10 @@ import {
 //     rework is EXPECTED to fail exactly those two. Spike (b), retargeted to
 //     `integracoesComProduto` only (the itensIds twins are gone from
 //     firestore.indexes.json): reports the form the anchors scan rode.
-//     Verdict ASC (#705) — the CONTAINS twin was dropped; the gate still
-//     prints the form so a planner regression is visible.
+//     Verdict ASC (#705) — the CONTAINS twin was dropped then, and declared
+//     again on 2026-12-30 for the price jobs' anchors page (a classic query,
+//     which the planner serves from it). The gate prints the form this
+//     pipeline rides, so either answer is visible.
 //  3. The LEDGER pre-pass (the fetchMovimentosDaJanela shape). The sales
 //     signal moved OUT of THE query (owner-approved) and then out of `pedidos`
 //     entirely (ADR 0014). Two facts drove that. First, the per-anchor
@@ -1112,9 +1114,9 @@ try {
   }
 
   /**
-   * Spike (b) report (verdict ASC, #705 — CONTAINS twin removed). Still
-   * prints the ridden form so a planner regression back to residual-only or
-   * a reintroduced CONTAINS index is visible in the gate log.
+   * Spike (b) report (verdict ASC, #705). The CONTAINS twin is declared again
+   * since 2026-12-30 (the price jobs' anchors page), so this prints which of
+   * the two the pipeline rode — and still shows a regression to residual-only.
    */
   function reportIntegracoesIndexForm(nodes) {
     // #1087: the anchors node now rides `/produtos (paiId ASC,
@@ -1125,6 +1127,14 @@ try {
     );
     if (anchor == null) {
       console.log('spike (b): anchors access node not found — form UNKNOWN (read the plan)');
+      return;
+    }
+    // An array-CONTAINS field prints as `integracoesComProduto[*] ASC`.
+    if (/integracoesComProduto\[\*\]/.test(anchor.identifier)) {
+      console.log(
+        'spike (b): produtos integracoesComProduto index form used → CONTAINS — the twin ' +
+          'declared on 2026-12-30; the scan is bounded on the conta',
+      );
       return;
     }
     const m = anchor.identifier.match(/integracoesComProduto\s+([A-Z_]+)/);
@@ -1141,7 +1151,7 @@ try {
     console.log(
       `spike (b): produtos integracoesComProduto index form used → ${form}` +
         (ok
-          ? ' — ASC confirmed (#705, CONTAINS twin dropped)'
+          ? ' — ASC, as in #705 (the CONTAINS twin is declared too and was not chosen)'
           : ' — UNEXPECTED (expected ASCENDING or ASC; re-check firestore.indexes.json / plan)'),
     );
   }

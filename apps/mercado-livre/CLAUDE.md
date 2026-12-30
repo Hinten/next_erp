@@ -503,7 +503,7 @@ statically and the round trip uses a no-delay topic. Also uncovered: the nested
 `functions/` **Firestore triggers** (the lane loads them but drives none), composite
 **index declaration** (the emulator
 auto-creates them; that is guard C/D in `notificationGuardrails.test.ts` — the staging suite
-observes READINESS for the #1200 audit's two queries only), Firestore
+observes READINESS for the #1200 audit's two queries and the price job's anchors page only), Firestore
 rules (the Admin SDK bypasses them — `ci-rules.yml` owns those), the Enterprise Pipelines
 API (the emulator is Standard edition and still exposes `db.pipeline()`), and the ML API
 itself. ML has **no sandbox** and its `refresh_token` is single-use and rotating, so no

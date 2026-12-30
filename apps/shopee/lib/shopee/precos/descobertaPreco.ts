@@ -373,9 +373,16 @@ export async function lerFamiliasDePrecoPorIds(
  *   composite declares `integracoesComProduto` with an `order`, not an
  *   `arrayConfig`, and the staging measurement of 2026-09-23 found step 12's
  *   identical anchor terms planned as a `paiId` range with the conta term a
- *   RESIDUAL filter — the cost question #1638 tracks for both channels. This
- *   page inherits that residual, unchanged; it is a measurement, not a change
- *   this module can make.
+ *   RESIDUAL filter — the cost question #1638 tracks for both channels.
+ *   ⚠️ Measured for THIS query shape on 2026-12-30 (Mercado Livre's staging
+ *   suite, `precoPlan.staging.test.ts`): no plan stops at the page limit. A
+ *   page with a cursor fetched the DOCUMENT of every root produto after the
+ *   cursor, of any channel. Since that day the `CONTAINS` twin
+ *   `produtos(paiId ASC, integracoesComProduto CONTAINS, __name__ ASC)` is
+ *   declared, and with it the page fetches only this conta's anchors after the
+ *   cursor: about N² / (2 × page) documents per job of N anchors. Mercado Livre's
+ *   job goes further (page boundaries read once, each page a closed id range);
+ *   this one does not — at this channel's size the index is most of the gain.
  * - **Masked to `precos` and `propagatePriceToChildren`** — the same
  *   {@link CAMPOS_DO_PRODUTO} the by-ids reader's key read uses. Since D-9 the
  *   anchor's flag decides which map prices each model, so the page carries it
