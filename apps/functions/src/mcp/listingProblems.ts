@@ -74,11 +74,15 @@ function afterCursor(rows: Row[], cursor: string | undefined): Row[] {
   return rows.filter((row) => newestFirst(last, row) < 0);
 }
 
-function count(values: readonly string[]): Record<string, number> {
+/** Most frequent first. */
+function ranking(values: readonly string[]): [value: string, total: number][] {
   const totals = new Map<string, number>();
   for (const value of values) totals.set(value, (totals.get(value) ?? 0) + 1);
-  return Object.fromEntries([...totals].sort(([, a], [, b]) => b - a));
+  return [...totals].sort(([, a], [, b]) => b - a);
 }
+
+/** Only for our own enums: an object lists numeric keys first, whatever their total. */
+const count = (values: readonly string[]) => Object.fromEntries(ranking(values));
 
 const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOString());
 
@@ -118,25 +122,37 @@ async function list(db: Firestore, r: Input) {
     .sort(newestFirst);
   const remaining = afterCursor(rows, r.cursor);
   const page = remaining.slice(0, r.limite);
-  const codigos = Object.entries(count(rows.flatMap(({ data }) => data.codigos)));
+  const codigos = ranking(rows.flatMap(({ data }) => data.codigos));
   return {
     preview: {
       situacao: r.situacao,
       total: rows.length,
       porEfeito: count(rows.map(({ data }) => data.efeito)),
       porCanal: count(rows.map(({ data }) => data.canal)),
-      porCodigo: Object.fromEntries(codigos.slice(0, MAX_CODIGOS)),
+      // A list: Amazon codes are numbers, which an object would put first.
+      porCodigo: codigos.slice(0, MAX_CODIGOS).map(([codigo, total]) => ({ codigo, total })),
       problemas: page.map(view),
       proxima: remaining.length > page.length ? cursorOf(page.at(-1)!) : null,
     },
     links: ['/produtos/problemas'],
-    warnings: parcial
-      ? [
-          'Há mais de ' +
-            String(MAX_LINHAS_LIDAS) +
-            ' problemas: os totais e a lista consideram só os mais recentes. Use mais filtros.',
-        ]
-      : [],
+    warnings: [
+      ...(parcial
+        ? [
+            'Há mais de ' +
+              String(MAX_LINHAS_LIDAS) +
+              ' problemas: os totais e a lista consideram só os mais recentes. Use mais filtros.',
+          ]
+        : []),
+      ...(codigos.length > MAX_CODIGOS
+        ? [
+            'porCodigo mostra só os ' +
+              String(MAX_CODIGOS) +
+              ' códigos mais frequentes, de ' +
+              String(codigos.length) +
+              '.',
+          ]
+        : []),
+    ],
   };
 }
 type Answer = Awaited<ReturnType<typeof list>>;

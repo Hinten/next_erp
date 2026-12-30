@@ -108,7 +108,11 @@ describe('listar_problemas_anuncios', () => {
       total: 3,
       porEfeito: { parado: 1, penalizado: 1, removido: 1 },
       porCanal: { mercadoLivre: 2, shopee: 1 },
-      porCodigo: { GENDER: 2, deboost: 1, IP: 1 },
+      porCodigo: [
+        { codigo: 'GENDER', total: 2 },
+        { codigo: 'deboost', total: 1 },
+        { codigo: 'IP', total: 1 },
+      ],
       proxima: null,
     });
     expect(preview.problemas[0]).toMatchObject({
@@ -159,6 +163,24 @@ describe('listar_problemas_anuncios', () => {
     const { preview, warnings } = await setup(rows).call();
     expect(preview.total).toBe(MAX_LINHAS_LIDAS);
     expect(warnings).toHaveLength(1);
+  });
+
+  it('keeps the most frequent codes first when other codes are numbers', async () => {
+    const numericos = Array.from({ length: 20 }, (_, i) => String(8541 + i));
+    const rows = [
+      ...numericos.map((codigo) => problema(codigo, { codigos: [codigo] })),
+      ...['X', 'Y', 'Z'].map((id) => problema(id)),
+      ...['V', 'W'].map((id) => problema(id, { codigos: ['90220'] })),
+    ];
+    const { preview, warnings } = await setup(rows).call();
+    expect(preview.porCodigo).toHaveLength(20);
+    expect(preview.porCodigo).toMatchObject([
+      { codigo: 'GENDER', total: 3 },
+      { codigo: '90220', total: 2 },
+      { codigo: '8541', total: 1 },
+      ...Array.from({ length: 17 }, () => ({ total: 1 })),
+    ]);
+    expect(warnings).toEqual(['porCodigo mostra só os 20 códigos mais frequentes, de 22.']);
   });
 
   it('needs access to integrations only when an account is named', async () => {

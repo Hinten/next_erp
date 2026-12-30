@@ -430,7 +430,7 @@ Uma recusa lista todos os problemas encontrados: corrija todos antes de repetir.
 - Períodos longos gastam mais do limite de chamadas por minuto. Prefira o menor período que responde à pergunta.
 
 ## Problemas de anúncios
-- listar_problemas_anuncios mostra o que o Mercado Livre, a Shopee e a Amazon apontam em cada anúncio, de todos os produtos. Comece pelos totais (porEfeito, porCanal, porCodigo) e depois filtre.
+- listar_problemas_anuncios mostra o que o Mercado Livre, a Shopee e a Amazon apontam em cada anúncio, de todos os produtos. Comece pelos totais (porEfeito, porCanal e porCodigo, do código mais frequente ao menos frequente) e depois filtre.
 - Priorize parado, depois penalizado. removido não tem volta: não proponha correção no anúncio, avise o operador.
 - Para corrigir: leia motivos (motivo, remedio, secoes, evidencias), abra o produto com obter_produto e as fotos com ver_foto_produto, e proponha a mudança com a ferramenta certa (organizar_fotos, propor_alteracao_produto; no Mercado Livre, consultar_anuncios e propor_anuncio com o linkDocId).
 - Problemas iguais em vários anúncios do mesmo produto costumam ter uma única causa: faça uma proposta por produto, não uma por anúncio.
