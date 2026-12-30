@@ -14,6 +14,11 @@ const PERM_FISCAL_DELETE = 1n << 74n;
  * `apps/functions`: `onOperacaoChanged` (the operação itself) and
  * `onRegraImpostoChanged` (its `regras`).
  *
+ * ⚠️ The `regras` rows are read with the FISCAL claim, not `d_regraImposto`: one
+ * feed per root has one read claim, as in pedido (whose history also shows its
+ * pagamentos). So a fiscal reader sees rule contents here that they cannot open
+ * under `operacao/{id}/regras`.
+ *
  * Deleting an operação deletes this history too: `onOperacaoDeleted` sweeps the
  * whole subtree, as for produto and unlike pedido.
  *
