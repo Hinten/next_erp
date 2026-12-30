@@ -2,23 +2,35 @@ import type { Firestore } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
 import { tabelaDeMedidasCollection } from '@delfrance/data/admin/collections';
-import { CAMPOS_DIMENSOES_KIT, MCP_EDICAO_AREAS, type McpEdicaoArea } from '@delfrance/schemas';
+import {
+  CAMPOS_DIMENSOES_KIT,
+  MCP_EDICAO_AREAS,
+  planejarSincronizacaoDoMembroUnico,
+  produtoSchema,
+  type McpEdicaoArea,
+} from '@delfrance/schemas';
 import type { Principal } from './auth';
 import {
   catalogId,
   catalogTool,
+  filhosProjetados,
   guardFamily,
   productFields,
   productLink,
   readFamily,
+  validateProduct,
+  type Family,
+  type Item,
 } from './catalogBase';
 import { fields, proporAlteracaoProduto } from './catalog';
 import { kitInput, proporKit } from './catalogKit';
 import { pricing, proporPrecos } from './catalogPrices';
 import {
+  applyChildren,
   childEditSchema,
   dimensoesDaPrevia,
   previewChild,
+  projetaFilhos,
   proporAlteracaoVariacoes,
   proporVariacoes,
   variationSchema,
@@ -126,6 +138,59 @@ function herdados({ alteracoes }: Input): Bag {
   );
 }
 
+/** An order names the existing variations; the ones created here have no id yet and follow them. */
+function comNovasNoFim(ctx: ToolContext, input: Input): Input {
+  const { produtoId, variacoes } = input;
+  if (!variacoes?.ordem) return input;
+  const novas = filhosProjetados(ctx, produtoId)
+    .map(({ id }) => id)
+    .filter((id) => !variacoes.ordem!.includes(id));
+  return { ...input, variacoes: { ...variacoes, ordem: [...variacoes.ordem, ...novas] } };
+}
+
+/**
+ * The single unit of a simple product, kept as one of its new variations. It mirrored the
+ * parent until this proposal, so it also takes what `alteracoes` changes there, as it does
+ * when the parent is edited first and the variations are created after. What a combination
+ * decides (name, SKU, no GTIN) stays. Nothing repairs it later: `onProdutoChanged` keeps
+ * only a unit that is still single in step.
+ */
+function unidadeReaproveitada(
+  ctx: ToolContext,
+  { parent, implicit }: Family,
+  projecao: ReadonlyMap<string, Omit<Projetado, 'id'>>,
+  alteracoes: ToolResult,
+): ToolResult[] {
+  const depois = alteracoes.projeta?.find(({ id }) => id === parent.id)?.data;
+  if (!implicit || !depois) return [];
+  const {
+    nome: _nome,
+    sku: _sku,
+    gtin: _gtin,
+    ...patch
+  } = planejarSincronizacaoDoMembroUnico(
+    parent.data,
+    produtoSchema.parse({ ...parent.data, ...depois }),
+    implicit.data,
+  ) ?? {};
+  if (!Object.keys(patch).length) return [];
+  const { id } = implicit;
+  const before: Item = {
+    ...implicit,
+    data: produtoSchema.parse({ ...implicit.data, ...projecao.get(id)?.data }),
+  };
+  const after = produtoSchema.parse({ ...before.data, ...patch });
+  validateProduct(id, after, after.ehKit);
+  const plano = [{ id, before, after, patch }];
+  return [
+    {
+      preview: {},
+      apply: () => applyChildren(ctx, plano, Date.now()),
+      projeta: projetaFilhos(plano),
+    },
+  ];
+}
+
 type Componente = { produtoId: string };
 /** One list for the kit and every price: they read the same components. */
 function componentes(resultados: ToolResult[]) {
@@ -162,10 +227,14 @@ async function editar(ctx: ToolContext, input: Input): Promise<ToolResult> {
     if (area === 'novasVariacoes') acumular(visao, [{ id: produtoId, data: herdados(input) }]);
     const resultados = await problems.run(async () => {
       const prontos: ToolResult[] = [];
-      for (const passo of passos(area, input)) {
+      const parte =
+        area === 'variacoes' ? comNovasNoFim({ ...ctx, projecao: visao }, input) : input;
+      for (const passo of passos(area, parte)) {
         const r = await passo.tool.run({ ...ctx, projecao: visao }, passo.input);
         acumular(visao, r.projeta);
         prontos.push(r);
+        if (area === 'alteracoes' && input.novasVariacoes)
+          prontos.push(...unidadeReaproveitada(ctx, atual, visao, r));
       }
       return prontos;
     }, ROTULO[area] + ': ');
@@ -226,7 +295,11 @@ async function editar(ctx: ToolContext, input: Input): Promise<ToolResult> {
       variacoes: filhos.map(previewChild(dimensoes)),
       ...(dados ? { versaoExtra: dados.versaoExtra, categoria: dados.categoria } : {}),
       ...(ordem?.ordemDepois
-        ? { ordemAntes: ordem.ordemAntes, ordemDepois: ordem.ordemDepois }
+        ? {
+            // As stored, without the variations this proposal creates.
+            ordemAntes: atual.children.map((c) => c.data.sku ?? c.id),
+            ordemDepois: ordem.ordemDepois,
+          }
         : {}),
       ...(previa('novasVariacoes') ? { grupos: previa('novasVariacoes')!.grupos } : {}),
       ...(previa('kit') || precos
