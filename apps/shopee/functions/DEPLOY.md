@@ -266,8 +266,25 @@ way. The other functions keep one vCPU.
 **Check after the next full send.** `container/cpu/allocation_time` of
 `processshopeepricesync` falls to about a third for the same number of
 dispatches; request latency and the 300 s timeout are the things to watch — a
-dispatch took ≈ 5 s on average on 2026-12-29, so there is a wide margin. Roll
-back by removing the three options (`cpu`, `concurrency`, `memory`).
+dispatch took ≈ 5 s on average on 2026-12-29, so there is a wide margin.
+
+⚠️ **Roll back by setting `cpu: 1` explicitly**, and remove `concurrency: 1` in
+the same change (update the pins in `src/processPriceSync.test.ts`). Never roll
+back by only removing the options or by reverting the commit: that deploy
+succeeds and the function STAYS on 1/3 vCPU. firebase-functions resets an
+omitted `memory`, `concurrency` or `timeoutSeconds`, but `cpu` is not one of its
+resettable options, so an omitted `cpu` is absent from the manifest, and
+firebase-tools then copies the LIVE value onto the function
+(`inferDetailsFromExisting`). Check the result after the deploy:
+
+```bash
+gcloud functions describe processShopeePriceSync --gen2 \
+  --region <SHOPEE_TASKS_REGION, else FUNCTIONS_REGION> --project <project-id> \
+  --format="value(serviceConfig.availableCpu,serviceConfig.maxInstanceRequestConcurrency)"
+```
+
+Expected after a rollback: `1` and `80`. The same rule holds for any function
+that ever ran with a `cpu` option.
 
 ### Secrets: `SHOPEE_PARTNER_ID` + `SHOPEE_PARTNER_KEY`
 
