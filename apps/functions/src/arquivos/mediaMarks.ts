@@ -1,5 +1,6 @@
 import type { Firestore } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
+import { produtoCollection } from '@delfrance/data/admin/collections';
 import {
   ARQUIVOS_COLLECTION,
   arquivoIdDaRefDeMidia,
@@ -8,7 +9,8 @@ import {
 } from '@delfrance/schemas';
 
 // Shared eager media-mark logic for the owner-scoped media triggers
-// (`onProdutoMediaChanged`, `onTabMediMediaChanged`). It only ever touches
+// (`onProdutoChanged` through `reconcileProdutoMediaMarks`, and
+// `onTabMediMediaChanged`). It only ever touches
 // `arquivos` docs by RAW doc id + a partial `markedForDeletionAt` update (the
 // admin collection's full-schema parse would reject a one-field merge), so plain
 // `db.collection()`/`getAll()`/`batch.update()` is correct here — no
@@ -84,12 +86,87 @@ export async function reconcileMediaMarks(
   before: Record<string, unknown> | undefined,
   after: Record<string, unknown> | undefined,
 ): Promise<{ marked: number; unmarked: number }> {
+  const { removed, added } = diffMediaArquivoIds(before, after);
+  if (removed.length === 0 && added.length === 0) return { marked: 0, unmarked: 0 };
+  return applyMediaMarks(db, removed, added);
+}
+
+/** The arquivo ids one write removed from, and added to, an owner's media. Pure. */
+function diffMediaArquivoIds(
+  before: Record<string, unknown> | undefined,
+  after: Record<string, unknown> | undefined,
+): { removed: string[]; added: string[] } {
   const beforeIds = collectMediaArquivoIds(before);
   const afterIds = collectMediaArquivoIds(after);
-  const removed = difference(beforeIds, afterIds);
-  const added = difference(afterIds, beforeIds);
+  return { removed: difference(beforeIds, afterIds), added: difference(afterIds, beforeIds) };
+}
+
+/**
+ * {@link reconcileMediaMarks} for a PRODUTO, safe under `retry: true`: it is the
+ * media step of `onProdutoChanged`, whose events may be delivered twice, hours
+ * late or out of order.
+ *
+ * The event's own before/after only says WHICH arquivos this write touched. What
+ * to do with each is decided from the produto as it is STORED now:
+ *   - removed by this write and still absent → mark;
+ *   - removed by this write but back in the produto → nothing (a later write
+ *     re-added it, and marking would start the grace clock on a live photo);
+ *   - added by this write and still present → unmark;
+ *   - added by this write but gone again → nothing (the write that removed it
+ *     owns the mark, and unmarking here would hide the file from the marked sweep
+ *     until the 48 h unreferenced sweep finds it).
+ *
+ * A write that touches no media — every price recalculation — returns before any
+ * read. A produto that no longer exists reads as "no media", so what this write
+ * removed is marked, as before.
+ *
+ * ⚠️ Root `CLAUDE.md` rule 7: the stored read NARROWS the race, it does not
+ * close it, and that is the decision — no transaction and no precondition here.
+ * A save can still land between the read below and the batch that writes the
+ * marks. Each direction is covered by a sweep, not by a guard:
+ *   - a re-add lands after this read "absent": the batch marks a live photo
+ *     (the re-add's own delivery saw no mark and did nothing).
+ *     `sweepMarkedForDeletion` re-checks the owner before it deletes, and
+ *     clears the mark;
+ *   - a removal lands after this read "present": the batch clears the mark,
+ *     which that removal's own delivery found already set and left alone. The
+ *     file is then unmarked and unreferenced, and `sweepUnreferencedArquivos`
+ *     collects it after its grace (48 h by default).
+ * So losing the race never deletes a file a produto still shows; it only makes
+ * a delete happen later.
+ */
+export async function reconcileProdutoMediaMarks(
+  db: Firestore,
+  produtoId: string,
+  before: Record<string, unknown> | undefined,
+  after: Record<string, unknown> | undefined,
+): Promise<{ marked: number; unmarked: number }> {
+  const { removed, added } = diffMediaArquivoIds(before, after);
   if (removed.length === 0 && added.length === 0) return { marked: 0, unmarked: 0 };
 
+  // Field mask → transfer only the three media arrays, still one read.
+  const [stored] = await db.getAll(produtoCollection.docRef(db, {}, produtoId), {
+    fieldMask: [...MEDIA_FIELDS],
+  });
+  const storedIds = collectMediaArquivoIds(stored?.data());
+  const stillRemoved = removed.filter((id) => !storedIds.has(id));
+  const stillAdded = added.filter((id) => storedIds.has(id));
+  if (stillRemoved.length === 0 && stillAdded.length === 0) {
+    logger.info(
+      `reconcileProdutoMediaMarks: ${produtoId} — nothing to do, the stored produto has moved on ` +
+        `(removed ${removed.length}, added ${added.length})`,
+    );
+    return { marked: 0, unmarked: 0 };
+  }
+  return applyMediaMarks(db, stillRemoved, stillAdded);
+}
+
+/** Stamp `removed` and clear `added` — the I/O half shared by both entry points. */
+async function applyMediaMarks(
+  db: Firestore,
+  removed: readonly string[],
+  added: readonly string[],
+): Promise<{ marked: number; unmarked: number }> {
   // Desired marker per arquivo id. `removed` → now; `added` → null. The two sets
   // are disjoint by construction, so order doesn't matter, but clearing a
   // re-added id must always win — hence `added` is applied last.

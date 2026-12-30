@@ -11,6 +11,7 @@ import { usePermission } from '@/lib/auth';
 import { TOP_PRODUCTS_PERMISSION } from '@/lib/reports/access';
 import { useTopProductsScope } from '@/lib/reports/useTopProductsScope';
 import { salesFilter } from './_components/MaisVendidosFilter';
+import { filtroDeProblemas } from './_components/ProblemasFilter';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { useIntegracoes } from '@/lib/data/useIntegracoes';
 import { useErpMcp } from '@/lib/erp-mcp/useErpMcp';
@@ -187,7 +188,10 @@ export default function ProdutosPage() {
 
       <TableView
         key={JSON.stringify(scope)}
-        rankedFilter={canRank && scope ? salesFilter(scope, accounts) : undefined}
+        // Best sellers first: with both on, its order wins and the problems only narrow it.
+        rankedFilters={
+          canRank && scope ? [salesFilter(scope, accounts), filtroDeProblemas] : [filtroDeProblemas]
+        }
         title="Produtos"
         description="Catálogo, variações e marketplaces"
         schema={produtoSchema}

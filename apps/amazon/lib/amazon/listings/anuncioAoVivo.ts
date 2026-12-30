@@ -1,8 +1,8 @@
 /**
  * One listing as Amazon has it NOW, for the listing editor (master plan step 11): from what the
  * live read answered for a SKU to the fields of the wire row (`anuncioAoVivoAmazonSchema`,
- * `@delfrance/schemas`, whose header says what an empty one means). The SKU and the unread row are
- * the caller's.
+ * `@delfrance/schemas`, whose header says what an empty one means). The SKU, and why it was not
+ * read, are the caller's.
  *
  * ## The state, for our store (`MARKETPLACE_ID_BR`)
  *
@@ -137,20 +137,24 @@ function imagemDoListing(listing: ListingAmazon): AnuncioLidoAmazon['imagem'] {
   return null;
 }
 
+/** Every field of a row with nothing to show: an absent SKU's, and an unread one's. A fresh object. */
+export function semDadosAoVivoAmazon(): Omit<AnuncioLidoAmazon, 'estado'> {
+  return {
+    asin: null,
+    tipoProduto: null,
+    titulo: null,
+    status: [],
+    atributos: null,
+    problemas: null,
+    relacao: null,
+    imagem: null,
+  };
+}
+
 /** What the live read of one SKU says, field by field (module header). */
 export function lerAnuncioAoVivoAmazon(leitura: LeituraListingAmazon): AnuncioLidoAmazon {
   if (leitura === MOTIVO_GATE_LISTING_AMAZON.naoListado) {
-    return {
-      estado: ESTADO_ANUNCIO_AO_VIVO_AMAZON.ausente,
-      asin: null,
-      tipoProduto: null,
-      titulo: null,
-      status: [],
-      atributos: null,
-      problemas: null,
-      relacao: null,
-      imagem: null,
-    };
+    return { estado: ESTADO_ANUNCIO_AO_VIVO_AMAZON.ausente, ...semDadosAoVivoAmazon() };
   }
   const resumos = (leitura.summaries ?? []).filter((r) => r.marketplaceId === MARKETPLACE_ID_BR);
   return {

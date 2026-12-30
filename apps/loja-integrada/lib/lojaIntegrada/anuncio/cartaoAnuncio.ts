@@ -70,6 +70,7 @@ const guardadoNoCartaoLiSchema = z.object({
   url: F.url.catch(null),
   urlDe: F.urlDe.catch(null),
   atualizadoEm: F.atualizadoEm.catch(null),
+  fichaEnviadaEm: F.fichaEnviadaEm.catch(null),
   intencao: F.intencao.catch(null),
   /** `null`: it does not read, so nobody knows whether the main product is still hidden. */
   ocultos: F.ocultos.nullable().catch(null),

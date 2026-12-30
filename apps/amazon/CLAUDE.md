@@ -18,7 +18,7 @@ API-only App Hosting backend for the Amazon (SP-API) marketplace channel, port 3
   suffixes and only lets them build raw Firestore refs.
 - `next` is an exact literal in `package.json`, never `catalog:` or a range.
 
-## Routes (steps 2, 3, 9, 10, 12, 13, 14 and 15)
+## Routes (steps 2, 3 and 9 to 15)
 
 | Method | Path | Permission | Read switch | Answers |
 | --- | --- | --- | --- | --- |
@@ -37,6 +37,7 @@ API-only App Hosting backend for the Amazon (SP-API) marketplace channel, port 3
 | POST | `/api/marketplace/amazon/vincular-pedido` (step 9, PR 9-a) | `PERM.produto.write` + `PERM.pedido.write` (both bits) | as `vincular` | body `{ pedidoId, orderItemId, produtoId, confirmarPacote? }`, strict, NO `sku` (the stored line's exact bytes are linked) · 200 as `vincular`, plus the order's ONE re-import: `reimportacao` `enfileirada` / `adiada` (the enqueue failed; its failure document is persisted for the sweep) / `congelado` (an operator-edited pedido: linked, never re-imported) · 404 also `pedido` / `item`; 409 also `pedido-nao-amazon` / `item-ja-vinculado` / `item-sem-sku` · otherwise as `vincular` |
 | GET | `/api/marketplace/amazon/definicao-produto?integracaoId=&tipo=&parentesco=` (step 10, PR 10-c2) | `PERM.produto.read` + `PERM.integracao.read` (both bits) | not read by the route; 503 `AMAZON_CHAMADAS_DESLIGADAS` only with no stored copy within 30 days | query strict (an unknown or repeated key refused) · 200 `respostaDefinicaoAmazonSchema` (`desatualizada: true`: an older stored copy) · 400 `AMAZON_DEFINICAO_CONSULTA_INVALIDA` (field paths) · 503 `AMAZON_DEFINICAO_EDITOR_DESLIGADO` (nothing read) · 404 `AMAZON_DEFINICAO_TIPO_DESCONHECIDO` · 503 `AMAZON_DEFINICAO_AMAZON_INDISPONIVEL` / `AMAZON_DEFINICAO_CONTA_INDISPONIVEL` + `motivo` · a Firestore failure or the LWA pair missing PROPAGATES (500, one ERROR line from the service) |
 | GET | `/api/marketplace/amazon/tipos-de-produto?integracaoId=&busca=` (step 10, PR 10-c2) | as `definicao-produto` | 503 `AMAZON_CHAMADAS_DESLIGADAS` (nothing is stored) | `busca` trimmed, then 2–200 UTF-16 units (in the URL, so the platform's request log keeps it: accepted, not personal data) · 200 `respostaTiposAmazonSchema` (Amazon's order; never cached) · otherwise as `definicao-produto`, no 404 |
+| POST | `/api/marketplace/amazon/anuncios-ao-vivo` (step 11, PR 11-e2) | `PERM.produto.read` + `PERM.integracao.read` (both bits) | 503 `AMAZON_CHAMADAS_DESLIGADAS` (from the context) | body `{ integracaoId, skus }`, strict (1–20 DISTINCT SKUs, exact bytes) · 200 `respostaAnunciosAoVivoAmazonSchema`, one row per SKU in the order asked, `nao-lido` + `motivo` for one no call can carry or confirm, or left when the read stopped · 400 `AMAZON_AO_VIVO_CORPO_INVALIDO` (field paths) · 503 `AMAZON_AO_VIVO_EDITOR_DESLIGADO` (nothing read) · a read that got no turn, or STOPPED with no SKU read, 503 `AMAZON_AO_VIVO_AMAZON_INDISPONIVEL` / `AMAZON_AO_VIVO_CONTA_INDISPONIVEL` + `motivo` · a Firestore failure or the LWA pair missing PROPAGATES (500, one ERROR line) |
 
 Every answer carries `Cache-Control: no-store` and `Referrer-Policy: no-referrer`
 (`lib/amazon/core/respond.ts`, `proxy.ts`, and site-wide in `next.config.ts`).
@@ -65,7 +66,9 @@ the label route's; callers: `VinculoSkuAmazon`, `VincularItemAmazon`); the defin
 routes' `CODIGO_ERRO_DEFINICAO_AMAZON` (`packages/schemas/src/definicaoAmazon.ts`; one status
 each, `definicoes/obterDefinicao.ts`'s `STATUS_DO_CODIGO_DEFINICAO_AMAZON`; `motivo` a plain
 string; no web caller yet); and the editor's live read's `CODIGO_ERRO_ANUNCIOS_AO_VIVO_AMAZON`
-(`packages/schemas/src/anunciosAoVivoAmazon.ts`; its route comes next). The stock and price sets':
+(`packages/schemas/src/anunciosAoVivoAmazon.ts`; one status each,
+`anunciosAoVivo/corpoAnunciosAoVivo.ts`'s `STATUS_DO_CODIGO_AO_VIVO_AMAZON`; `motivo` a plain
+string; no web caller yet). The stock and price sets':
 `apps/web/lib/marketplace/{estoque,preco}/providers/amazon.ts` and the price run's
 `AtualizacaoPrecosAmazon`.
 
@@ -108,9 +111,10 @@ releasing the Amazon API and the web action. The existing cutover deploy of
   client, the write ENGINE (`core/escrita.ts`), `node:crypto`, anything under `agendamento/`, nor
   `PROIBIDOS_NO_APP_HOSTING` (the feed, stock, listings and price wiring). Reachable on purpose
   are only their producers and payloads, the shared manual selection, the price run's claim and
-  its one write (never its page), the routes' own bodies and, from the link routes' body (step
-  9), the ONE listings caller (its two reads, never a patch helper) and the stock flow's pure
-  listing gate, each pinned in `estrutura.test.ts`.
+  its one write (never its page), the routes' own bodies, from the link routes' body (step 9)
+  the ONE listings caller (its two reads, never a patch helper) and the stock flow's pure
+  listing gate, and from the live read's body (step 11) the batched live read, which no other
+  file of the walk calls; each pinned in `estrutura.test.ts`.
 - ⚠️ **The label route is the ONE App Hosting entry allowed to reach the engine** (step 15;
   `ARQUIVO_ROTA_ETIQUETA` in `estrutura.test.ts`), because the label must be in the request's
   answer. It has its OWN walk and its OWN list (`PROIBIDOS_NA_ROTA_ETIQUETA`: not the seam, the
@@ -332,6 +336,9 @@ releasing the Amazon API and the web action. The existing cutover deploy of
   `estoque/provedorLoteEstoque.ts`; the manual push route's body `estoque/envioManualEstoque.ts`;
   the pure producer `estoque/produtorEstoque.ts`. The window's keep rule, its residue and its
   cost are `descobertaEstoque.ts`'s.
+- The daily reconcile's search also asks for `issues` and feeds the page `/produtos/problemas`
+  (`problemas/registrarProblemas.ts`), last and contained: a failure there never fails a stock page.
+  An unlinked SKU is closed by the link trigger (`problemas/encerrarProblema.ts`).
 - A payload carries identities only, never a quantity: the task computes THE quantity when it
   runs, from a fresh read (a gone unit is `unidade-ausente`, never a derived 0).
 - `rateLimits { maxConcurrentDispatches: 1, maxDispatchesPerSecond: 2 }`: concurrency 1 is the
@@ -454,6 +461,18 @@ releasing the Amazon API and the web action. The existing cutover deploy of
   24 h; the kept answer is shared, never changed, but each request serializes its own. A hit or
   a join writes one `memoria` line with the shared answer's severity (a join of a 500: none).
   The search is never cached.
+
+## The live read (step 11)
+
+- `lib/amazon/anunciosAoVivo/` serves `anuncios-ao-vivo`: what Amazon has NOW for the editor's
+  SKUs. The body's header holds the order and what a read that stops early answers. ⚠️ A SKU
+  nobody could read is `nao-lido`, never `ausente`: the editor would open it as a new listing.
+- ONE read at a time per instance (`vezAoVivo.ts`: 4 places, 20 s of wait, then `ocupado`), because
+  two would double the batched reader's pace and a 429 there makes the conta's stock and price
+  reads wait. So on App Hosting nothing else calls that reader. Another instance, and the stock and
+  price pages of the functions codebase, are not seen. No cache.
+- A new route reads its JSON body through `core/corpoEstrito.ts` (bounded, strict, field paths): a
+  convention, with no guard; the older routes keep their own copy.
 
 ## Layout
 
@@ -662,7 +681,7 @@ releasing the Amazon API and the web action. The existing cutover deploy of
   `apphosting.yaml` lists them as COMMENT rows only — never an `env:` row (a baked `off` could
   override a console flip).
 - The editor switch `AMAZON_EDITOR_ANUNCIOS` (this backend only, exactly `on`) sits above the
-  read switch: off, the definition routes read nothing.
+  read switch: off, the definition routes and the live read read nothing.
 - A plain read is blank-guarded (blank = unset) and never trimmed (`AMAZON_TASKS_REGION` aside,
   trimmed by `requireRegion`); a valve or a canary list is NOT: only unset and `''` are empty, and
   nothing is trimmed or folded. Only the exact `on` writes and only the exact `dry-run` diffs; a
@@ -767,6 +786,7 @@ releasing the Amazon API and the web action. The existing cutover deploy of
 | Link create (step 9, PR 9-a) | 0; 3 across produtos | the link routes' ONE `create`, at `produtos/<unit>/prodAmazon/<id>`, the id the sha256 hex of the conta id and the exact SKU (`idVinculoAmazon`); only ALREADY_EXISTS answers `existente`. Two produtos linked to one SKU at once: both creates land, and the shared lookup reads two donos ⇒ `vinculo-ambiguo` (stock and price refuse, the aviso is raised, the next click answers 409). Its stock task is a named stock-queue enqueue above (`origem: 'manual'`, a fresh reference); a failed re-import enqueue is the poll failure persist above |
 | Link `asin` repair (`scripts/vinculos-reparar-asin.ts`) | 1 | `reparos/reparoAsinFirestore.ts`, by a person: a FRESH masked read, then `update({ asin }, { lastUpdateTime })` only while the doc holds the planned SKU and old ASIN; 9/5 ⇒ `conflito`, never retried (a re-run re-plans) |
 | Dead-link delete (`scripts/vinculos-apagar-sem-listing.ts`) | 1 | `reparos/vinculosSemListingFirestore.ts`, by a person: a FRESH whole read, the copy on disk, then `delete({ lastUpdateTime })` only while the doc is the planned link and this ERP never used it; 9/5 ⇒ `conflito`, never retried |
+| The live read (step 11) | — | writes nothing of its own. The context may persist a refreshed token and resolve `amazonSegredoLwaRecusado`, as on the label route |
 | Stored schema `definicoesAmazon` (step 10) | 0 (`set`); 1 (confirm) | a full `set` of a schema just downloaded, every field from ONE request and stamped with the clock BEFORE its definition read, so the last of two racing writes wins, at worst one version old and never marked newer. The confirm (stamp, version, label; the content and checksum only when the groups changed) is `update(…, { lastUpdateTime })` on the read whose checksum it compared; 9/5 writes nothing, the answer still served (`naoGuardada`) |
 
 This app adds **ONE** multi-document atomic-write site: the order import's batch

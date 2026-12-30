@@ -1,8 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { INTEGRACAO_FRETE, type FreteDoPedido, type IntFrete } from '@delfrance/schemas';
 
-const h = vi.hoisted(() => ({ getDoc: vi.fn(), dereferenceOuterRef: vi.fn() }));
-vi.mock('firebase/firestore', () => ({ getDoc: h.getDoc }));
+const h = vi.hoisted(() => ({
+  getDoc: vi.fn(),
+  dereferenceOuterRef: vi.fn(),
+  /** Whether the SERVER holds the document, asked directly when it looks missing. */
+  existe: false,
+}));
+vi.mock('firebase/firestore', () => ({
+  getDoc: h.getDoc,
+  waitForPendingWrites: () => Promise.resolve(),
+  runTransaction: (_db: unknown, fn: (tx: unknown) => Promise<unknown>) =>
+    fn({ get: () => Promise.resolve({ exists: () => h.existe }) }),
+}));
 vi.mock('@/lib/data/dereferenceOuterRef', () => ({ dereferenceOuterRef: h.dereferenceOuterRef }));
 
 import { decidirIntFrete, resolverIntFrete, tipoDeDespacho } from './intFrete';
@@ -27,6 +37,7 @@ const bloco = (tipo: string) => ({ fonte: 'bloco', id: null, tipo, data: null })
 
 beforeEach(() => {
   vi.resetAllMocks();
+  h.existe = false;
 });
 
 /* ------------------------------ decidirIntFrete ----------------------------- */
@@ -198,7 +209,17 @@ describe('resolverIntFrete — reads the document when there is one, then applie
     ).toBeNull();
   });
 
-  it('a dangling ref under a marketplace block ⇒ bloco', async () => {
+  it('a document hidden by a damaged cache is NOT "sem integração"', async () => {
+    h.existe = true;
+    h.dereferenceOuterRef.mockReturnValue({ __ref: 'int_frete/int-1' });
+    h.getDoc.mockResolvedValue(snapDe(null));
+    await expect(
+      resolverIntFrete(db, frete({ integracaoFreteOuterRef: 'documents/int_frete/int-1' })),
+    ).rejects.toMatchObject({ name: 'RegistroNaoConferidoError', motivo: 'cache-danificado' });
+  });
+
+  it('a dangling ref under a marketplace block ⇒ bloco, whatever the server holds', async () => {
+    h.existe = true;
     h.dereferenceOuterRef.mockReturnValue({ __ref: 'int_frete/gone' });
     h.getDoc.mockResolvedValue(snapDe(null));
     expect(

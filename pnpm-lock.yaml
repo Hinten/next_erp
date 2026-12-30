@@ -724,6 +724,9 @@ importers:
       firebase-functions:
         specifier: 'catalog:'
         version: 7.4.1(firebase-admin@14.7.0(@firebase/app-compat@0.5.18)(@firebase/app@0.16.2)(supports-color@7.2.0))(supports-color@7.2.0)
+      google-auth-library:
+        specifier: 'catalog:'
+        version: 10.9.1(supports-color@7.2.0)
       next:
         specifier: 16.5.1
         version: 16.5.1(@babel/core@7.29.0(supports-color@7.2.0))(@opentelemetry/api@1.9.1)(@playwright/test@1.65.2)(@types/node@24.19.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)

@@ -22,15 +22,18 @@ import {
 import {
   acaoVisivelLi,
   aposAcaoIncertaLi,
+  cartaoComEnvioIniciadoLi,
   cartaoComStatusIniciadoLi,
   CODIGOS_CERTOS_ANUNCIO_LI,
   ehNovoLi,
   ehVinculadoLi,
+  envioBloqueadoLi,
   intervaloDoCartaoLi,
   MENSAGEM_ANUNCIOS_DESLIGADOS_LI,
   MENSAGEM_BACKEND_SEM_ANUNCIOS_LI,
   modoAbertoLi,
   motivoDesligadoLi,
+  motivoDoEnviarDesligadoLi,
   semVinculoNoAlvoLi,
   situacaoDoCartaoLi,
   temProblemaLi,
@@ -123,12 +126,12 @@ describe('situacaoDoCartaoLi', () => {
     'Na última leitura, o produto estava na lixeira da loja. Restaure no painel da loja e depois ' +
     'clique em Enviar.';
   const OCULTO =
-    'O primeiro envio não terminou de mostrar o produto. Marque «Mostrar na loja quando terminar» ' +
-    'e clique em Enviar.';
+    'O primeiro envio não terminou de mostrar o produto. Clique em Enviar com «Mostrar na loja ' +
+    'quando terminar» marcado.';
   const TIRADO =
     'O ERP tirou o produto da loja. Para voltar, clique em Reativar. Se alguém o mostrou pelo ' +
     'painel, ele pode estar à venda.';
-  const EXISTE = 'Este produto já existe na loja.';
+  const EXISTE = 'Este produto já existe na loja. Confira a ficha antes do primeiro envio.';
 
   it.each<[string, Partial<RespostaAnuncioLi>, string, string, string | null, boolean?]>([
     // [case, the card, badge, colour, text, opens the list]
@@ -479,6 +482,27 @@ describe('situacaoDoCartaoLi', () => {
     ['another action ended', { estado: concluido, acao: 'trocar' }, 'Concluído', 'green', null],
     ['linked by the import, never sent', {}, 'Vinculado', 'gray', EXISTE],
     ['only the card was saved', { estado: rascunho, acao: enviar }, 'Vinculado', 'gray', EXISTE],
+    [
+      'the same, with the stamp of that save: it was not sent either',
+      { estado: rascunho, acao: enviar, fichaEm: 1_000 },
+      'Vinculado',
+      'gray',
+      EXISTE,
+    ],
+    [
+      'linked by the import, in test: a send can be prepared there too',
+      { modo: MODO_LI.dryRun },
+      'Vinculado',
+      'gray',
+      EXISTE,
+    ],
+    [
+      'linked by the import with the valve closed: no send to prepare',
+      { modo: MODO_LI.off },
+      'Vinculado',
+      'gray',
+      'Este produto já existe na loja.',
+    ],
   ])('%s', (_caso, over, selo, cor, texto, abreItens = false) => {
     // Two badges hide what is stored: one says it itself, the other's link is gone.
     const mostraProblemas = !['Registro ilegível', 'Sem vínculo'].includes(selo);
@@ -501,7 +525,7 @@ describe('the buttons', () => {
   const ESPERE = 'Espere a ação em andamento terminar.';
   const ANTES = 'Desvincule o produto inteiro antes.';
   const PRIMEIRO =
-    'O primeiro envio não terminou. Marque «Mostrar na loja quando terminar» e clique em Enviar.';
+    'O primeiro envio não terminou. Clique em Enviar com «Mostrar na loja quando terminar» marcado.';
 
   it.each<[string, Partial<RespostaAnuncioLi>, readonly AcaoDoCartaoLi[]]>([
     ['linked', {}, [pausar, reativar, 'desvincular']],
@@ -614,6 +638,88 @@ describe('the buttons', () => {
   ])('off, %s', (_caso, over, esperado) => {
     expect(motivos(over)).toEqual(esperado);
   });
+
+  type PaginaDoEnviar = Parameters<typeof motivoDoEnviarDesligadoLi>[1];
+  const PRONTA: PaginaDoEnviar = { emConflito: false, usado: false, produtoSujo: false };
+  const ESCOLHA = 'Escolha acima qual ficha vale.';
+  const RESPONDA = 'Responda se o produto é usado.';
+  const SALVE = 'Salve o produto antes: o envio usa o que está salvo.';
+  /** Every reason of the page at once. */
+  const NADA_PRONTO: PaginaDoEnviar = { emConflito: true, usado: null, produtoSujo: true };
+
+  it.each<[string, Partial<RespostaAnuncioLi>, Partial<PaginaDoEnviar>, string | null]>([
+    ['linked and idle', {}, {}, null],
+    ['in test', { modo: MODO_LI.dryRun }, {}, null],
+    ['a product the store does not have yet', { vinculos: NENHUM }, {}, null],
+    // The first reason of a card with every one of them, then without that one, down the list.
+    [
+      'the valve closed',
+      {
+        modo: MODO_LI.off,
+        codigo: CODIGO_ANUNCIO_ILEGIVEL_LI,
+        ...rodando(enviar),
+        vinculos: NENHUM,
+      },
+      NADA_PRONTO,
+      DESLIGADO,
+    ],
+    [
+      'an unreadable document',
+      { codigo: CODIGO_ANUNCIO_ILEGIVEL_LI, ...rodando(enviar), vinculos: NENHUM },
+      NADA_PRONTO,
+      ILEGIVEL,
+    ],
+    ['any job runs', { ...rodando(pausar), vinculos: NENHUM }, NADA_PRONTO, ESPERE],
+    ['a conflict', { vinculos: NENHUM }, NADA_PRONTO, ESCOLHA],
+    [
+      'new, and nobody said whether it is used',
+      { vinculos: NENHUM },
+      { ...NADA_PRONTO, emConflito: false },
+      RESPONDA,
+    ],
+    ['the product has unsaved changes', { vinculos: NENHUM }, { produtoSujo: true }, SALVE],
+    ['a job that stopped halfway: again', parou(enviar), {}, null],
+    [
+      'linked, and nobody said whether it is used: the store keeps its own',
+      {},
+      { usado: null },
+      null,
+    ],
+    ['new, and it is used', { vinculos: NENHUM }, { usado: true }, null],
+    [
+      'only a variation is linked, and nobody said whether it is used: the product would be new',
+      { vinculos: [semLink(PAI), ligado(FILHO, 501)] },
+      { usado: null },
+      RESPONDA,
+    ],
+    [
+      'a link with a problem, and nobody said whether it is used: there is a product already',
+      { vinculos: [quebrado(PAI)] },
+      { usado: null },
+      null,
+    ],
+    [
+      'a link with a problem is the backend’s to judge, item by item',
+      { vinculos: [quebrado(PAI)] },
+      {},
+      null,
+    ],
+  ])('off, the Enviar, %s', (_caso, over, pagina, esperado) => {
+    expect(motivoDoEnviarDesligadoLi(cartao(over), { ...PRONTA, ...pagina })).toBe(esperado);
+  });
+
+  it.each<[string, Partial<RespostaAnuncioLi>, boolean]>([
+    ['the valve closed', { modo: MODO_LI.off }, true],
+    ['an unreadable document', { codigo: CODIGO_ANUNCIO_ILEGIVEL_LI }, true],
+    ['an Enviar runs', rodando(enviar), true],
+    ['a Pausar runs', rodando(pausar), true],
+    ['linked and idle', {}, false],
+    ['in test, a job stopped halfway', { modo: MODO_LI.dryRun, ...parou(enviar) }, false],
+    ['new, with a question the page still asks', { vinculos: NENHUM }, false],
+    ['a link with a problem', { vinculos: [quebrado(PAI)] }, false],
+  ])('no Enviar could leave now, %s: %s', (_caso, over, esperado) => {
+    expect(envioBloqueadoLi(cartao(over))).toBe(esperado);
+  });
 });
 
 describe('after a click', () => {
@@ -621,6 +727,43 @@ describe('after a click', () => {
     problemas: [{ produtoId: FILHO, codigo: 'x', mensagem: 'Problema.' }],
     avisos: [{ codigo: 'n', mensagem: 'Nota.' }],
   };
+
+  it('cartaoComEnvioIniciadoLi: what the start stored, and nothing of an older end', () => {
+    const antes = cartao({
+      ...falhou(enviar, COM_PROBLEMAS),
+      ...ACHADOS,
+      progresso: { feitos: 1, total: 2 },
+      skuIncerto: 'SKU-A',
+      atualizadoEm: 1_000,
+      pausado: true,
+    });
+    const ficha = {
+      categorias: [1, 2],
+      marca: 5,
+      destaque: true,
+      usado: false,
+      descricao: 'Texto',
+    };
+    const depois = cartaoComEnvioIniciadoLi(antes, { ficha, fichaEm: 2_000 });
+    expect(depois).toEqual({
+      ...antes,
+      ficha,
+      fichaEm: 2_000,
+      fichaEnviadaEm: 2_000,
+      emAndamento: true,
+      estado: executando,
+      acao: enviar,
+      atualizadoEm: 2_000,
+      progresso: null,
+      skuIncerto: null,
+      codigo: null,
+      codigoDe: null,
+      mensagem: null,
+      problemas: [],
+      avisos: [],
+    });
+    expect(intervaloDoCartaoLi({ status: 'success', data: depois, error: null })).toBe(10_000);
+  });
 
   it.each([pausar, reativar] as const)(
     'cartaoComStatusIniciadoLi, %s: it runs, and an open Enviar error stays with the rest',
@@ -762,6 +905,7 @@ describe('a failed click', () => {
         CODIGO_ERRO_LI.anuncioDesligado,
         CODIGO_ERRO_LI.chamadasDesligadas,
         CODIGO_ERRO_LI.tarefasDesligadas,
+        CODIGO_ERRO_LI.anuncioNaoIniciado,
         CODIGO_ERRO_LI.anuncioEmConflito,
         CODIGO_ERRO_LI.anuncioIlegivel,
       ].sort(),

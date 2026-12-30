@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
-import { PROVEDOR_IA, type ConfigIa } from '@delfrance/schemas';
+import { PROVEDOR_IA, configIaSchema, type ConfigIa } from '@delfrance/schemas';
 import type { MercadoLivreIaModelos } from '@/lib/mercado-livre/client';
 
 const h = vi.hoisted(() => ({
@@ -22,11 +22,14 @@ const h = vi.hoisted(() => ({
   /** Every agent id passed to `GET /ia/modelos`, in order. */
   agentesPedidos: [] as Array<string | null>,
   notify: vi.fn(),
+  /** The stored document is hidden from `getDoc`, as a damaged cache does. */
+  escondido: false,
 }));
 
 vi.mock('firebase/firestore', () => ({
+  waitForPendingWrites: () => Promise.resolve(),
   getDoc: async () => ({
-    exists: () => h.stored != null,
+    exists: () => h.stored != null && !h.escondido,
     data: () => h.stored,
   }),
   runTransaction: async (
@@ -119,6 +122,7 @@ function renderPanel(agenteId = 'ml-atributos') {
 
 beforeEach(() => {
   h.stored = null;
+  h.escondido = false;
   h.writes = [];
   h.modelos = liveModelos();
   h.canWrite = true;
@@ -173,6 +177,15 @@ describe('ConfigIaPanel — one panel per agent', () => {
 });
 
 describe('ConfigIaPanel — the document may not exist yet', () => {
+  it('a stored document hidden by a damaged cache is never offered as "ainda não existe"', async () => {
+    h.stored = { ...configIaSchema.parse({}), promptSistema: 'instrução guardada' };
+    h.escondido = true;
+    renderPanel();
+    expect(await screen.findByText(/este navegador não consegue abri-lo/)).toBeTruthy();
+    expect(screen.queryByText('Ainda usando os padrões do sistema')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Salvar' })).toBeNull();
+  });
+
   it('renders the defaults and says the document has not been created', async () => {
     // This is the state of every tenant until someone saves once. ObjectView
     // cannot do this at all — its saveRecord takes a tx.update path that throws

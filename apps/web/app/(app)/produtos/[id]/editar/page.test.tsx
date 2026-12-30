@@ -35,7 +35,8 @@ import { MENSAGEM_RASCUNHO_SHOPEE_PENDENTE } from '@/lib/produtos/rascunhoShopee
  * AFTER the Mercado Livre flush — never flushing a draft.
  *
  * Plus the edit-only Amazon (step 9) and Loja Integrada (step 11) tabs: their
- * anchors never reach the produto write, and what the page hands them.
+ * anchors never reach the produto write, and what the page hands them. Text typed in the Loja
+ * Integrada one and not sent arms the same leave-guard and the same stop.
  *
  * `ObjectView` is stubbed to capture its props; only the I/O edges are doubled
  * (the snapshot hooks, the kit-status use-case, the Shopee link hook, the
@@ -478,7 +479,18 @@ describe('produtos/[id]/editar — the Loja Integrada tab (step 11)', () => {
         { id: 'prod-filho-1', nome: 'Camisa M', sku: 'SKU-A-M' },
         { id: 'prod-filho-2', nome: 'Camisa G', sku: null },
       ],
+      produtoSujoForaDoFormulario: false,
+      onDirtyChange: expect.any(Function),
     });
+  });
+
+  it('an unsaved variation price reaches the tab, and its save does too', () => {
+    h.docs.set('produtos/p1', { nome: 'Camisa', sku: 'SKU-A', paiId: null, ehKit: false });
+    montar();
+    act(() => variationManager().onPriceDirtyChange(true));
+    expect(abaLi()?.produtoSujoForaDoFormulario).toBe(true);
+    act(() => variationManager().onPriceDirtyChange(false));
+    expect(abaLi()?.produtoSujoForaDoFormulario).toBe(false);
   });
 
   it('a variation’s page says whose variation it is', () => {
@@ -803,7 +815,7 @@ describe('produtos/[id]/editar — the Shopee native-kit notice (step 19, R-v, M
 });
 
 /** Render one of the page's self-contained tabs as ObjectView would. */
-function renderAba(nome: 'shopee' | 'mercadoLivre', disabled = false): void {
+function renderAba(nome: 'shopee' | 'mercadoLivre' | 'lojaIntegrada', disabled = false): void {
   const renderInput = capturado().fields?.[nome]?.renderInput;
   if (!renderInput) throw new Error(`the page gives the ${nome} tab no input`);
   const props: FieldRenderProps = {
@@ -874,6 +886,116 @@ describe('produtos/[id]/editar — the Shopee tab (step 21, #1529; drafts #1911)
     expect(h.shopeeTab).not.toHaveProperty('flushRef');
     expect(h.shopeeTab).toHaveProperty('onDirtyChange');
     expect(typeof h.shopeeTab?.onDirtyChange).toBe('function');
+  });
+});
+
+describe('produtos/[id]/editar — text typed in the Loja Integrada tab and not sent (step 11)', () => {
+  const PENDENTE =
+    'A aba Loja Integrada tem alterações não enviadas: use «Enviar» ou «Desfazer alterações». O ' +
+    'que você alterou no produto já foi salvo.';
+  const reporter = () => {
+    const onDirtyChange = h.liTab?.onDirtyChange;
+    if (typeof onDirtyChange !== 'function') throw new Error('the tab got no onDirtyChange');
+    return onDirtyChange as (sujo: boolean) => void;
+  };
+  /** What the tab says from its effect: outside any render of the page. */
+  const reportar = (sujo: boolean) => act(() => reporter()(sujo));
+  /** What ends in the way out of the page, when nothing stops it. */
+  const terminarSalvar = () => capturado().onAfterSave!('p1', {});
+
+  beforeEach(() => {
+    h.docs.set('produtos/p1', { nome: 'Camisa', sku: 'SKU-A', paiId: null, ehKit: false });
+    montar();
+  });
+
+  it.each<[string, () => void]>([
+    ['the tab was never opened', () => undefined],
+    [
+      'the tab was opened, and nothing was typed',
+      () => {
+        renderAba('lojaIntegrada');
+        reportar(false);
+      },
+    ],
+  ])('%s: the page is not even drawn again, and a save leaves it', async (_caso, usarAba) => {
+    const antes = capturado();
+    usarAba();
+    expect(capturado()).toBe(antes);
+    expect(antes.extraDirty).toBe(false);
+    await expect(terminarSalvar()).resolves.toBeUndefined();
+  });
+
+  it('typed: the guard is armed and a save stays on the page; sent or undone: both let go', async () => {
+    renderAba('lojaIntegrada');
+    reportar(true);
+    expect(capturado().extraDirty).toBe(true);
+    const parada = await terminarSalvar().catch((err: unknown) => err);
+    expect(parada).toBeInstanceOf(AfterSaveBlockedError);
+    expect(parada).toHaveProperty('message', PENDENTE);
+
+    reportar(false);
+    expect(capturado().extraDirty).toBe(false);
+    await expect(terminarSalvar()).resolves.toBeUndefined();
+  });
+
+  it('a stopped save leaves the page as it was, the assistant’s marks included', async () => {
+    renderAba('lojaIntegrada');
+    reportar(true);
+    const antes = capturado();
+    await act(async () => {
+      await terminarSalvar().catch(() => undefined);
+    });
+    expect(capturado()).toBe(antes);
+  });
+
+  it('the stop comes after every write of the save', async () => {
+    let terminarMl: () => void = () => undefined;
+    const flushMl = vi.fn(() => new Promise<void>((pronto) => (terminarMl = pronto)));
+    registrarFlushMl(flushMl);
+    renderAba('lojaIntegrada');
+    reportar(true);
+    const obs = observar(terminarSalvar());
+    await drenar();
+    expect(flushMl).toHaveBeenCalledTimes(1);
+    expect(obs.estado).toBe('pendente');
+    terminarMl();
+    await drenar();
+    expect(obs.estado).toBe('erro');
+  });
+
+  it('each tab answers for itself: a clean one hides nothing of the other', async () => {
+    renderAba('shopee');
+    renderAba('lojaIntegrada');
+    reportarShopee(true);
+    reportar(true);
+    // One stop at a time, each with its own way out.
+    await expect(terminarSalvar()).rejects.toThrow(MENSAGEM_RASCUNHO_SHOPEE_PENDENTE);
+    reportarShopee(false);
+    expect(capturado().extraDirty).toBe(true);
+    await expect(terminarSalvar()).rejects.toThrow(PENDENTE);
+
+    reportarShopee(true);
+    reportar(false);
+    expect(capturado().extraDirty).toBe(true);
+    await expect(terminarSalvar()).rejects.toThrow(MENSAGEM_RASCUNHO_SHOPEE_PENDENTE);
+  });
+
+  it('a save under way looks at the text when it ends, not when it began', async () => {
+    renderAba('lojaIntegrada');
+    const comecouLimpo = capturado().onAfterSave!;
+    reportar(true);
+    await expect(comecouLimpo('p1', {})).rejects.toBeInstanceOf(AfterSaveBlockedError);
+    const comecouSujo = capturado().onAfterSave!;
+    reportar(false);
+    await expect(comecouSujo('p1', {})).resolves.toBeUndefined();
+  });
+
+  it('the reporter keeps ONE identity across page renders: the tab’s effect depends on it', () => {
+    renderAba('lojaIntegrada');
+    const antes = reporter();
+    reportar(true);
+    renderAba('lojaIntegrada');
+    expect(reporter()).toBe(antes);
   });
 });
 

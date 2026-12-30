@@ -103,15 +103,48 @@ const RAIZ_LIB = fileURLToPath(new URL('.', import.meta.url));
 const RAIZ_APP = fileURLToPath(new URL('../..', import.meta.url));
 const RAIZ_REPO = fileURLToPath(new URL('../../../..', import.meta.url));
 
+// The tree is read-only during a run, so each directory is listed, each file read
+// and each text stripped (of comments, of type-only imports) ONCE, whatever the
+// number of assertions.
+const LISTAGENS = new Map<string, readonly string[]>();
+const TEXTOS = new Map<string, string>();
+const AUSENTES = new Set<string>();
+const SEM_COMENTARIOS = new Map<string, string>();
+const SEM_IMPORTACOES_DE_TIPO = new Map<string, string>();
+
 function arquivosTs(dir: string): string[] {
-  const saida: string[] = [];
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
-    if (e.name === 'node_modules' || e.name === '.next') continue;
-    const caminho = join(dir, e.name);
-    if (e.isDirectory()) saida.push(...arquivosTs(caminho));
-    else if (/\.(ts|tsx|mjs)$/.test(e.name)) saida.push(caminho);
+  let lista = LISTAGENS.get(dir);
+  if (lista === undefined) {
+    const saida: string[] = [];
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.name === 'node_modules' || e.name === '.next') continue;
+      const caminho = join(dir, e.name);
+      if (e.isDirectory()) saida.push(...arquivosTs(caminho));
+      else if (/\.(ts|tsx|mjs)$/.test(e.name)) saida.push(caminho);
+    }
+    lista = saida;
+    LISTAGENS.set(dir, lista);
   }
-  return saida;
+  // A copy: the kept list must survive a caller that sorts or pushes in place.
+  return [...lista];
+}
+
+/** A file's text by ABSOLUTE path; a missing file throws, as the raw read does. */
+function lerArquivo(absoluto: string): string {
+  let texto = TEXTOS.get(absoluto);
+  if (texto === undefined) {
+    texto = readFileSync(absoluto, 'utf8');
+    TEXTOS.set(absoluto, texto);
+  }
+  return texto;
+}
+
+/** The same, or `null` where nothing exists at the path. */
+function lerSeExiste(absoluto: string): string | null {
+  if (AUSENTES.has(absoluto)) return null;
+  if (TEXTOS.has(absoluto) || existsSync(absoluto)) return lerArquivo(absoluto);
+  AUSENTES.add(absoluto);
+  return null;
 }
 
 const rel = (p: string) => relative(RAIZ_LIB, p).split(sep).join('/');
@@ -131,14 +164,12 @@ function especificadores(texto: string): string[] {
 type LeitorDeFonte = (caminho: string) => string | null;
 
 const lerDoDisco: LeitorDeFonte = (caminho) => {
-  const absoluto = join(RAIZ_LIB, ...caminho.split('/'));
-  return existsSync(absoluto) ? readFileSync(absoluto, 'utf8') : null;
+  return lerSeExiste(join(RAIZ_LIB, ...caminho.split('/')));
 };
 
 /** The same, by path relative to the APP root (`scripts/…`, `lib/lojaIntegrada/…`). */
 const lerDoApp: LeitorDeFonte = (caminho) => {
-  const absoluto = join(RAIZ_APP, ...caminho.split('/'));
-  return existsSync(absoluto) ? readFileSync(absoluto, 'utf8') : null;
+  return lerSeExiste(join(RAIZ_APP, ...caminho.split('/')));
 };
 
 /** A non-relative specifier as a source path the walk enters too, or `null` to leave it external. */
@@ -283,9 +314,7 @@ const PREFIXO_CORE = '@delfrance/core/';
 /** Its `exports` map, read from its manifest: `./wire` → `./src/wire/index.ts`. */
 const EXPORTACOES_DO_CORE = z
   .object({ exports: z.record(z.string(), z.string()) })
-  .parse(
-    JSON.parse(readFileSync(join(RAIZ_REPO, 'packages', 'core', 'package.json'), 'utf8')),
-  ).exports;
+  .parse(JSON.parse(lerArquivo(join(RAIZ_REPO, 'packages', 'core', 'package.json')))).exports;
 
 /**
  * `@delfrance/core/<sub>` → its source file, relative to the APP root, so the
@@ -306,8 +335,19 @@ const ehDePacote = (arquivo: string) => arquivo.startsWith('../');
  * `//` or a regex literal cannot fool it the way a hand-rolled stripper could.
  */
 function semComentarios(texto: string): string {
-  const fonte = ts.createSourceFile('x.ts', texto, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
-  return ts.createPrinter({ removeComments: true }).printFile(fonte);
+  let codigo = SEM_COMENTARIOS.get(texto);
+  if (codigo === undefined) {
+    const fonte = ts.createSourceFile(
+      'x.ts',
+      texto,
+      ts.ScriptTarget.Latest,
+      false,
+      ts.ScriptKind.TS,
+    );
+    codigo = ts.createPrinter({ removeComments: true }).printFile(fonte);
+    SEM_COMENTARIOS.set(texto, codigo);
+  }
+  return codigo;
 }
 
 /**
@@ -371,6 +411,8 @@ const NOMES_DO_CONTEXTO_DE_ESCRITA = /\b(criarClienteEscritaLi|loadLojaIntegrada
  * so the walk follows every module the code can load.
  */
 function semImportacoesDeTipo(texto: string): string {
+  const guardado = SEM_IMPORTACOES_DE_TIPO.get(texto);
+  if (guardado !== undefined) return guardado;
   const fonte = ts.createSourceFile('x.ts', texto, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
   let saida = texto;
   for (const s of [...fonte.statements].reverse()) {
@@ -379,6 +421,7 @@ function semImportacoesDeTipo(texto: string): string {
       (ts.isExportDeclaration(s) && s.isTypeOnly);
     if (soDeTipo) saida = saida.slice(0, s.getStart(fonte)) + saida.slice(s.getEnd());
   }
+  SEM_IMPORTACOES_DE_TIPO.set(texto, saida);
   return saida;
 }
 
@@ -1151,7 +1194,7 @@ describe('lib/lojaIntegrada layout', () => {
 
   it('only core/respond.ts imports next/*, and nothing imports the @/ alias', () => {
     for (const arquivo of fontes) {
-      const texto = readFileSync(arquivo, 'utf8');
+      const texto = lerArquivo(arquivo);
       const importaNext = /from 'next(\/[^']*)?'/.test(texto);
       expect(importaNext, rel(arquivo)).toBe(rel(arquivo) === 'core/respond.ts');
       expect(/from '@\//.test(texto), rel(arquivo)).toBe(false);
@@ -1160,7 +1203,7 @@ describe('lib/lojaIntegrada layout', () => {
 
   it('reads no process.env', () => {
     for (const arquivo of fontes) {
-      expect(readFileSync(arquivo, 'utf8'), rel(arquivo)).not.toContain('process.env');
+      expect(lerArquivo(arquivo), rel(arquivo)).not.toContain('process.env');
     }
   });
 
@@ -1215,10 +1258,10 @@ describe('lib/lojaIntegrada layout', () => {
 
   it('the observer seam: only criarObservadorLi(…) is handed to the package, and only log.ts names the raw event', () => {
     const fontes = arquivosTs(RAIZ_APP).filter((p) => !ehTeste(p));
-    const violacoes = fontes.flatMap((p) => violacoesDoSeam(relApp(p), readFileSync(p, 'utf8')));
+    const violacoes = fontes.flatMap((p) => violacoesDoSeam(relApp(p), lerArquivo(p)));
     expect(violacoes).toEqual([]);
     // Anti-vacuity: the four wired sites exist, and the logger itself is exempt.
-    const sites = fontes.filter((p) => readFileSync(p, 'utf8').includes(SEAM_OK)).map(relApp);
+    const sites = fontes.filter((p) => lerArquivo(p).includes(SEAM_OK)).map(relApp);
     expect(sites.sort()).toEqual([
       'app/api/marketplace/loja-integrada/conta/[id]/credencial/route.ts',
       'app/api/marketplace/loja-integrada/conta/[id]/credencial/validade/route.ts',
@@ -2196,15 +2239,14 @@ describe('lib/lojaIntegrada layout', () => {
   });
 
   it('scripts/ is typechecked and linted: the tsconfig includes **/*.ts, the ESLint config ignores nothing of it', () => {
-    const tsconfig = readFileSync(join(RAIZ_APP, 'tsconfig.json'), 'utf8');
+    const tsconfig = lerArquivo(join(RAIZ_APP, 'tsconfig.json'));
     expect(tsconfig).toContain('"**/*.ts"');
-    expect(readFileSync(join(RAIZ_APP, 'eslint.config.mjs'), 'utf8')).not.toMatch(/\bignores\b/);
+    expect(lerArquivo(join(RAIZ_APP, 'eslint.config.mjs'))).not.toMatch(/\bignores\b/);
     expect(existsSync(join(RAIZ_APP, 'scripts', 'sanitizar.ts'))).toBe(true);
   });
 
   it('the committed corpus keeps its .prettierignore and .gitattributes lines', () => {
-    const linhas = (arquivo: string) =>
-      readFileSync(join(RAIZ_REPO, arquivo), 'utf8').split(/\r?\n/);
+    const linhas = (arquivo: string) => lerArquivo(join(RAIZ_REPO, arquivo)).split(/\r?\n/);
     expect(linhas('.prettierignore')).toContain(LINHA_WIRE_PRETTIER);
     expect(linhas('.gitattributes')).toContain(LINHA_WIRE_ATRIBUTOS);
   });
@@ -2214,16 +2256,14 @@ describe('lib/lojaIntegrada layout', () => {
     const arquivos = arquivosTs(RAIZ_APP);
     expect(arquivos.length).toBeGreaterThan(20);
     for (const arquivo of arquivos) {
-      expect(readFileSync(arquivo, 'utf8').includes(palavra), relative(RAIZ_APP, arquivo)).toBe(
-        false,
-      );
+      expect(lerArquivo(arquivo).includes(palavra), relative(RAIZ_APP, arquivo)).toBe(false);
     }
   });
 
   it('the stock plan’s zero option has ONE caller: the publish’s stock step', () => {
     const opcao = 'zeroSeNuncaTeveEstoque';
     const fontes = arquivosTs(RAIZ_APP).filter((p) => !ehTeste(p));
-    const comOpcao = fontes.filter((p) => readFileSync(p, 'utf8').includes(opcao)).map(relApp);
+    const comOpcao = fontes.filter((p) => lerArquivo(p).includes(opcao)).map(relApp);
     expect(comOpcao.sort()).toEqual([
       'lib/lojaIntegrada/anuncio/publicacaoFilho.ts',
       'lib/lojaIntegrada/estoque/planoEstoqueLi.ts',
@@ -2231,10 +2271,10 @@ describe('lib/lojaIntegrada layout', () => {
     ]);
     // Exactly once in the publish's stock step.
     const publicacao = join(RAIZ_APP, 'lib/lojaIntegrada/anuncio/publicacaoFilho.ts');
-    expect(readFileSync(publicacao, 'utf8').split(opcao)).toHaveLength(2);
+    expect(lerArquivo(publicacao).split(opcao)).toHaveLength(2);
     // A dependency, never a payload field: no task schema names it.
     for (const tarefa of ['tarefaEstoqueLojaIntegrada.ts', 'tarefaPrecoLojaIntegrada.ts']) {
-      const texto = readFileSync(join(RAIZ_REPO, 'packages', 'schemas', 'src', tarefa), 'utf8');
+      const texto = lerArquivo(join(RAIZ_REPO, 'packages', 'schemas', 'src', tarefa));
       expect(texto, tarefa).not.toContain(opcao);
     }
   });

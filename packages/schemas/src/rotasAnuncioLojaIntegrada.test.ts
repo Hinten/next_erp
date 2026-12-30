@@ -184,6 +184,7 @@ describe('the answers drop what they do not know, at every level', () => {
         skuIncerto: null,
         ficha: FICHA,
         fichaEm: null,
+        fichaEnviadaEm: 7,
         url: null,
         atualizadoEm: null,
         vinculos: [{ produtoId: 'prod-a', tipo: 'tipo-de-amanha', idLi: null, removido: false }],

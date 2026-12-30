@@ -503,7 +503,7 @@ statically and the round trip uses a no-delay topic. Also uncovered: the nested
 `functions/` **Firestore triggers** (the lane loads them but drives none), composite
 **index declaration** (the emulator
 auto-creates them; that is guard C/D in `notificationGuardrails.test.ts` — the staging suite
-observes READINESS for the #1200 audit's two queries only), Firestore
+observes READINESS for the #1200 audit's two queries and the price job's anchors page only), Firestore
 rules (the Admin SDK bypasses them — `ci-rules.yml` owns those), the Enterprise Pipelines
 API (the emulator is Standard edition and still exposes `db.pipeline()`), and the ML API
 itself. ML has **no sandbox** and its `refresh_token` is single-use and rotating, so no
@@ -1088,7 +1088,10 @@ does go out has them stripped by `buildUserProductItemPayload`, which THROWS on 
 update without a classification. A failed read fails the publish — it is never
 "no grouping". A member ML returns with no `family_id` gets the structural floor
 only. Members being CREATED are unaffected (`POST /items` is not part of the
-change). ⚠️ Not yet done: routing a real edit through
+change). ⚠️ The member's own AXES compare with `mesmoValorDeEixo`, which also accepts
+the importer's loose spellings ("Azul Marinho" ≡ ML's "Azul-marinho"): the ERP side is a
+shared option's name, not an edit. Marca and modelo stay strict. The MCP's
+`propor_anuncio` refuses the same edit up front, from `agrupamento` in `mcpPreflight.ts`. ⚠️ Not yet done: routing a real edit through
 `PUT /user-products-families/{id}` (PARENT_PK) and `…/user-products` (CHILD_PK /
 custom — asynchronous, every member in the body, `family_id.collision` possible);
 ML asks for that to be validated with a test user first. Stock and price senders

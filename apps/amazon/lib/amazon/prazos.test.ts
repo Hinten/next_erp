@@ -8,6 +8,8 @@ import {
   PRAZO_ENFILEIRAMENTO_RECEPTOR_MS,
   PRAZO_PERSISTENCIA_RECEPTOR_MS,
 } from './notificacoes/receptor';
+import { PRAZO_LEITURA_AO_VIVO_MS } from './anunciosAoVivo/corpoAnunciosAoVivo';
+import { ESPERA_DA_VEZ_AO_VIVO_MS } from './anunciosAoVivo/vezAoVivo';
 
 /**
  * The OAuth routes must fit inside this backend's request ceiling.
@@ -30,7 +32,7 @@ const MARGEM_MS = 30_000;
 const APP_DIR = path.resolve(__dirname, '../..');
 const TIMEOUT_SECONDS_LINHA = /^\s*timeoutSeconds\s*:\s*(\d+)\s*(?:#.*)?$/;
 
-/** The label route (step 15, PR 15-d), and its body: the one route whose body reaches Amazon. */
+/** The label route (step 15, PR 15-d), and its body, which reaches Amazon. */
 const ROTA_ETIQUETA = 'app/api/marketplace/amazon/etiqueta/route.ts';
 const CORPO_DA_ETIQUETA = 'lib/amazon/agendamento/etiquetaAmazon.ts';
 
@@ -58,8 +60,8 @@ const SELECAO_MANUAL = 'lib/amazon/listings/selecaoManual.ts';
 
 /**
  * The two link routes (step 9, PR 9-a) — the conta screen's SKU link and the order line's
- * link —, and their ONE body: besides the label route's, the one body that reaches Amazon
- * (the conta's live listing: a search, then one listing read on a miss; never a write).
+ * link —, and their ONE body, which reaches Amazon too (the conta's live listing: a search,
+ * then one listing read on a miss; never a write).
  */
 const ROTAS_DE_VINCULO = [
   'app/api/marketplace/amazon/vincular/route.ts',
@@ -81,13 +83,21 @@ const SERVICO_DE_DEFINICOES = 'lib/amazon/definicoes/obterDefinicao.ts';
 const CLIENTE_DE_DEFINICOES = 'lib/amazon/definicoes/clienteDefinicoes.ts';
 
 /**
+ * The listing editor's live read (step 11, PR 11-e2) and its body: reads only, through the
+ * context (searches, then one listing read per SKU a search missed), one request at a time.
+ */
+const ROTA_AO_VIVO = 'app/api/marketplace/amazon/anuncios-ao-vivo/route.ts';
+const CORPO_AO_VIVO = 'lib/amazon/anunciosAoVivo/corpoAnunciosAoVivo.ts';
+
+/**
  * The routes, and how many code exchanges each may make: status / start /
  * callback / the NF-e re-drive (step 14, PR 14-d — ZERO Amazon calls of any
  * kind, below) / the label route (step 15, PR 15-d — through its body, never an
  * exchange: a stale token's refresh is the context's) / the manual stock push
  * (step 12, PR 12-g — ZERO Amazon calls of any kind, below) / the two link routes
  * (step 9, PR 9-a — two reads through their body, never an exchange) / the two definition
- * routes (step 10, PR 10-c2 — reads through their body's service, never an exchange).
+ * routes (step 10, PR 10-c2 — reads through their body's service, never an exchange) / the
+ * live read (step 11, PR 11-e2 — reads through its body, never an exchange).
  */
 const ROTAS: readonly (readonly [string, number])[] = [
   ['app/api/marketplace/amazon/conta/[id]/route.ts', 0],
@@ -102,6 +112,8 @@ const ROTAS: readonly (readonly [string, number])[] = [
   ...ROTAS_DE_VINCULO.map((rota) => [rota, 0] as const),
   // The two definition routes (step 10, PR 10-c2 — reads only, through the service, below).
   ...ROTAS_DE_DEFINICAO.map((rota) => [rota, 0] as const),
+  // The live read (step 11, PR 11-e2 — reads only, through the context, below).
+  [ROTA_AO_VIVO, 0],
   // Manual imports enqueue or read a receipt. The reads worker calls Amazon.
   ['app/api/marketplace/amazon/importar-pedido/route.ts', 0],
   ['app/api/marketplace/amazon/importar-pedido/status/route.ts', 0],
@@ -111,8 +123,8 @@ const ROTAS: readonly (readonly [string, number])[] = [
 ];
 
 /**
- * The bodies of the other ROTAS (all but the label route's, the link routes' and the
- * definition routes'): none calls the context or the scheduling run. The definition routes'
+ * The bodies of the other ROTAS (all but the label route's, the link routes', the definition
+ * routes' and the live read's): none calls the context or the scheduling run. The definition routes'
  * body is left out on purpose: it names no context itself, but its service loads one.
  */
 const CORPOS_SEM_CONTEXTO = [
@@ -195,7 +207,7 @@ describe('the OAuth routes fit inside the backend ceiling', () => {
   });
 
   it(
-    'status / start / callback / re-drive / label / stock push / links / definitions make 0 / 0 / 1 / 0 / 0 / 0 / 0 / 0 code exchanges, and no route ever refreshes',
+    'status / start / callback / re-drive / label / stock push / links / definitions / live read make 0 / 0 / 1 / 0 / 0 / 0 / 0 / 0 / 0 code exchanges, and no route ever refreshes',
     { timeout: 30_000 },
     () => {
       for (const [arquivo, trocas] of ROTAS) {
@@ -208,14 +220,15 @@ describe('the OAuth routes fit inside the backend ceiling', () => {
         expect(contar(ler(corpo), 'trocarCodigoAutorizacao('), corpo).toBe(0);
         expect(contar(ler(corpo), 'trocarRefreshToken('), corpo).toBe(0);
       }
-      // Neither do the label route's body, the link routes' body, nor the definition routes'
-      // body, its service and its client (step 10).
+      // Neither do the label route's body, the link routes' body, the definition routes'
+      // body, its service and its client (step 10), nor the live read's body (step 11).
       for (const corpo of [
         CORPO_DA_ETIQUETA,
         CORPO_DAS_ROTAS_DE_VINCULO,
         CORPO_DAS_ROTAS_DE_DEFINICAO,
         SERVICO_DE_DEFINICOES,
         CLIENTE_DE_DEFINICOES,
+        CORPO_AO_VIVO,
       ]) {
         expect(contar(ler(corpo), 'trocarCodigoAutorizacao('), corpo).toBe(0);
         expect(contar(ler(corpo), 'trocarRefreshToken('), corpo).toBe(0);
@@ -228,12 +241,14 @@ describe('the OAuth routes fit inside the backend ceiling', () => {
     { timeout: 30_000 },
     () => {
       const rotas = ROTAS.map(([arquivo]) => arquivo).filter((a) => a.startsWith('app/'));
-      expect(rotas).toHaveLength(16);
+      expect(rotas).toHaveLength(17);
       expect(rotas).toContain(ROTA_ENVIO_MANUAL_ESTOQUE);
       expect(rotas).toContain(ROTA_ETIQUETA);
       expect(rotas).toEqual(expect.arrayContaining([...ROTAS_DE_VINCULO]));
       expect(rotas).toEqual(expect.arrayContaining([...ROTAS_DE_DEFINICAO]));
       expect(CORPOS_SEM_CONTEXTO).not.toContain(CORPO_DAS_ROTAS_DE_DEFINICAO);
+      expect(rotas).toContain(ROTA_AO_VIVO);
+      expect(CORPOS_SEM_CONTEXTO).not.toContain(CORPO_AO_VIVO);
       for (const arquivo of rotas) {
         expect(ler(arquivo), arquivo).not.toMatch(
           /loadAmazonContext|criarClienteSpApi|criarClienteEscritaSpApi|executarAgendamentoAmazon|fetch\(/,
@@ -250,6 +265,13 @@ describe('the OAuth routes fit inside the backend ceiling', () => {
       expect(contar(vinculo, 'loadAmazonContext(')).toBe(1);
       expect(contar(vinculo, 'executarAgendamentoAmazon(')).toBe(0);
       expect(vinculo).not.toMatch(
+        /criarClienteSpApi|criarClienteEscritaSpApi|executarEscritaAmazon|executarLoteEscritaAmazon|fetch\(/,
+      );
+      // The live read's body: ONE context load per request, never the run, a client or a write.
+      const aoVivo = ler(CORPO_AO_VIVO);
+      expect(contar(aoVivo, 'loadAmazonContext(')).toBe(1);
+      expect(contar(aoVivo, 'executarAgendamentoAmazon(')).toBe(0);
+      expect(aoVivo).not.toMatch(
         /criarClienteSpApi|criarClienteEscritaSpApi|executarEscritaAmazon|executarLoteEscritaAmazon|fetch\(/,
       );
       // The definition routes' body: no context of its own, ONE through the service per
@@ -493,6 +515,46 @@ describe('the definition routes’ worst case fits the backend ceiling', () => {
     // The two reads, each inside ONE forced-refresh-once wrapper; the download outside any.
     expect(contar(cliente, 'executarComRenovacaoUnica(')).toBe(2);
     expect(contar(cliente, 'baixarEsquemaDefinicaoAmazon(')).toBe(1);
+  });
+});
+
+/**
+ * The listing editor's live read (step 11, PR 11-e2) runs inside ONE request on this backend
+ * too. It writes nothing, so a request the PLATFORM cuts loses only its answer.
+ *
+ * Its number of calls is not fixed (a listing read per SKU the search missed), so its own clock
+ * bounds it: the wait for the turn, then the time in which a call may START, then the last call
+ * started, read off the package's deadlines: at the worst it finds a stale token, and then falls
+ * under the reads' forced-refresh-once rule. The wait is bounded by itself, not by what the other
+ * requests do. The context's own reads are inside the 45 s; the last call's Firestore work (the
+ * credential read of each request, a refreshed token's write, the aviso's resolve) is the margin's.
+ */
+describe('the live listing read’s worst case fits the backend ceiling', () => {
+  const ultimaChamadaMs =
+    PRAZO_AMAZON_MS.lwa + // the stale token's refresh
+    PRAZO_AMAZON_MS.leitura + // the search, or one listing read
+    PRAZO_AMAZON_MS.lwa + // its forced refresh
+    PRAZO_AMAZON_MS.leitura; // the same call again
+  const piorCasoAoVivoMs = ESPERA_DA_VEZ_AO_VIVO_MS + PRAZO_LEITURA_AO_VIVO_MS + ultimaChamadaMs;
+
+  it(
+    '★ worst case + 30 s ≤ the smallest ceiling, anchored at [145 000 ms, 300 s]',
+    { timeout: 30_000 },
+    () => {
+      const tetoS = tetoDoBackendS();
+      expect(piorCasoAoVivoMs + MARGEM_MS).toBeLessThanOrEqual(tetoS * 1000);
+      // ÂNCORA: a longer wait, clock or deadline, or a lower pin, moves this pair on purpose,
+      // and the web client's own deadline must then be looked at.
+      expect([piorCasoAoVivoMs, tetoS]).toEqual([145_000, 300]);
+    },
+  );
+
+  // The order (the turn, then the clock, then the context) is `corpoAnunciosAoVivo.test.ts`'s.
+  it('the body has ONE turn, ONE clock and ONE batched read', () => {
+    const corpo = ler(CORPO_AO_VIVO);
+    expect(contar(corpo, 'lerListingsEmLoteAmazon(')).toBe(1);
+    expect(contar(corpo, 'deps.agora() + PRAZO_LEITURA_AO_VIVO_MS')).toBe(1);
+    expect(contar(corpo, 'comVezAoVivo(')).toBe(1);
   });
 });
 

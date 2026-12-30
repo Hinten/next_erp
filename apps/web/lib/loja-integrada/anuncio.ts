@@ -15,6 +15,7 @@ import {
   type CorpoAnuncioStatusLi,
   type CorpoDesvincularLi,
   ESTADO_ANUNCIO_LI,
+  type FichaAnuncioLi,
   isHttpUrl,
   MENSAGEM_INICIO_ANUNCIO_LI,
   MODO_LI,
@@ -33,6 +34,8 @@ export const CODIGOS_CERTOS_ANUNCIO_LI: ReadonlySet<string> = new Set<string>([
   CODIGO_ERRO_LI.anuncioDesligado,
   CODIGO_ERRO_LI.chamadasDesligadas,
   CODIGO_ERRO_LI.tarefasDesligadas,
+  // The card was saved and no job runs.
+  CODIGO_ERRO_LI.anuncioNaoIniciado,
   // An unlink that stopped halfway says so in its own sentence.
   CODIGO_ERRO_LI.anuncioEmConflito,
   CODIGO_ERRO_LI.anuncioIlegivel,
@@ -77,7 +80,7 @@ export function principalLi(card: RespostaAnuncioLi): VinculoDoCartaoLi {
 }
 
 /** Whether any item still has a link, a broken one included. */
-function temVinculoLi(card: RespostaAnuncioLi): boolean {
+export function temVinculoLi(card: RespostaAnuncioLi): boolean {
   return card.vinculos.some((v) => !ehNovoLi(v.tipo));
 }
 
@@ -235,8 +238,8 @@ function situacaoParadaLi(
     return situacao(
       'Oculto na loja',
       'yellow',
-      'O primeiro envio não terminou de mostrar o produto. Marque «Mostrar na loja quando terminar» ' +
-        'e clique em Enviar.',
+      'O primeiro envio não terminou de mostrar o produto. Clique em Enviar com «Mostrar na loja ' +
+        'quando terminar» marcado.',
     );
   }
   if (card.pausado) {
@@ -254,7 +257,8 @@ function situacaoParadaLi(
       ? situacao('Concluído', 'gray', 'Em modo de teste, preço e estoque não são enviados.')
       : situacao(palavras.concluido, 'green');
   }
-  return situacao('Vinculado', 'gray', 'Este produto já existe na loja.');
+  const conferir = modoAbertoLi(card.modo) ? 'Confira a ficha antes do primeiro envio.' : null;
+  return situacao('Vinculado', 'gray', frases('Este produto já existe na loja.', conferir));
 }
 
 /**
@@ -307,38 +311,104 @@ export function acaoVisivelLi(acao: AcaoDoCartaoLi, card: RespostaAnuncioLi): bo
   return acao === ACAO_ANUNCIO_LI.pausar && card.emAndamento;
 }
 
+/** What stops every click, the valve's word counting only where `pelaValvula`. */
+function motivoDeTodosLi(card: RespostaAnuncioLi, pelaValvula: boolean): string | null {
+  if (pelaValvula && !modoAbertoLi(card.modo)) return MENSAGEM_ANUNCIOS_DESLIGADOS_LI;
+  return card.codigo === CODIGO_ANUNCIO_ILEGIVEL_LI ? REGISTRO_ILEGIVEL : null;
+}
+
+/** Whether no Enviar could leave now, whatever the page holds. */
+export function envioBloqueadoLi(card: RespostaAnuncioLi): boolean {
+  return motivoDeTodosLi(card, true) !== null || card.emAndamento;
+}
+
 /**
  * Why a click would surely be refused, the first reason; `null`: the button is on. Whatever is less
  * sure is the server's to decide. A Pausar takes a running job over, and like a Reativar it looks at
  * the main product's link alone: a variation's problem never keeps a product on sale.
  */
 export function motivoDesligadoLi(acao: AcaoDoCartaoLi, card: RespostaAnuncioLi): string | null {
-  const fechado = !modoAbertoLi(card.modo);
-  const ilegivel = card.codigo === CODIGO_ANUNCIO_ILEGIVEL_LI;
   if (acao === 'desvincular') {
-    if (DESVINCULAR_SEGUE_A_VALVULA && fechado) return MENSAGEM_ANUNCIOS_DESLIGADOS_LI;
-    if (ilegivel) return REGISTRO_ILEGIVEL;
-    return card.emAndamento ? ESPERE : null;
+    return motivoDeTodosLi(card, DESVINCULAR_SEGUE_A_VALVULA) ?? (card.emAndamento ? ESPERE : null);
   }
-  if (fechado) return MENSAGEM_ANUNCIOS_DESLIGADOS_LI;
-  if (ilegivel) return REGISTRO_ILEGIVEL;
+  const deTodos = motivoDeTodosLi(card, true);
+  if (deTodos !== null) return deTodos;
   if (card.emAndamento) {
     if (acao === ACAO_ANUNCIO_LI.reativar) return ESPERE;
     if (card.acao === ACAO_ANUNCIO_LI.pausar) return 'A pausa já está em andamento.';
   }
   if (temProblemaLi(principalLi(card).tipo)) return DESVINCULE_ANTES;
   return acao === ACAO_ANUNCIO_LI.reativar && !card.primeiraTerminada
-    ? 'O primeiro envio não terminou. Marque «Mostrar na loja quando terminar» e clique em Enviar.'
+    ? 'O primeiro envio não terminou. Clique em Enviar com «Mostrar na loja quando terminar» marcado.'
     : null;
+}
+
+/**
+ * The same for the Enviar, which also waits for the page. It never takes a running job over.
+ *
+ * ⚠️ Nobody else asks about `usado`: without an answer the product would be created as a new one.
+ */
+export function motivoDoEnviarDesligadoLi(
+  card: RespostaAnuncioLi,
+  pagina: {
+    /** Somebody changed the card under what was typed. */
+    readonly emConflito: boolean;
+    /** The answer on screen. */
+    readonly usado: boolean | null;
+    /** The product itself has unsaved changes. */
+    readonly produtoSujo: boolean;
+  },
+): string | null {
+  const deTodos = motivoDeTodosLi(card, true);
+  if (deTodos !== null) return deTodos;
+  if (card.emAndamento) return ESPERE;
+  if (pagina.emConflito) return 'Escolha acima qual ficha vale.';
+  if (ehNovoLi(principalLi(card).tipo) && pagina.usado === null) {
+    return 'Responda se o produto é usado.';
+  }
+  return pagina.produtoSujo ? 'Salve o produto antes: o envio usa o que está salvo.' : null;
 }
 
 /* -------------------------------------------------------------------------- */
 /*                              After a click                                  */
 /* -------------------------------------------------------------------------- */
 
+/** A card with nothing to say of a job that ended. */
+const SEM_ACHADOS = {
+  codigo: null,
+  codigoDe: null,
+  mensagem: null,
+  problemas: [],
+  avisos: [],
+} satisfies Partial<RespostaAnuncioLi>;
+
 /**
- * The card once the backend queued a Pausar or a Reativar: a read that fails right after it must not
- * leave the old situation on screen, nor stop the reading. An open Enviar error outlives the click;
+ * The card once the backend started an Enviar: what that start itself stored, one stamp for the
+ * card and the job. A read that fails right after it must not leave the old situation on screen, nor
+ * stop the reading.
+ */
+export function cartaoComEnvioIniciadoLi(
+  card: RespostaAnuncioLi,
+  salva: { readonly ficha: FichaAnuncioLi; readonly fichaEm: number },
+): RespostaAnuncioLi {
+  return {
+    ...card,
+    ...SEM_ACHADOS,
+    ficha: salva.ficha,
+    fichaEm: salva.fichaEm,
+    fichaEnviadaEm: salva.fichaEm,
+    emAndamento: true,
+    estado: ESTADO_ANUNCIO_LI.executando,
+    acao: ACAO_ANUNCIO_LI.enviar,
+    atualizadoEm: salva.fichaEm,
+    progresso: null,
+    // The backend names the uncertain create only while no job runs.
+    skuIncerto: null,
+  };
+}
+
+/**
+ * The same for a Pausar or a Reativar the backend queued. An open Enviar error outlives the click;
  * any other end was of an older action.
  */
 export function cartaoComStatusIniciadoLi(
@@ -348,13 +418,7 @@ export function cartaoComStatusIniciadoLi(
   const enviarAberto = card.codigoDe === ACAO_ANUNCIO_LI.enviar && card.codigo !== null;
   return {
     ...card,
-    ...(!enviarAberto && {
-      codigo: null,
-      codigoDe: null,
-      mensagem: null,
-      problemas: [],
-      avisos: [],
-    }),
+    ...(!enviarAberto && SEM_ACHADOS),
     emAndamento: true,
     estado: ESTADO_ANUNCIO_LI.executando,
     acao,
@@ -380,7 +444,7 @@ export function semVinculoNoAlvoLi(
 export function aposAcaoIncertaLi(
   antes: RespostaAnuncioLi,
   depois: RespostaAnuncioLi | null,
-  acao: CorpoAnuncioStatusLi['acao'],
+  acao: AcaoAnuncioLi,
 ): string | null {
   const comecou =
     depois !== null &&

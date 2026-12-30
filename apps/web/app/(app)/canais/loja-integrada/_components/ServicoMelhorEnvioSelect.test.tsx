@@ -30,7 +30,8 @@ const LISTA = {
 
 function renderSelect(props: Partial<Parameters<typeof ServicoMelhorEnvioSelect>[0]> = {}) {
   const onChange = vi.fn();
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // `retryDelay` too: the hook sets its own `retry`, which this default cannot switch off.
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } });
   const view = render(
     <QueryClientProvider client={qc}>
       <MantineTestProvider>
@@ -84,9 +85,7 @@ describe('ServicoMelhorEnvioSelect', () => {
   it('NEAR-MISS: any other freight failure is retried once, then degrades the same way', async () => {
     h.servicos.mockRejectedValue(new FreightServerError('Erro no Melhor Envio', 502, null));
     renderSelect();
-    expect(
-      await screen.findByText(/Erro no Melhor Envio/, undefined, { timeout: 5000 }),
-    ).toBeTruthy();
+    expect(await screen.findByText(/Erro no Melhor Envio/)).toBeTruthy();
     expect(entrada().disabled).toBe(true);
     expect(h.servicos).toHaveBeenCalledTimes(2);
   });

@@ -1,6 +1,14 @@
 'use client';
 
-import { type MouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Fragment,
+  type MouseEvent,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useLocalStorage } from '@mantine/hooks';
@@ -93,9 +101,10 @@ import {
 } from './useTableUrlState';
 import { renderCell } from './cell-renderers';
 import { resolvePresetFilters, type TablePresetFilter } from './presetFilters';
-import { rankedCursor, useRankedRows, type RankedFilter, type RankedResult } from './useRankedRows';
+import { rankedCursor, useRankedRows, useRankings, type RankedFilter } from './useRankedRows';
 
 const NO_PRESETS: readonly TablePresetFilter[] = [];
+const NO_RANKINGS: readonly never[] = [];
 
 /**
  * Trailing debounce before a scroll offset is persisted. Long enough that a
@@ -360,8 +369,12 @@ export interface TableViewProps<S extends ZodObject<ZodRawShape>> {
   basePredicate?: QueryPredicate;
   /** Named URL filters, validated and applied server-side on both transports. */
   presetFilters?: readonly TablePresetFilter[];
-  /** External ranking, applied before pagination. Its key belongs to URL state only. */
-  rankedFilter?: RankedFilter<z.infer<S>>;
+  /**
+   * External rankings, applied before pagination. Their keys belong to URL state
+   * only. The FIRST active one orders the rows; every other active one only
+   * restricts them, so put the one whose order matters most first.
+   */
+  rankedFilters?: readonly RankedFilter<z.infer<S>>[];
 
   /**
    * Opt-in free-text search box, rendered above the table and owned by this
@@ -544,7 +557,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   extraFilters,
   basePredicate,
   presetFilters = NO_PRESETS,
-  rankedFilter,
+  rankedFilters = NO_RANKINGS,
   search: searchConfig,
   queryOverride,
   actionsPanel,
@@ -658,24 +671,14 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     () => [
       ...descriptors.map((d) => ({ ...d, smart: fieldOverrides[d.key]?.textFilter?.smart })),
       ...virtualFilterFields,
-      ...(rankedFilter
-        ? [
-            {
-              key: rankedFilter.key,
-              kind: 'string' as const,
-              label: rankedFilter.label,
-              preset: true,
-            },
-          ]
-        : []),
-      ...presetFilters.map((p) => ({
+      ...[...rankedFilters, ...presetFilters].map((p) => ({
         key: p.key,
         kind: 'string' as const,
         label: p.label,
         preset: true,
       })),
     ],
-    [descriptors, virtualFilterFields, presetFilters, fieldOverrides, rankedFilter],
+    [descriptors, virtualFilterFields, presetFilters, fieldOverrides, rankedFilters],
   );
 
   // Every field a sort may name — what a `?sort=` arriving in the URL (or the
@@ -738,11 +741,10 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   // ceilings — `MAX_PAGES` to the URL, the lower `MAX_RESTORED_PAGES` to what the
   // sticky memory offers unasked.
   const effectiveLimit = resolvedPageSize * pages;
-  const [published, publish] = useState<RankedResult<z.infer<S>> | null>(null);
-  const rankKey = rankedFilter?.key;
-  const rankValue = rankKey ? filters[rankKey]?.value : undefined;
-  const ranked = typeof rankValue === 'string';
-  const ranking = ranked && published?.value === rankValue ? published : null;
+  const { ranked, ranking, rankKeys, rankValueOf, publisherOf } = useRankings(
+    rankedFilters,
+    filters,
+  );
 
   // A term whose match cannot be expressed as a filter on this collection is
   // resolved to a candidate id list first — see the `search.resolveIds` prop.
@@ -835,9 +837,11 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
       }
     }
     for (const preset of presetFilters) out[preset.key] = preset.formatValue;
-    if (rankedFilter) out[rankedFilter.key] = (v) => rankedFilter.formatValue(String(v));
+    for (const ranking of rankedFilters) {
+      out[ranking.key] = (v) => ranking.formatValue(String(v));
+    }
     return out;
-  }, [virtualColumns, presetFilters, rankedFilter]);
+  }, [virtualColumns, presetFilters, rankedFilters]);
 
   // Everything currently narrowing the list, as chips. Labels resolve exactly
   // the way the column HEADER resolves them — a relabelled column whose chip
@@ -964,13 +968,13 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     const presetKeys = new Set(presetFilters.map((p) => p.key));
     const active = Object.fromEntries(
       Object.entries(filters).filter(
-        ([k]) => k !== rankKey && !subLookupKeys.has(k) && !presetKeys.has(k),
+        ([k]) => !rankKeys.includes(k) && !subLookupKeys.has(k) && !presetKeys.has(k),
       ),
     );
     if (smartColumn && columnFallback) active[smartColumn] = columnFallback;
     return active;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fallbacks derive from filtersSerial
-  }, [filtersSerial, subLookupKeys, presetFilters, smartColumn, stageIndex, rankKey]);
+  }, [filtersSerial, subLookupKeys, presetFilters, smartColumn, stageIndex, rankKeys]);
   const resolvedPresets = useMemo(
     () => resolvePresetFilters(presetFilters, filters),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- serialized filter values
@@ -1972,20 +1976,15 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
       const virtual = virtualByKey.get(key);
       if (virtual) out.push({ kind: 'virtual', column: virtual });
     }
-    if (ranking && rankedFilter) {
+    // Backwards, so that two rankings after the same column keep their order.
+    for (const { afterColumn, columns } of [...(ranking?.columns ?? [])].reverse()) {
       const index = out.findIndex(
-        (col) =>
-          (col.kind === 'virtual' ? col.column.key : col.descriptor.key) ===
-          rankedFilter.afterColumn,
+        (col) => (col.kind === 'virtual' ? col.column.key : col.descriptor.key) === afterColumn,
       );
-      out.splice(
-        index + 1,
-        0,
-        ...ranking.columns.map((column) => ({ kind: 'virtual' as const, column })),
-      );
+      out.splice(index + 1, 0, ...columns.map((column) => ({ kind: 'virtual' as const, column })));
     }
     return out;
-  }, [visibleKeysArr, descriptors, virtualColumns, fieldOverrides, ranking, rankedFilter]);
+  }, [visibleKeysArr, descriptors, virtualColumns, fieldOverrides, ranking]);
 
   /**
    * A `rowLinkColumn` that can never render is otherwise SILENT — the row still
@@ -2369,15 +2368,23 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
                 />
               )}
 
-          {rankedFilter?.renderControl({
-            value: ranked ? rankValue : undefined,
-            onChange: (value) =>
-              setColumnFilter(
-                rankedFilter.key,
-                value === undefined ? undefined : { op: 'eq', value },
-              ),
-            publish,
-          })}
+          {rankedFilters.length > 0 && (
+            <Group gap="sm" align="flex-start">
+              {rankedFilters.map((ranking) => (
+                <Fragment key={ranking.key}>
+                  {ranking.renderControl({
+                    value: rankValueOf(ranking.key),
+                    onChange: (value) =>
+                      setColumnFilter(
+                        ranking.key,
+                        value === undefined ? undefined : { op: 'eq', value },
+                      ),
+                    publish: publisherOf(ranking.key),
+                  })}
+                </Fragment>
+              ))}
+            </Group>
+          )}
           <ActiveFilters
             chips={activeFilterChips}
             onRemove={(key) =>

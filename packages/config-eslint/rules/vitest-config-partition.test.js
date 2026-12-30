@@ -362,8 +362,19 @@ function restaurarEnv(/** @type {Record<string, string | undefined>} */ antes) {
 }
 
 /**
+ * `files`, each repeated once PER PROJECT that collects it. A config that splits
+ * its suite across `projects` (node vs jsdom) runs a file matched by two of them
+ * twice, so it must read as two collectors: a plain `some()` would call it one.
+ * @param {readonly string[]} files
+ * @param {readonly ((file: string) => boolean)[]} projetos one matcher per project
+ */
+export function coletasPorProjeto(files, projetos) {
+  return files.flatMap((f) => projetos.filter((combina) => combina(f)).map(() => f));
+}
+
+/**
  * Load ONE config through vitest and match `files` against every project it
- * declares. Returns the files it collects.
+ * declares. Returns the files it collects, once per collecting project.
  * @param {string} config repo-relative
  * @param {readonly string[]} files repo-relative
  * @param {string} envDir an EMPTY directory
@@ -387,7 +398,10 @@ async function coletadosPor(config, files, envDir) {
     const projetos = v.projects;
     // ⚠️ `path.join` only HERE, at vitest's boundary: everything else compares
     // raw POSIX git paths, which a back-slashed Windows path would never equal.
-    return files.filter((f) => projetos.some((p) => p.matchesTestGlob(path.join(REPO_ROOT, f))));
+    return coletasPorProjeto(
+      files,
+      projetos.map((p) => (/** @type {string} */ f) => p.matchesTestGlob(path.join(REPO_ROOT, f))),
+    );
   } finally {
     await v?.close();
     restaurarEnv(antes);
@@ -493,6 +507,32 @@ describe('the pure partition core — near misses with synthetic inputs', () => 
     expect(r.varios).toEqual([
       'apps/b/sub/q.test.ts -> [apps/b/vitest.config.ts, apps/b/sub/vitest.config.ts]',
     ]);
+  });
+
+  it('reds a file collected by TWO PROJECTS of one config, and not the complementary split', () => {
+    const c = 'apps/b/vitest.config.ts';
+    const [tsx, dom, puro] = ['apps/b/a.test.tsx', 'apps/b/dom.test.ts', 'apps/b/puro.test.ts'];
+    const jsdom = (/** @type {string} */ f) => f.endsWith('.tsx') || f === dom;
+    const membrosDe = (/** @type {(f: string) => boolean} */ node) => {
+      const membros = new Map([tsx, dom, puro].map((f) => [f, /** @type {string[]} */ ([])]));
+      for (const f of coletasPorProjeto([...membros.keys()], [jsdom, node]))
+        membros.get(f)?.push(c);
+      return classificar({
+        testes: [...membros.keys()],
+        configs,
+        membros,
+        rotas,
+        foraDoVitest: nodeTest,
+      });
+    };
+    // The node project forgot to exclude the DOM file its sibling includes.
+    expect(membrosDe((f) => f.endsWith('.ts')).varios).toEqual([`${dom} -> [${c}, ${c}]`]);
+    expect(membrosDe((f) => f.endsWith('.ts') && f !== dom)).toEqual({
+      zero: [],
+      varios: [],
+      errado: [],
+      semVitest: [],
+    });
   });
 
   it('reds a routed suffix that landed, alone, in the offline config (skip-green)', () => {
@@ -743,6 +783,7 @@ describe('the real tree, through vitest’s own matcher', () => {
         'A test file is collected by zero vitest configs (it runs in NO job) or by two',
         '(an emulator suite also collected offline skips there and exits 0 — vitest',
         "counts COLLECTED files). Fix the include/exclude, or rename the file's suffix.",
+        'The SAME config listed twice: two of its `projects` match the file, so it runs twice.',
       ].join('\n'),
     ).toEqual({ zero: [], varios: [] });
   });

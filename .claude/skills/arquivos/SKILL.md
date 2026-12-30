@@ -8,7 +8,7 @@ description: >-
   vídeo/video, anexo/attachment, storage, file, media, PhotoManager,
   VideoManager, uploadProductImage, uploadProductVideo, uploadChatFile, uploadFile, uploadFromUrl,
   arquivoOuterRef, buildFotoRefs, derivative/thumbnail, orphan sweep,
-  onArquivoDeleted, onProdutoMediaChanged, onMensagemDeleted, markedForDeletionAt, resizeProductImage,
+  onArquivoDeleted, reconcileProdutoMediaMarks, onMensagemDeleted, markedForDeletionAt, resizeProductImage,
   reconcileArquivoOrphans, content-addressed, create-first, doc-anchored.
 ---
 
@@ -243,14 +243,15 @@ The storage lifecycle functions (codebase `storage`, region `FUNCTIONS_REGION`,
 | `resizeProductImage` | `onObjectFinalized` | `uploadState→'finalized'` + generate 200/400/jpeg derivatives |
 | `reconcileProductImages` | `onSchedule` 48h | backfill derivatives the trigger missed (`where resizeState=='pending'`); an undecodable original becomes `'failed'` instead of aborting the run |
 | `onArquivoDeleted` | `onDocumentDeleted('arquivos/{id}')` | free the object + cascade derivatives (with a dedup-resurrection guard) |
-| `onProdutoMediaChanged` / `onTabMediMediaChanged` | owner updates | eagerly mark removed owner media (clear on re-add) |
+| `onProdutoChanged` (media step) / `onTabMediMediaChanged` | owner updates | eagerly mark removed owner media (clear on re-add) |
 | `onMensagemDeleted` | mensagem delete | mark governed `whatsapp/` / `chat/` media; never delete shared media directly |
 | `onFotoReferenciaDeleted` | `fotosReferencia` delete | mark the file of a deleted reference photo |
 | `reconcileArquivoOrphans` | `onSchedule` 48h | `sweepMarkedForDeletion` → `sweepPhantomDocs` → `sweepUnreferencedArquivos` |
 
 The common case — a photo edited out of a produto — is handled **eagerly**:
-`onProdutoMediaChanged` → `reconcileProdutoMediaMarks` diffs `fotos`+`videos`+`anexos`
-(`MEDIA_FIELDS`) by arquivo id and stamps `markedForDeletionAt`; the
+`onProdutoChanged` → `reconcileProdutoMediaMarks` diffs `fotos`+`videos`+`anexos`
+(`MEDIA_FIELDS`) by arquivo id, keeps only what the STORED produto still agrees with
+(the trigger retries, so an event can arrive late) and stamps `markedForDeletionAt`; the
 **short-grace** `sweepMarkedForDeletion` (default 1h) deletes it after re-verifying
 the owner still doesn't reference it. `onMensagemDeleted` extracts the six supported
 ref fields and marks only exact mensagem-media roots. The 48h

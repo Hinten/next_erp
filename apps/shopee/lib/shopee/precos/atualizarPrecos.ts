@@ -45,8 +45,8 @@
  * pause or a park is stamped, and before the continuation is enqueued. Anything
  * but `running` answers `'noop'`: the listing being sent when the cancel landed
  * finishes (its checkpoint writes no `status`, so it records the row without
- * burying the stamp), any skips still owed are recorded the same way, and
- * nothing after it is sent. The rest stays in `fila`,
+ * burying the stamp), the listings of this lote still owed are recorded the
+ * same way, and nothing after it is sent. The rest stays in `fila`,
  * counted by `filaRestante`; the `job-cancelado` row is the cancel's own.
  *
  * The PLAN checkpoint goes further, because nothing was sent before it: it
@@ -65,24 +65,25 @@
  * manual push's own send-time read, over exactly `produtosQuePrecificam` — the
  * moment before `precificarItem` and the sender run.
  *
- * ## ⚠️ The checkpoint is ONE batch, and a SENT listing never waits for it (reconcile C-p)
+ * ## ⚠️ The checkpoint is ONE batch, and a lote shares ONE (reconcile C-p)
  *
  * The job patch (the consumed `fila`, the counters, the samples, the cursor)
  * and the drained listings' report rows commit in ONE `db.batch()`. Written
  * apart there are two windows and both lose: row-then-consume duplicates the
  * listing on a retry, consume-then-row drops its rows.
  *
- * A listing with ANY row that is not `pulado` commits at once, because a crash
- * then replays AT MOST ONE landed send — and the sender's skip-if-equal turns
- * that replay into `pulado preco-igual` (contract S4), so the price is right and
- * the report under-reports by one row set per crash (register 147).
- *
- * Listings skipped WHOLE share one checkpoint, at the latest when the lote ends.
- * Firestore bills an update at the size of the WHOLE document, and a checkpoint
- * rewrites two that grow (this job, with its samples, and the open report
- * shard), so one per skip made a run that sent nothing cost as much as one that
- * sent everything (~230 write units per listing, 2026-12-21). A crash replays
- * those skips: a fresh read, the same verdict, the same row keys.
+ * The listings of one lote — sent, refused or skipped — share ONE checkpoint,
+ * at the latest when the lote ends. Firestore bills an update at the size of
+ * the WHOLE document, and a checkpoint rewrites two that grow (this job, with
+ * its `fila` and samples, and the open report shard): one per skip cost ~230
+ * write units per listing (2026-12-21), and one per SENT listing kept that cost
+ * on every run that moved prices (the 2026-12-29 full send). The price of
+ * sharing: an instance that dies mid-lote (the 300 s timeout, out of memory)
+ * replays AT MOST ONE LOTE, and the sender's skip-if-equal turns each landed
+ * send into `pulado preco-igual` (contract S4) — so the price is right and the
+ * report under-reports by up to one lote's row sets per crash (register 147).
+ * The link stamp of each send is its own write (`linkPreco`) and still lands per
+ * listing. A replayed skip is a fresh read, the same verdict, the same row keys.
  *
  * The batch is not a transaction, deliberately, and it writes no `status`, so it
  * cannot clobber a terminal stamp. Its two report counters are TIER 0 (root
@@ -970,12 +971,12 @@ export async function processarEnvioPrecoShopee(
   /** Rows produced since the last COMMITTED checkpoint — cleared only after a commit. */
   let pendentes: LinhaRelatorioEnvioPreco[] = [];
   /**
-   * Listings consumed in memory whose checkpoint is still owed — whole skips
-   * only (module docblock). Zeroed when a checkpoint STARTS, not when it
+   * Listings consumed in memory whose checkpoint is still owed — every outcome
+   * (module docblock). Zeroed when a checkpoint STARTS, not when it
    * commits: a commit that throws ends the dispatch, and must not be tried again
    * on the way out.
    */
-  let pulosPorGravar = 0;
+  let itensPorGravar = 0;
 
   /**
    * ONE `db.batch()`: the job patch (never `status`) and every pending row, in
@@ -988,7 +989,7 @@ export async function processarEnvioPrecoShopee(
    * price sent, a listing decided — and its rows must land even after a cancel.
    */
   const checkpoint = async (precondicao?: Timestamp): Promise<void> => {
-    pulosPorGravar = 0;
+    itensPorGravar = 0;
     const porShard = new Map<number, Record<string, LinhaRelatorioEnvioPreco>>();
     let total = relatorioLinhas;
     for (const linha of pendentes) {
@@ -1075,13 +1076,13 @@ export async function processarEnvioPrecoShopee(
   };
 
   /**
-   * The status re-read. A DELETED job drops the skips still owed: it has nothing
+   * The status re-read. A DELETED job drops the listings still owed: it has nothing
    * left to record them in, and the checkpoint's merge would bring it back as a
    * husk.
    */
   const aindaRodando = async (): Promise<boolean> => {
     const situacao = await lerSituacao(db, jobId);
-    if (situacao === 'apagado') pulosPorGravar = 0;
+    if (situacao === 'apagado') itensPorGravar = 0;
     return situacao === 'rodando';
   };
 
@@ -1415,18 +1416,28 @@ export async function processarEnvioPrecoShopee(
           // model is a defect, never a report.
           conferirCompletudeDoItemDePreco(item, r.modelos);
           registrarEnvio(item, r);
+          // Consumed in memory; the checkpoint waits for the end of the lote
+          // (module docblock: a lote shares ONE).
           fila = fila.slice(1);
-          if (r.modelos.every((l) => l.resultado === ENVIO_PRECO_RESULTADO.pulado)) {
-            pulosPorGravar += 1;
-          } else {
-            await checkpoint();
-          }
+          itensPorGravar += 1;
         }
       } finally {
         // Every way out of the lote — its end, a cancel, a throw — records the
-        // skips it still owes, so neither a retry nor a terminal stamp (which
-        // reads the stored document) sees them un-attempted.
-        if (pulosPorGravar > 0) await checkpoint();
+        // listings it still owes, so neither a retry nor a terminal stamp (which
+        // reads the stored document) sees them un-attempted. (A pause, a park
+        // and `falharJob` checkpoint on their own way out, which zeroes the
+        // counter, so this never writes twice.)
+        //
+        // ⚠️ That holds only while this commit LANDS. `checkpoint()` zeroes the
+        // counter before it writes and a failed one is not tried again, so when
+        // the commit itself fails the stored document still has the whole lote
+        // in `fila`. A retry replays those listings as `preco-igual`. On the
+        // FINAL attempt nothing replays: `carimbarFalha` reads that stored
+        // document, and the job ends `failed` with up to one lote of listings
+        // whose price DID reach Shopee reported as not attempted (before the
+        // per-lote checkpoint: at most one). Prices are right, and a new job
+        // reads them as already equal.
+        if (itensPorGravar > 0) await checkpoint();
       }
     }
 

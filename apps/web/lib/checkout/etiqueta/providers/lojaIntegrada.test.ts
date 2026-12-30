@@ -14,6 +14,7 @@ import {
 const h = vi.hoisted(() => ({ resolverIntFrete: vi.fn() }));
 vi.mock('../intFrete', () => ({ resolverIntFrete: h.resolverIntFrete }));
 
+import { RegistroNaoConferidoError } from '@/lib/data/lerDocConferido';
 import {
   LojaIntegradaClientHttpError,
   LojaIntegradaClientNetworkError,
@@ -409,6 +410,18 @@ describe('the Loja Integrada router provider', () => {
       makeInput({ rotearEtiqueta: async () => respostaRoteada('roteado') }),
     );
     expect(out.status).toBe('error');
+  });
+
+  it('a target this browser cannot open is an `error` saying so, never "não encontrada"', async () => {
+    h.resolverIntFrete.mockRejectedValue(new RegistroNaoConferidoError('cache-danificado'));
+    const { roteador } = roteadorCom(alvoFalso().provider);
+    const out = await roteador.emitirOuImprimir(
+      makeInput({ rotearEtiqueta: async () => respostaRoteada('roteado') }),
+    );
+    expect(out).toEqual({
+      status: 'error',
+      message: expect.stringContaining('O registro existe'),
+    });
   });
 
   it('anything that is not a Firestore error propagates (rule 6)', async () => {

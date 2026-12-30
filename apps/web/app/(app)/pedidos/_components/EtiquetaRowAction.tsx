@@ -71,6 +71,7 @@ import {
 import { intFreteTipoQueryKey } from './rowReadPrefetch';
 import { useAmazonClient } from '@/lib/amazon/client';
 import { dereferenceOuterRef } from '@/lib/data/dereferenceOuterRef';
+import { RegistroNaoConferidoError } from '@/lib/data/lerDocConferido';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useFreightClient } from '@/lib/freight/client';
 import { freightErrorMessage } from '@/lib/freight/errorMessage';
@@ -332,6 +333,8 @@ export function EtiquetaRowAction({
     } catch (err) {
       if (err instanceof FirebaseError) {
         showErrorNotification({ title: 'Falha ao imprimir etiqueta', message: err.message });
+      } else if (err instanceof RegistroNaoConferidoError) {
+        showErrorNotification({ title: 'Etiqueta', message: err.message });
       } else {
         throw err;
       }

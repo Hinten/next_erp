@@ -99,7 +99,7 @@ type RespostaDoLote = ReadonlyMap<number, ShopeeItemBaseInfoRow>;
  * The two derived classes are narrowed FIRST: both extend `ShopeeApiError`, and
  * neither is ever a verdict about the ids.
  */
-function ehLoteDesconhecido(err: unknown): boolean {
+export function ehLoteDesconhecido(err: unknown): boolean {
   if (err instanceof ShopeeRateLimitError || err instanceof ShopeeReauthRequiredError) {
     return false;
   }
