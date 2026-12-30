@@ -12,6 +12,15 @@ discovery cannot reach.
   seeds the same 24-document matrix and runs `fetchPrecoPage` itself over it
   (the suite's fake evaluates the query's own clauses), so a term added here
   reds until `anuncios/linksNaoEnumerados.ts` moves with it.
+  ⚠️ **A plan page is a CLOSED id range, never "25 after the cursor"**
+  (2026-12-30). No plan of the anchors query stops at its limit: the planner
+  fetches and sorts every document its bounds leave, so a page bounded only by
+  its cursor fetched the document of every produto after it — about
+  N² / (2 × page) documents per job of N anchors, and more without the
+  `CONTAINS` index. The job therefore reads the page boundaries once
+  (`lerMarcosDoPlano`, stored on the job as `marcosDoPlano`) and gives each page
+  both ends. `precoPlan.staging.test.ts` pins what both reads fetch on the real
+  Enterprise database, and reports what a cursor-only page still costs.
 - `precoDraftSend.ts` — the per-listing sender holding the gate ladder,
   shared by the bulk job and the manual push, and the one place that logs a
   `[mercado-livre] preco: decisao` line per listing. **No direct test sibling** —

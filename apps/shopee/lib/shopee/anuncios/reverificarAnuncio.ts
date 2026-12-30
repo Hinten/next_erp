@@ -107,7 +107,6 @@ import {
 import {
   ESTADO_ANUNCIO_SHOPEE,
   MOTIVO_RESOLUCAO_RECEITA_KIT,
-  SHOPEE_ITEM_STATUS,
   ehKitNativoQueAindaVende,
   ehVinculoSubstituido,
   shopeeViolacaoSchema,
@@ -121,7 +120,6 @@ import { depsDeEscrita } from '../avisos/autorizacao';
 import { loadShopeeContext } from '../core/shopee';
 import { itemStatusDe, montarItemLido, temModelosDe, type ItemLido } from '../produtos/itemLido';
 import { itemStatusDeLink } from '../produtos/mapeamento';
-import { MOTIVO_RESOLUCAO_ANUNCIO, resolverAvisoDeAnuncio } from './avisoAnuncio';
 import {
   resolverLinkVivoPorProduto,
   sincronizarLinksDeVariacao,
@@ -176,8 +174,6 @@ export interface ResultadoReverificacao {
   readonly violacoesLidas: boolean;
   /** `null` when the listing has no models. */
   readonly modelos: ContagemDeModelos | null;
-  /** A TRANSITION: `true` only when a row was OPEN and this call closed it. */
-  readonly avisoResolvido: boolean;
   /**
    * Step 19: what the native-kit recipe aviso decision reached when this run
    * could move its input ({@link reavaliarAvisoDeKitRemovido}: a native kit read
@@ -499,7 +495,6 @@ export async function reverificarAnuncioShopee(
       violacoes: violacoesAntes,
       violacoesLidas: false,
       modelos: null,
-      avisoResolvido: false,
       avisoReceitaKit: null,
       chamadasShopee: 0,
     };
@@ -638,17 +633,6 @@ export async function reverificarAnuncioShopee(
     deps,
   );
 
-  /* ---- (6) the aviso resolver. */
-  const normalizado = bruto === SHOPEE_ITEM_STATUS.normal && !deboost && violacoes.length === 0;
-  const avisoResolvido = normalizado
-    ? await resolverAvisoDeAnuncio(
-        db,
-        { integracaoId: alvo.integracaoId, produtoId: link.produtoId },
-        MOTIVO_RESOLUCAO_ANUNCIO.normalizado,
-        { nowMs: deps.nowMs },
-      )
-    : false;
-
   // ONE line per run. Ids, counts, enum tokens and booleans only — never a
   // violation reason, a suggestion or a `fail_message` (all three are in
   // `redact.ts`'s denylist).
@@ -664,7 +648,6 @@ export async function reverificarAnuncioShopee(
     violacoesLidas,
     descartadas,
     modelos,
-    avisoResolvido,
     avisoReceitaKit,
     chamadasShopee,
     campos: Object.keys(patch),
@@ -681,7 +664,6 @@ export async function reverificarAnuncioShopee(
     violacoes,
     violacoesLidas,
     modelos,
-    avisoResolvido,
     avisoReceitaKit,
     chamadasShopee,
   };
@@ -691,11 +673,7 @@ export async function reverificarAnuncioShopee(
  * The `ausente` arm: Shopee no longer has this listing.
  *
  * ⚠️ `item_status` is NOT in the patch. Nothing was read, and the legacy defect
- * was stamping a status invented from a 404. The aviso is resolved with
- * `anuncio-removido` rather than `anuncio-normalizado`: a deleted listing is not
- * "normalized", but its violation aviso is moot and nothing else would ever close
- * it — and an unresolved aviso stands until retention sweeps it, on a collection
- * with no dismiss button.
+ * was stamping a status invented from a 404.
  */
 async function arquivarRemovido(
   db: Firestore,
@@ -722,12 +700,6 @@ async function arquivarRemovido(
     { integracaoId: alvo.integracaoId, link, estadoAnuncio: ESTADO_ANUNCIO_SHOPEE.removido },
     deps,
   );
-  const avisoResolvido = await resolverAvisoDeAnuncio(
-    db,
-    { integracaoId: alvo.integracaoId, produtoId: link.produtoId },
-    MOTIVO_RESOLUCAO_ANUNCIO.removido,
-    { nowMs: deps.nowMs },
-  );
 
   // eslint-disable-next-line no-console -- the one line of this arm; an operator needs to know the listing is gone
   console.info('[shopee/anuncios] reverificação de anúncio', {
@@ -736,7 +708,6 @@ async function arquivarRemovido(
     itemId: link.itemId,
     acao: ACAO_REVERIFICACAO.removido,
     estadoAnuncio: ESTADO_ANUNCIO_SHOPEE.removido,
-    avisoResolvido,
     avisoReceitaKit,
     chamadasShopee,
   });
@@ -753,7 +724,6 @@ async function arquivarRemovido(
     violacoes,
     violacoesLidas: false,
     modelos: null,
-    avisoResolvido,
     avisoReceitaKit,
     chamadasShopee,
   };

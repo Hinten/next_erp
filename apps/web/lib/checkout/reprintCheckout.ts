@@ -1,4 +1,4 @@
-import { getDoc, type Firestore } from 'firebase/firestore';
+import type { Firestore } from 'firebase/firestore';
 import {
   NFeHttpError,
   NFeNetworkError,
@@ -9,6 +9,7 @@ import type { AmazonClient } from '../amazon/client';
 import type { LojaIntegradaClient } from '../loja-integrada/client';
 import type { MercadoLivreClient } from '../mercado-livre/client';
 import type { ShopeeClient } from '../shopee/client';
+import { RegistroNaoConferidoError, lerDocConferido } from '../data/lerDocConferido';
 import { pedidoCollection } from '../data/pedidoCollection';
 import { notificationForNFeError, type NotificationShape } from '../nfe/errors';
 import { ensureNfeAprovada, printDanfeForCheckout, type CheckoutDanfeFormat } from './nfeFlow';
@@ -38,6 +39,7 @@ import { DeadlineExceededError, REPRINT_STAGE_TIMEOUT_MS, withDeadline } from '.
 
 export type ReprintEtiquetaResult =
   | EtiquetaOutcome
+  /** The server confirmed that the pedido does not exist. */
   | { status: 'no-pedido' }
   | { status: 'no-frete' }
   /**
@@ -95,13 +97,12 @@ export async function reprintCheckoutEtiqueta(args: {
   // them left both modal buttons spinning on the shared print mutex with no
   // toast and no log — see `withDeadline`.
   try {
-    const snap = await withDeadline(
+    const pedido = await withDeadline(
       'carregar o pedido',
-      getDoc(pedidoCollection.docRef(db, {}, pedidoId)),
+      lerDocConferido(pedidoCollection.docRef(db, {}, pedidoId)),
       timeoutMs,
     );
-    if (!snap.exists()) return { status: 'no-pedido' };
-    const pedido = snap.data();
+    if (pedido === null) return { status: 'no-pedido' };
     const frete = pedido.freteInicial;
     if (frete === null) return { status: 'no-frete' };
 
@@ -166,6 +167,7 @@ export async function reprintCheckoutEtiqueta(args: {
     if (err instanceof DeadlineExceededError) {
       return { status: 'timeout', stage: err.stage, message: err.message };
     }
+    if (err instanceof RegistroNaoConferidoError) return { status: 'error', message: err.message };
     throw err;
   }
 }

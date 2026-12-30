@@ -24,9 +24,12 @@
  *    longer serve this query: a Firestore prefix must be CONTIGUOUS, so
  *    removing the middle field breaks it. ⚠️ That composite is now DELETED —
  *    #1087 took `publicado` out of the STOCK sweep too, leaving it with no
- *    reader at all, and this entry serves both sweeps. `array-contains` rides ASC rather
- *    than CONTAINS (spike (b) / #705); the `orderBy(FieldPath.documentId())`
- *    keyset binds the `__name__` suffix;
+ *    reader at all, and this entry serves both sweeps. Its `CONTAINS` twin
+ *    `produtos(paiId ASC, integracoesComProduto CONTAINS, __name__ ASC)` is
+ *    declared beside it since 2026-12-30: with both READY the planner serves
+ *    THIS query from the twin, bounded on the conta (measured on staging). #705
+ *    saw the stock PIPELINE prefer the ASC form, which is why both stay. Neither
+ *    gives a page that stops at its limit — see `lerMarcosDoPlano`;
  *  - children: the `paiId` equality rides the existing `produtos(paiId, nome)`
  *    index as a prefix;
  *  - links: the per-produto `contaOuterRef IN` probe rides the COLLECTION-scope
@@ -77,7 +80,12 @@
  * ---- Config: business tunables read `process.env` LAZILY via `bulkEstoquePlan`'s
  * `envInt` (call time, never module load); pure mechanics stay code constants.
  */
-import { FieldPath, type Firestore } from 'firebase-admin/firestore';
+import {
+  FieldPath,
+  type Firestore,
+  type Query,
+  type QueryDocumentSnapshot,
+} from 'firebase-admin/firestore';
 import {
   ESTADO_PUBLICACAO_ML,
   type EnvioPrecoFilaItem,
@@ -207,6 +215,12 @@ export interface FetchPrecoPageArgs {
   integracaoId: string;
   /** Resume after this anchor id (keyset) — the job's first page omits it. */
   afterAnchorId?: string | null;
+  /**
+   * Read no anchor past this id (inclusive): the page's upper boundary, from
+   * `lerMarcosDoPlano`. Absent or null = bounded by the cursor and the limit
+   * alone, which fetches every produto the index leaves after the cursor.
+   */
+  ateAnchorId?: string | null;
   /** Page size override — defaults to `precoPageLimit()`. */
   pageLimit?: number;
 }
@@ -217,7 +231,8 @@ export interface PrecoPage {
   /**
    * Keyset cursor: the last row's anchor id when the page came back FULL
    * (`rows.length === pageLimit`), null when the backlog is drained — the
-   * `StockFamilyPage` contract.
+   * `StockFamilyPage` contract. ⚠️ With an `ateAnchorId`, "drained" is about
+   * the RANGE, not the conta: the caller decides what comes after the boundary.
    */
   nextAfterAnchorId: string | null;
 }
@@ -249,38 +264,150 @@ function contaRefFormsDe(integracaoId: string): string[] {
   return [toOuterRef(`integracao/${integracaoId}`), `integracao/${integracaoId}`];
 }
 
+/** One page of the anchors query: the conta, the page size, and the cursor. */
+export interface PaginaDeAncoras {
+  integracaoId: string;
+  pageLimit: number;
+  /** The last anchor id of the previous page, or null for the first one. */
+  afterAnchorId: string | null;
+  /** The last anchor id this page may read (inclusive), or null for no upper boundary. */
+  ateAnchorId: string | null;
+}
+
+/**
+ * Every anchor of the conta, in key order, with no page size, no cursor and no
+ * projection: the two anchor terms and the order, nothing else. The one place
+ * those terms are written — the page query and the boundaries read both start
+ * here. Exported for the staging plan test.
+ */
+export function consultaDeTodasAsAncorasSemProjecao(db: Firestore, integracaoId: string): Query {
+  return produtoCollection
+    .ref(db, {})
+    .where('paiId', '==', null)
+    .where('integracoesComProduto', 'array-contains', integracaoId)
+    .orderBy(FieldPath.documentId());
+}
+
+/**
+ * The anchors page WITHOUT its projection: the predicate, the order, the page
+ * size and the two ends of the id range production runs. Exported for the
+ * staging plan test (`precoPlan.staging.test.ts`), which explains it through
+ * the SDK's pipeline translation — that translation returns no rows and no plan
+ * for a query that carries a `select()`.
+ */
+export function consultaDeAncorasSemProjecao(db: Firestore, pagina: PaginaDeAncoras): Query {
+  let consulta = consultaDeTodasAsAncorasSemProjecao(db, pagina.integracaoId).limit(
+    pagina.pageLimit,
+  );
+  if (pagina.afterAnchorId != null) consulta = consulta.startAfter(pagina.afterAnchorId);
+  // A CURSOR on the document id, not a third `where`: the anchor terms stay the
+  // two the declared indexes serve (#1072).
+  if (pagina.ateAnchorId != null) consulta = consulta.endAt(pagina.ateAnchorId);
+  return consulta;
+}
+
+/**
+ * Most boundaries {@link lerMarcosDoPlano} returns. They ride the job document,
+ * which every checkpoint rewrites whole (billed by its size) and which must
+ * stay far from 1 MiB: 400 ids is at most ~26 KB. A conta with more pages than
+ * this gets a boundary every few pages instead — see {@link desbastarMarcos}.
+ */
+export const MARCOS_DO_PLANO_MAX = 400;
+
+/**
+ * Keep at most `max` boundaries, evenly: every k-th one, k the smallest step
+ * that fits. Each kept id is still the last anchor of a page, so the ranges
+ * stay correct — they only hold k pages instead of one, and a page inside such
+ * a range fetches what is left of the RANGE, never of the conta.
+ */
+export function desbastarMarcos(marcos: readonly string[], max: number): string[] {
+  if (marcos.length <= max) return [...marcos];
+  const passo = Math.ceil(marcos.length / max);
+  return marcos.filter((_, i) => (i + 1) % passo === 0);
+}
+
+/** The boundaries read's seam — injectable so the job's tests stub it. */
+export type LerMarcosDoPlano = (
+  db: Firestore,
+  args: { integracaoId: string; pageLimit: number },
+) => Promise<string[]>;
+
+/**
+ * The plan's page boundaries: the id of every `pageLimit`-th anchor of the
+ * conta, in key order — read ONCE per job, before its first page.
+ *
+ * ⚠️ Why the job cannot simply page by cursor. Measured on staging on
+ * 2026-12-30, on the index set production has: no plan of the anchors query
+ * stops at its limit. A page bounded only by `startAfter` fetches the DOCUMENT
+ * of every produto after the cursor and sorts them — every ROOT produto of any
+ * channel without the `CONTAINS` index, every anchor of the conta with it. A
+ * job of N anchors therefore fetched about N² / (2 × page) documents or more,
+ * where N is enough. With a boundary a page is a closed id range, and a range
+ * fetches the range.
+ *
+ * What this read costs: the document of each anchor of the conta, once — the
+ * same documents the job's first page already fetched before. It keeps none of
+ * them: keys only, streamed, one id in `pageLimit` kept.
+ *
+ * The boundaries are ids, never positions, so a produto that gains or loses
+ * the conta while the job runs moves no page: a range then holds a few anchors
+ * more or fewer, and the job handles both (`precoSync`, step (a)).
+ */
+export const lerMarcosDoPlano: LerMarcosDoPlano = async (db, args) => {
+  const marcos: string[] = [];
+  let lidas = 0;
+  const fluxo = consultaDeTodasAsAncorasSemProjecao(db, args.integracaoId).select().stream();
+  for await (const doc of fluxo as AsyncIterable<QueryDocumentSnapshot>) {
+    lidas += 1;
+    if (lidas % args.pageLimit === 0) marcos.push(doc.id);
+  }
+  return desbastarMarcos(marcos, MARCOS_DO_PLANO_MAX);
+};
+
+/** The anchors page as production reads it: {@link consultaDeAncorasSemProjecao} + its field mask. */
+export function consultaDeAncoras(db: Firestore, pagina: PaginaDeAncoras): Query {
+  // `paiId` is constrained by the query; `publicado` no longer is, and BOTH
+  // still ride the mask so that a page row and a by-ids row stay the SAME
+  // shape. ⚠️ On THIS path that is shape parity only — no consumer of
+  // `fetchPrecoPage` (`precoSync`, `precoReconciliacao`) reads `publicado`,
+  // so dropping it here changes no behaviour today. The field's one reader is
+  // `precoManual`, which is fed exclusively by `fetchPrecoFamiliasByIds`;
+  // the live trapdoor is on THAT mask, and the ⚠️ that matters sits there.
+  // Both are pinned by the "#1087: `publicado` still rides BOTH fetchers’
+  // projection" guard, which also asserts these two lists stay EQUAL.
+  return consultaDeAncorasSemProjecao(db, pagina).select(
+    'precos',
+    'propagatePriceToChildren',
+    'publicado',
+    'paiId',
+  );
+}
+
 export const fetchPrecoPage: FetchPrecoPage = async (db, args) => {
   const pageLimit = args.pageLimit ?? precoPageLimit();
   const afterAnchorId = args.afterAnchorId ?? null;
+  const ateAnchorId = args.ateAnchorId ?? null;
   const contaRefForms = contaRefFormsDe(args.integracaoId);
 
-  // Rides `produtos(paiId ASC, integracoesComProduto ASC, __name__ ASC)` — the
-  // #1072 entry, NOT Step 10's four-field stock composite, which cannot serve
-  // this shape once `publicado` is gone (a prefix must be contiguous). ASC form
-  // per #705. The field mask keeps the page light (produtos docs carry heavy
-  // media arrays).
+  // Rides one of the two `produtos(paiId, integracoesComProduto, __name__)`
+  // entries (ASC, #1072, or its `CONTAINS` twin — the module docblock's index
+  // ledger), NOT Step 10's four-field stock composite, which cannot serve this
+  // shape once `publicado` is gone (a prefix must be contiguous). The field
+  // mask keeps the page light (produtos docs carry heavy media arrays).
+  //
+  // ⚠️ The planner fetches and sorts EVERY document its bounds leave, then
+  // applies the limit — so `ateAnchorId` is what keeps a page to its own
+  // documents (`lerMarcosDoPlano`, pinned by `precoPlan.staging.test.ts`).
   //
   // ⚠️ No `publicado == true`: see the module docblock's "Discovery scope".
   // `integracoesComProduto` already carries the live-listing question, in real
   // time; `publicado` is a catalogue flag, and gating on it was #804's class 1.
-  let anchorsQuery = produtoCollection
-    .ref(db, {})
-    .where('paiId', '==', null)
-    .where('integracoesComProduto', 'array-contains', args.integracaoId)
-    // `paiId` is constrained by the query; `publicado` no longer is, and BOTH
-    // still ride the mask so that a page row and a by-ids row stay the SAME
-    // shape. ⚠️ On THIS path that is shape parity only — no consumer of
-    // `fetchPrecoPage` (`precoSync`, `precoReconciliacao`) reads `publicado`,
-    // so dropping it here changes no behaviour today. The field's one reader is
-    // `precoManual`, which is fed exclusively by `fetchPrecoFamiliasByIds`;
-    // the live trapdoor is on THAT mask, and the ⚠️ that matters sits there.
-    // Both are pinned by the "#1087: `publicado` still rides BOTH fetchers’
-    // projection" guard, which also asserts these two lists stay EQUAL.
-    .select('precos', 'propagatePriceToChildren', 'publicado', 'paiId')
-    .orderBy(FieldPath.documentId())
-    .limit(pageLimit);
-  if (afterAnchorId != null) anchorsQuery = anchorsQuery.startAfter(afterAnchorId);
-  const anchorsSnap = await anchorsQuery.get();
+  const anchorsSnap = await consultaDeAncoras(db, {
+    integracaoId: args.integracaoId,
+    pageLimit,
+    afterAnchorId,
+    ateAnchorId,
+  }).get();
 
   const rows: PrecoFamilyRow[] = [];
   for (const doc of anchorsSnap.docs) {

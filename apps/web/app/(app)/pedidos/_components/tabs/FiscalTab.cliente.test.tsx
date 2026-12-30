@@ -14,8 +14,17 @@ const h = vi.hoisted(() => ({
     data: undefined as { id: string; data: { nome: string; cpf_cnpj: string } } | null | undefined,
     documentPath: undefined as string | undefined,
     loading: false,
+    fromCache: false,
   },
   subscribe: vi.fn(),
+  /** What the SERVER holds, asked directly when the customer looks missing. */
+  existe: false,
+}));
+vi.mock('firebase/firestore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('firebase/firestore')>()),
+  waitForPendingWrites: () => Promise.resolve(),
+  runTransaction: (_db: unknown, fn: (tx: unknown) => Promise<unknown>) =>
+    fn({ get: () => Promise.resolve({ exists: () => h.existe }) }),
 }));
 vi.mock('@delfrance/data/hooks', () => ({
   useDocSnapshot: (ref: unknown) => {
@@ -56,6 +65,8 @@ beforeEach(() => {
   h.snapshot.data = undefined;
   h.snapshot.documentPath = undefined;
   h.snapshot.loading = false;
+  h.snapshot.fromCache = false;
+  h.existe = false;
 });
 function loadedCustomer() {
   h.snapshot.data = { id: 'x', data: { nome: 'Ana', cpf_cnpj: '12345678901' } };
@@ -103,6 +114,26 @@ describe('FiscalTab customer gate and address guidance', () => {
       expect(screen.queryByText('Ana')).toBeNull();
     },
   );
+
+  it.each([
+    ['still loading', { data: undefined, loading: true, fromCache: false }, false],
+    ['missing from the cache only', { data: null, loading: false, fromCache: true }, false],
+    ['hidden by a damaged cache', { data: null, loading: false, fromCache: false }, true],
+  ])('a selected customer %s is still selected', async (_caso, snapshot, existe) => {
+    Object.assign(h.snapshot, snapshot, { documentPath: 'clientes/x' });
+    h.existe = existe;
+    render(<Host clienteRef="clientes/x" />);
+    await act(async () => {});
+    expect(screen.queryByText('Selecione um cliente na aba Principal.')).toBeNull();
+    expect(screen.getByText(/^Se nenhum endereço fiscal for informado/)).toBeTruthy();
+  });
+
+  it('a customer that the server says is gone must be selected again', async () => {
+    Object.assign(h.snapshot, { data: null, documentPath: 'clientes/x' });
+    render(<Host clienteRef="clientes/x" />);
+    await act(async () => {});
+    expect(screen.getByText('Selecione um cliente na aba Principal.')).toBeTruthy();
+  });
 
   it('never promises an inferred or inherited address', () => {
     render(<Host clienteRef={null} />);

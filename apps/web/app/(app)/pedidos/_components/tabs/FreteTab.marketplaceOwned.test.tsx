@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { useForm } from 'react-hook-form';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -15,6 +15,7 @@ import {
   isFreteSelecionavelManualmente,
   seedFreteInicial,
 } from '@delfrance/schemas';
+import { SERVER_ANSWER_TIMEOUT_MS } from '@delfrance/ui';
 import type { FreteInicialFormState, PedidoFormState } from '../types';
 import type { IntegracaoFreteSelectProps } from './frete/IntegracaoFreteSelect';
 
@@ -43,10 +44,25 @@ interface IntFreteDocFixture {
 }
 
 /** The resolved `int_frete` document, or `null` for "resolves to nothing". */
-const mockIntFrete: { doc: IntFreteDocFixture | null; loading: boolean } = {
+const mockIntFrete: {
+  doc: IntFreteDocFixture | null;
+  loading: boolean;
+  /** What the listener says when there is no `doc`: an empty snapshot, or a refusal. */
+  vazio: { data?: null; fromCache?: boolean; error?: Error };
+} = {
   doc: null,
   loading: false,
+  vazio: {},
 };
+
+/** What the SERVER holds, asked directly when the integração looks missing. */
+const servidor = vi.hoisted(() => ({ existe: false }));
+vi.mock('firebase/firestore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('firebase/firestore')>()),
+  waitForPendingWrites: () => Promise.resolve(),
+  runTransaction: (_db: unknown, fn: (tx: unknown) => Promise<unknown>) =>
+    fn({ get: () => Promise.resolve({ exists: () => servidor.existe }) }),
+}));
 
 const tracking = vi.hoisted(() => ({ rastrear: vi.fn() }));
 vi.mock('@/lib/mercado-livre/client', () => ({ useMercadoLivreClient: () => tracking }));
@@ -98,14 +114,18 @@ vi.mock('@delfrance/data/hooks', () => ({
   // answers only for the doc ref whose id IS the fixture's (the
   // `intFreteCollection.docRef` mock below returns `{ id }`): a tab that
   // resolved any other id reads a missing doc, as it would for real.
-  useDocSnapshot: (ref: unknown) => ({
-    data:
+  useDocSnapshot: (ref: unknown) => {
+    const doc =
       ref != null && (ref as { id: string }).id === mockIntFrete.doc?.id
         ? mockIntFrete.doc
-        : undefined,
-    loading: ref != null && mockIntFrete.loading,
-    error: undefined,
-  }),
+        : undefined;
+    return {
+      data: doc,
+      loading: ref != null && mockIntFrete.loading,
+      error: undefined,
+      ...(ref != null && !doc && mockIntFrete.vazio),
+    };
+  },
 }));
 vi.mock('@/lib/data/dereferenceOuterRef', () => ({
   dereferenceOuterRef: (_db: unknown, outerRef: unknown) =>
@@ -183,6 +203,8 @@ beforeEach(() => {
   document.body.innerHTML = '';
   mockIntFrete.doc = null;
   mockIntFrete.loading = false;
+  mockIntFrete.vazio = {};
+  servidor.existe = false;
   tracking.rastrear.mockReset();
 });
 afterEach(() => vi.restoreAllMocks());
@@ -464,5 +486,46 @@ describe('FreteTab — marketplace ownership is read off the BLOCK too (#1515)',
     renderTab(freteWith({ modalidade: MODALIDADE_FRETE.semTransporte, prazoDespacho: null }));
 
     expect(screen.queryByLabelText(PRAZO_LABEL)).toBeNull();
+  });
+});
+
+describe('FreteTab — is the linked integração really missing?', () => {
+  const AUSENTE = 'A integração de frete vinculada a este pedido não foi encontrada.';
+  const abrir = () =>
+    renderTab(freteWith({ externalOptionIntegracao: null, integracaoFreteOuterRef: REF_INT_1 }));
+  afterEach(() => vi.useRealTimers());
+
+  it('an absence the server confirms says so, and unlocks the picker to fix the ref', async () => {
+    mockIntFrete.vazio = { data: null, fromCache: false };
+    abrir();
+    expect(await screen.findByText(AUSENTE)).toBeTruthy();
+    expect(pickerIntegracao().dataset.disabled).toBe('false');
+  });
+
+  it('a damaged cache does not, and the header stays locked: the owner is unknown', async () => {
+    mockIntFrete.vazio = { data: null, fromCache: false };
+    servidor.existe = true;
+    abrir();
+    expect(await screen.findByText(/este navegador não consegue abri-lo/)).toBeTruthy();
+    expect(screen.queryByText(AUSENTE)).toBeNull();
+    expect(pickerIntegracao().dataset.disabled).toBe('true');
+  });
+
+  it('missing from the cache only: waits, then says that the server did not answer', async () => {
+    vi.useFakeTimers();
+    mockIntFrete.vazio = { data: null, fromCache: true };
+    abrir();
+    expect(screen.queryByText(AUSENTE)).toBeNull();
+    expect(pickerIntegracao().dataset.disabled).toBe('true');
+    await act(() => vi.advanceTimersByTimeAsync(SERVER_ANSWER_TIMEOUT_MS));
+    expect(screen.getByText(/^Não foi possível conferir no servidor a integração/)).toBeTruthy();
+    expect(screen.queryByText(AUSENTE)).toBeNull();
+  });
+
+  it('a refused read shows the error, not an absence', () => {
+    mockIntFrete.vazio = { error: new Error('sem permissão') };
+    abrir();
+    expect(screen.getByText('sem permissão')).toBeTruthy();
+    expect(screen.queryByText(AUSENTE)).toBeNull();
   });
 });

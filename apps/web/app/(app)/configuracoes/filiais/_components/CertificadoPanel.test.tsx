@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
+import { FirebaseError } from 'firebase/app';
 
 import { NFeCertificateError } from '@delfrance/integrations-nfe/http-provider';
 
@@ -12,15 +13,28 @@ import { MantineTestProvider } from '@/lib/testing/mantine';
 vi.mock('@/lib/auth', () => ({ usePermission: () => ({ allowed: true }) }));
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({}) }));
 vi.mock('@/lib/data/filialCollection', () => ({ filialCollection: { docRef: () => ({}) } }));
-const { getDoc, deleteCertificado, uploadCertificado, showErrorNotification, notificationsShow } =
-  vi.hoisted(() => ({
-    getDoc: vi.fn(),
-    deleteCertificado: vi.fn(),
-    uploadCertificado: vi.fn(),
-    showErrorNotification: vi.fn(),
-    notificationsShow: vi.fn(),
-  }));
-vi.mock('firebase/firestore', () => ({ getDoc }));
+const {
+  getDoc,
+  deleteCertificado,
+  uploadCertificado,
+  showErrorNotification,
+  notificationsShow,
+  servidor,
+} = vi.hoisted(() => ({
+  /** Whether the SERVER holds the filial, asked directly when it looks missing. */
+  servidor: { existe: false },
+  getDoc: vi.fn(),
+  deleteCertificado: vi.fn(),
+  uploadCertificado: vi.fn(),
+  showErrorNotification: vi.fn(),
+  notificationsShow: vi.fn(),
+}));
+vi.mock('firebase/firestore', () => ({
+  getDoc,
+  waitForPendingWrites: () => Promise.resolve(),
+  runTransaction: (_db: unknown, fn: (tx: unknown) => Promise<unknown>) =>
+    fn({ get: () => Promise.resolve({ exists: () => servidor.existe }) }),
+}));
 vi.mock('@/lib/nfe/client', () => ({
   useNFeClient: () => ({ deleteCertificado, uploadCertificado }),
 }));
@@ -42,6 +56,10 @@ const CERTIFICADO = {
 
 function renderPanel(certificado: typeof CERTIFICADO | null = CERTIFICADO) {
   getDoc.mockResolvedValue({ exists: () => true, data: () => ({ certificado }) });
+  return mostrar();
+}
+
+function mostrar() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
@@ -141,5 +159,38 @@ describe('CertificadoPanel — the 15-minute propagation warning (#1680)', () =>
         }),
       ),
     );
+  });
+});
+
+describe('CertificadoPanel — "Sem certificado" needs a filial that was read', () => {
+  afterEach(() => {
+    onlineManager.setOnline(true);
+    servidor.existe = false;
+  });
+
+  it('a filial hidden by a damaged cache does not ask for the certificate again', async () => {
+    getDoc.mockResolvedValue({ exists: () => false });
+    servidor.existe = true;
+    mostrar();
+    expect(await screen.findByText(/este navegador não consegue abri-lo/)).toBeTruthy();
+    expect(screen.queryByText('Sem certificado')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Enviar certificado' })).toBeNull();
+  });
+
+  it('a filial the server confirms as gone has none', async () => {
+    getDoc.mockResolvedValue({ exists: () => false });
+    mostrar();
+    expect(await screen.findByText('Sem certificado')).toBeTruthy();
+  });
+
+  it('offline says that it could not check, and the retry shows the certificate', async () => {
+    onlineManager.setOnline(false);
+    getDoc.mockRejectedValue(new FirebaseError('unavailable', 'the client is offline'));
+    mostrar();
+    const tentar = await screen.findByRole('button', { name: 'Tentar de novo' });
+    expect(screen.queryByText('Sem certificado')).toBeNull();
+    getDoc.mockResolvedValue({ exists: () => true, data: () => ({ certificado: CERTIFICADO }) });
+    fireEvent.click(tentar);
+    expect(await screen.findByText(CERTIFICADO.subjectCommonName)).toBeTruthy();
   });
 });

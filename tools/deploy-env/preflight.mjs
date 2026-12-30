@@ -260,9 +260,9 @@ const CODEBASES = {
     // `firebase.amazon.deploy.json` INERT: nobody has run it, and the deploy
     // itself is a manual coordinated human step in the migration window (window
     // item W9, root `CLAUDE.md` rule 8). The row is wired as a real predeploy hook
-    // while still earning its keep offline through `bundle-inlining.test.js` and
-    // `bundle-loads.test.js`, which build every CODEBASES `build.mjs`. Same MP
-    // shape: one region, inherited by every function of the codebase through
+    // while still earning its keep offline through `bundle-inlining.test.js`,
+    // which builds and loads every CODEBASES `build.mjs`. Same MP shape: one
+    // region, inherited by every function of the codebase through
     // `setGlobalOptions`.
     deployConfig: 'firebase.amazon.deploy.json',
     buildScript: 'apps/amazon/functions/build.mjs',

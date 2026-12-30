@@ -28,8 +28,8 @@ row carries what the channel CONFIRMED (`statusFinal`) rather than what was sent
 Mercado Livre refuses to reactivate a zero-stock listing and answers `paused` on
 a 200, and a row reading "Pausado" over that would be a green lie. The bulk
 action is deliberately **pause-only**; reactivating lives in the produto's
-channel tabs (Mercado Livre, Shopee), where the operator sees the listing they
-are putting back on air.
+channel tabs (Mercado Livre, Shopee, Loja Integrada), where the operator sees the
+listing they are putting back on air.
 
 ## What is NOT shared, and why
 
@@ -69,7 +69,8 @@ per-operation READMEs spell it out (`../estoque/README.md`, `../preco/README.md`
 (`run.ts` dispatches to the union of those ids): a conta no selected produto names
 is never called, so that denorm's completeness bounds every run. Each channel's
 link trigger keeps it — Mercado Livre on parent and variação links, Shopee on the
-parent link only, Amazon on the link's own produto (a family root also lists its
+parent link only, Loja Integrada on the link's own produto (main produto and
+variations alike), Amazon on the link's own produto (a family root also lists its
 children's contas, step 9b).
 
 ⚠️ **Known limit (#1529, Q6(v)):** a selection made ONLY of variation children of a family published by THIS app reaches no Shopee conta — the link trigger stamps the conta on the anchor alone, and `run.ts` dispatches to the contas the selection's `integracoesComProduto` names. The default `/produtos` list shows parents only. A child that DOES reach the backend is resolved to its anchor there.
@@ -88,10 +89,10 @@ the badge colours mean the same thing whatever the operation.
 
 ⚠️ **`enfileirado` is the fifth, and it is not a success wording.** A backend
 that only QUEUES the work answers it — Loja Integrada's and Amazon's stock pushes
-(master plan step 12) and price pushes (step 13); Amazon's routes say `enviado`,
-and its providers map that to `enfileirado`: the route sent nothing, and the
-channel's queue decides minutes later, from fresh reads, whether anything is
-written. It gets its own badge
+(master plan step 12) and price pushes (step 13), and Loja Integrada's pause
+(step 11); Amazon's routes say `enviado`, and its providers map that to
+`enfileirado`: the route sent nothing, and the channel's queue decides minutes
+later, from fresh reads, whether anything is written. It gets its own badge
 ("Enfileirado", blue) and its own count in the summary, which appears only when
 it is above zero, so a run without queued rows keeps the exact
 `Enviados N · Pulados N · Falhas N` line the e2e specs pin. `rotuloSucesso`
@@ -106,7 +107,8 @@ Enviado / Pulado / Erro by itself. Loja Integrada's price push is the only one t
 (`lib/loja-integrada/resultadoPreco.ts`).
 
 - **Without it nothing changes**, and neither does a row its `pendente` refuses:
-  "Enfileirado" stays the dialog's last word (Amazon, both stock pushes).
+  "Enfileirado" stays the dialog's last word (Amazon, both stock pushes, Loja
+  Integrada's pause).
 - **It only watches.** The dialog can be closed as soon as the run ended; closing
   stops the questions, never the sends.
 - **After 15 minutes it stops** and offers "Continuar acompanhando". It never turns

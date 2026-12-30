@@ -97,9 +97,14 @@ function arvore(input: { integracaoId: string; categoryId: number | null }) {
   return r === undefined ? Promise.reject(desconhecida(input.categoryId ?? 0)) : Promise.resolve(r);
 }
 
-/** The APP's defaults (`retry: 1`) — the component's own `retry` is only proved against them. */
+/**
+ * The APP's defaults (`retry: 1`) — the component's own `retry` is only proved against them.
+ * `retryDelay: 0` keeps every attempt and drops only the backoff between them.
+ */
 function novoQc(): QueryClient {
-  return new QueryClient({ defaultOptions: QUERY_DEFAULT_OPTIONS });
+  return new QueryClient({
+    defaultOptions: { queries: { ...QUERY_DEFAULT_OPTIONS.queries, retryDelay: 0 } },
+  });
 }
 
 function show(
@@ -244,11 +249,11 @@ describe('ShopeeCategoriaBrowser — text search over the whole tree', () => {
     show();
     digitar('cami');
 
-    const tentar = await screen.findByRole('button', { name: 'Tentar de novo' }, { timeout: 8000 });
+    const tentar = await screen.findByRole('button', { name: 'Tentar de novo' });
     fireEvent.click(tentar);
 
     expect(await screen.findByTestId('shopee-categoria-busca-resultados')).toBeTruthy();
-  }, 12_000);
+  });
 
   it('disabled: the box is disabled', () => {
     show({ disabled: true });
@@ -451,10 +456,10 @@ describe('ShopeeCategoriaBrowser — failures', () => {
       },
     );
     show();
-    const tentar = await screen.findByRole('button', { name: 'Tentar de novo' }, { timeout: 8000 });
+    const tentar = await screen.findByRole('button', { name: 'Tentar de novo' });
     fireEvent.click(tentar);
     await screen.findByTestId('shopee-categoria-linha-100001');
-  }, 12_000);
+  });
 });
 
 describe('ShopeeCategoriaBrowser — loading', () => {

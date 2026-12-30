@@ -28,6 +28,7 @@ import { EditProposal } from './EditProposal';
 import { completePreview, EDIT_TOOL, EditDetails, EditSummary, MergedFrom } from './EditSummary';
 import { ChartCoverage, proposalSizeChart } from './ChartCoverage';
 import { LISTING_TOOL, ListingProposal } from './ListingProposal';
+import { SHOPEE_LISTING_TOOL, ShopeeListingProposal } from './ShopeeListingProposal';
 import { ProductProposalEditor } from './ProductProposalEditor';
 import { otherInputKeys, productProposal } from './productProposal';
 
@@ -208,6 +209,8 @@ export function Review({
           </>
         ) : p.tool === LISTING_TOOL && object(p.preview.depois) ? (
           <ListingProposal proposal={p} />
+        ) : p.tool === SHOPEE_LISTING_TOOL && object(p.preview.depois) ? (
+          <ShopeeListingProposal proposal={p} />
         ) : (
           <Preview proposal={p} />
         )}

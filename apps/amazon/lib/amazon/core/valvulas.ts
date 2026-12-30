@@ -29,7 +29,8 @@
  * (`ON`, `on `, `true`, `dry-run`, blank and unset are all OFF). It sits ABOVE
  * the read switch: with the editor off nothing is read, not even a stored
  * schema. The definitions service takes the proof that it was read
- * (`autorizarPeloEditor`), so it cannot be called without it.
+ * (`autorizarPeloEditor`), so it cannot be called without it; the live read's
+ * body (step 11, `anunciosAoVivo/corpoAnunciosAoVivo.ts`) reads it itself.
  *
  * ## The write valves: the polarity fails safe
  *

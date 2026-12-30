@@ -343,8 +343,7 @@ a page of the 3-day queue irreversibly.
   Every producer shares them, so the shape and the dedup key agree; the doc id
   still carries each tick's own clock, so each producer owes its own
   idempotence.
-- `lib/shopee/avisos/pushSaude.ts` — the push-health aviso producer, one of the
-  **eight** avisos-inbox writers. It holds NO `millisToMicros`: it takes the µs
+- `lib/shopee/avisos/pushSaude.ts` — the push-health aviso producer. It holds NO `millisToMicros`: it takes the µs
   helpers from `avisos/autorizacao.ts`, which stays the one module on the AVISOS
   path that knows the unit (the three pedido seams above are the others).
 - `lib/shopee/testing/fakeDb.ts` (+ `fakeBucket.ts` for Cloud Storage) — the
@@ -1201,6 +1200,13 @@ The first WRITER of a listing. Reasoning: `anuncios/README.md`.
   time). Follow-ups #2064 (narrow the walk), #2061 (ENSURE's fallback).
   Registers 307–320: `anuncios/README.md`.
 - **Unsent edits of a PUBLISHED listing**: `anuncios/README.md`, «Unsent ERP edits».
+- **Two writers share the edit rules**: `rascunho.ts` and the MCP
+  (`apps/functions/src/mcp/shopeeListings.ts`) both decide through
+  `shopeeEdicaoRascunho.ts` in `packages/schemas`. Change a rule there, never here.
+- `app/api/internal/mcp/preflight` (`anuncios/mcpPreflight.ts`) answers the MCP's
+  questions with the functions' Google identity, not an operator's token. READ-ONLY:
+  no state-changing Shopee call and no Firestore write (`mcpPreflight.test.ts`). Its three
+  `ERP_MCP_*` variables: `apphosting.yaml`; unset ⇒ 401.
 
 ## Stock sync (`lib/shopee/estoque/`, step 12)
 

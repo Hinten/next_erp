@@ -64,11 +64,10 @@ functions deploy).**
   the legacy app may write the keys straight back. The authoritative run is the
   one inside the window. The script is idempotent, so rehearsal runs are safe.
 - **Before the functions deploy, preferably.** Every produto write fires
-  `onProdutoChanged` and `onProdutoMediaChanged`. Before the deploy those writes
-  fire nothing. After it, the history ignore list keeps `onProdutoChanged` from
-  recording a row, and `onProdutoMediaChanged` finds no media change. Both
-  still run once per produto, which moves the bottleneck to the functions fleet
-  for no benefit. `clientes` has no trigger either way.
+  `onProdutoChanged`. Before the deploy those writes fire nothing. After it, the
+  history ignore list keeps `onProdutoChanged` from recording a row, and its
+  media step finds no media change. It still runs once per produto, which moves
+  the bottleneck to the functions fleet for no benefit. `clientes` has no trigger either way.
 - **No ordering against the other passes.** No other script writes these keys.
   The produto walks of `produto-ultima-modificacao` and the deletes here touch
   disjoint fields, so they can run in either order.

@@ -49,12 +49,12 @@
 import { z } from 'zod';
 import {
   AGUARDAR_KIT_INCERTO_SHOPEE_MS,
+  FRASE_MARCA_NAO_ESCOLHIDA_SHOPEE,
   ESTADO_ANUNCIO_SHOPEE,
   FUSO_FISCAL,
   SHOPEE_IMPORT_STATUS,
   TIPO_ACAO_SUGERIDA_PUBLICACAO_SHOPEE,
   anuncioShopeeVivo,
-  descreverFaixaShopee,
   ehVinculoSubstituido,
   estadoAnuncioShopeeSchema,
   type AcaoSugeridaPublicacaoShopee,
@@ -62,8 +62,6 @@ import {
   type CanalLogisticaRascunhoShopee,
   type EstadoAnuncioShopee,
   type EstadoPublicacaoRascunhoShopee,
-  type FaixaDto,
-  type PendenciaRascunhoShopee,
   type TipoAcaoSugeridaPublicacaoShopee,
   type VinculoConflitanteShopee,
 } from '@delfrance/schemas';
@@ -1096,13 +1094,7 @@ export const FRASE_RASCUNHO_EM_KIT_VIRTUAL_SHOPEE =
   'anúncio comum não se aplica — descarte este rascunho e use «Publicar como kit nativo» ' +
   'nesta conta.';
 
-/**
- * The draft's "brand still to choose" — the pendência AND the copy of the
- * publish's `marca-nao-escolhida` refusal (one constant for both, §C #3).
- * "Sem marca" is a choice; nothing chosen is not.
- */
-export const FRASE_MARCA_NAO_ESCOLHIDA_SHOPEE =
-  'Escolha a marca deste rascunho (ou «Sem marca») antes de publicar.';
+export { FRASE_MARCA_NAO_ESCOLHIDA_SHOPEE };
 
 /**
  * The ordinary listing's refusal motivos the tab words or BRANCHES on (#1911;
@@ -1913,67 +1905,16 @@ export const FRASE_RASCUNHO_INCERTO_SHOPEE =
 
 /* ---- Pendências ----------------------------------------------------------- */
 
-/** The draft names no category (a LEAF of the conta's Shopee tree). */
-export const FRASE_PENDENCIA_CATEGORIA_AUSENTE_SHOPEE =
-  'Escolha a categoria (uma categoria final da árvore da Shopee).';
-
-/** Neither the draft nor the stored produto has a usable title. */
-export const FRASE_PENDENCIA_SEM_NOME_SHOPEE =
-  'O anúncio não tem título: escreva o título do anúncio.';
-
-/** Neither the draft nor the stored produto (aba Descrição) has a usable description. */
-export const FRASE_PENDENCIA_SEM_DESCRICAO_SHOPEE =
-  'O anúncio não tem descrição: escreva uma aqui ou preencha a Descrição do produto (aba ' +
-  'Descrição).';
-
-/**
- * A title or description outside the category's band: its length (the TRIMMED
- * text's, the publisher's measure) and the band as the schemas describe it.
- */
-export function fraseDoTextoForaDaFaixaShopee(
-  qual: 'titulo' | 'descricao',
-  comprimento: number,
-  banda: FaixaDto | null | undefined,
-): string {
-  const oQue = qual === 'titulo' ? 'O título' : 'A descrição';
-  return (
-    `${oQue} tem ${String(comprimento)} caracteres; esta categoria aceita ` +
-    `${descreverFaixaShopee(banda)}.`
-  );
-}
-
-/**
- * Mandatory attributes left empty — the `atributo-obrigatorio` pendência, which
- * the draft's «Atributos» section fills (#1911 P13). `nomes` are the
- * pendência's own, joined as they come.
- */
-export function fraseDosAtributosObrigatoriosShopee(nomes: readonly string[]): string {
-  return `Preencha os atributos obrigatórios: ${nomes.join(', ')}.`;
-}
-
-/**
- * The sentence of ONE pendência (`pendenciasDoRascunhoShopee`,
- * `@delfrance/schemas` — the listing assembly's own predicates). Exhaustive by
- * type: a kind added there breaks the build here until it has a sentence.
- */
-export function textoDaPendenciaRascunhoShopee(p: PendenciaRascunhoShopee): string {
-  switch (p.tipo) {
-    case 'sem-nome':
-      return FRASE_PENDENCIA_SEM_NOME_SHOPEE;
-    case 'titulo-fora-da-faixa':
-      return fraseDoTextoForaDaFaixaShopee('titulo', p.comprimento, p.faixa);
-    case 'sem-descricao':
-      return FRASE_PENDENCIA_SEM_DESCRICAO_SHOPEE;
-    case 'descricao-fora-da-faixa':
-      return fraseDoTextoForaDaFaixaShopee('descricao', p.comprimento, p.faixa);
-    case 'categoria-ausente':
-      return FRASE_PENDENCIA_CATEGORIA_AUSENTE_SHOPEE;
-    case 'atributo-obrigatorio':
-      return fraseDosAtributosObrigatoriosShopee(p.nomes);
-    case 'marca-nao-escolhida':
-      return FRASE_MARCA_NAO_ESCOLHIDA_SHOPEE;
-  }
-}
+// The sentences live in `@delfrance/schemas` (`pendenciaRascunhoShopee.ts`): the
+// ERP's MCP server words the same pendências.
+export {
+  FRASE_PENDENCIA_CATEGORIA_AUSENTE_SHOPEE,
+  FRASE_PENDENCIA_SEM_DESCRICAO_SHOPEE,
+  FRASE_PENDENCIA_SEM_NOME_SHOPEE,
+  fraseDoTextoForaDaFaixaShopee,
+  fraseDosAtributosObrigatoriosShopee,
+  textoDaPendenciaRascunhoShopee,
+} from '@delfrance/schemas';
 
 /* ---- The second listing (D15) --------------------------------------------- */
 

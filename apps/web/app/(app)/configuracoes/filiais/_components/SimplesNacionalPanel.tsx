@@ -45,7 +45,6 @@ import {
 import { notifications } from '@mantine/notifications';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FirebaseError } from 'firebase/app';
-import { getDoc } from 'firebase/firestore';
 import { z } from 'zod';
 
 import { PERM } from '@delfrance/auth';
@@ -70,12 +69,9 @@ import {
 import { DecimalInput } from '@delfrance/ui';
 
 import { usePermission } from '@/lib/auth';
-import { NFE_CONFIG_DOC_ID, nfeConfigCollection } from '@/lib/data/nfeConfigCollection';
-import {
-  SIMPLES_CONFIG_DOC_ID,
-  simplesNacionalConfigCollection,
-} from '@/lib/data/simplesNacionalConfigCollection';
+import { RegistroNaoConferidoError } from '@/lib/data/lerDocConferido';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
+import { nfeConfigQuery, simplesConfigQuery } from '@/lib/fiscal/configsDaFilial';
 import { createSimplesConfigPort } from '@/lib/fiscal/simplesConfigPort';
 import {
   SimplesConfigConflictError,
@@ -84,6 +80,7 @@ import {
   saveSimplesConfig,
   type PainelSimplesKey,
 } from '@/lib/fiscal/saveSimplesConfig';
+import { ConfigNaoConferida } from './ConfigNaoConferida';
 
 /** A fraction (0.06728) as a pt-BR percentage with three decimals. */
 export function formatAliquota(fracao: number | null): string {
@@ -245,26 +242,12 @@ export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
   const queryClient = useQueryClient();
   const { allowed: canWrite } = usePermission(PERM.fiscal.write);
 
-  const cfgQuery = useQuery({
-    queryKey: ['simplesnacional', filialId],
-    queryFn: async () => {
-      const snap = await getDoc(
-        simplesNacionalConfigCollection.docRef(db, { filialId }, SIMPLES_CONFIG_DOC_ID),
-      );
-      return snap.exists() ? snap.data() : null;
-    },
-  });
+  const cfgQuery = useQuery(simplesConfigQuery(db, filialId));
 
   // Same key as the "Configurações NFe" tab, so its save refreshes this one.
   // Not read yet, or denied: the switch counts as off, and the emission still
   // refuses the two together.
-  const nfeCfgQuery = useQuery({
-    queryKey: ['nfeconfig', filialId],
-    queryFn: async () => {
-      const snap = await getDoc(nfeConfigCollection.docRef(db, { filialId }, NFE_CONFIG_DOC_ID));
-      return snap.exists() ? snap.data() : null;
-    },
-  });
+  const nfeCfgQuery = useQuery(nfeConfigQuery(db, filialId));
 
   const [anexo, setAnexo] = useState<AnexoSimplesWire | null>(null);
   // ⚠️ Three-valued: `undefined` is "untouched", `null` is "the operator
@@ -380,6 +363,15 @@ export function SimplesNacionalPanel({ filialId }: { filialId: string }) {
   });
 
   if (cfgQuery.isLoading) return <Loader size="sm" />;
+  if (cfgQuery.error instanceof RegistroNaoConferidoError) {
+    return (
+      <ConfigNaoConferida
+        erro={cfgQuery.error}
+        tentando={cfgQuery.isFetching}
+        onTentarDeNovo={() => void cfgQuery.refetch()}
+      />
+    );
+  }
   if (cfgQuery.isError) {
     return (
       <Alert color="red" title="Falha ao carregar a configuração do Simples Nacional">
