@@ -436,6 +436,7 @@ export function PedidoForm({
     id: pedidoId,
     fromCache,
     isDirty: form.formState.isDirty,
+    isDirtyNow: () => form.control._formState.isDirty,
     onSeed: (serverTruth) => {
       form.reset(buildDefaults(defaultValues, pedidoId, ehSaida, usuarioRef));
       onSeeded?.(serverTruth);

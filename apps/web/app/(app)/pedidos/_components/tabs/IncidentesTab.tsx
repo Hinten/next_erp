@@ -1,6 +1,14 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState, type MutableRefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from 'react';
 import {
   Alert,
   Badge,
@@ -218,6 +226,17 @@ function IncidentesManager({
     null,
   );
   const [form, setForm] = useState<IncidenteFormState>(EMPTY_INCIDENTE_FORM);
+  // True from an operator's edit until the render that shows it. `baselineDiffers`
+  // only knows about edits already rendered, so the server-truth re-seed asks
+  // this too (see `isDirtyNow` in `useServerTruthSeed`).
+  const editPending = useRef(false);
+  const editForm = (update: (f: IncidenteFormState) => IncidenteFormState) => {
+    editPending.current = true;
+    setForm(update);
+  };
+  useLayoutEffect(() => {
+    editPending.current = false;
+  }, [form]);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   // Deletes follow the editor-wide staged-deletion rule: keep the row visible,
@@ -319,6 +338,7 @@ function IncidentesManager({
     id: editingId ?? undefined,
     fromCache,
     isDirty: baselineDiffers,
+    isDirtyNow: () => baselineDiffers || editPending.current,
     onSeed: seedFromServerTruth,
   });
 
@@ -338,7 +358,7 @@ function IncidentesManager({
   function toggleResolucao(on: boolean) {
     // Default the date to now the first time a resolução is enabled (legacy
     // `DateTime.now()` default).
-    setForm((f) => ({
+    editForm((f) => ({
       ...f,
       registrarResolucao: on,
       resData: on ? (f.resData ?? nowMicros()) : f.resData,
@@ -557,7 +577,7 @@ function IncidentesManager({
                 label="Tipo"
                 data={tipoOptions}
                 value={form.tipo}
-                onChange={(v) => v && setForm((f) => ({ ...f, tipo: v }))}
+                onChange={(v) => v && editForm((f) => ({ ...f, tipo: v }))}
                 allowDeselect={false}
                 disabled={resFieldsDisabled || importado}
                 description={importado ? 'Definido pela importação do canal' : undefined}
@@ -566,7 +586,7 @@ function IncidentesManager({
                 label="Origem"
                 data={origemOptions}
                 value={form.origem}
-                onChange={(v) => setForm((f) => ({ ...f, origem: v ?? '' }))}
+                onChange={(v) => editForm((f) => ({ ...f, origem: v ?? '' }))}
                 disabled={disabled || importado || !!live?.resolucao?.frete?.printLabelId}
                 description={importado ? 'Definida pela importação do canal' : undefined}
               />
@@ -578,10 +598,10 @@ function IncidentesManager({
               onChange={(e) => {
                 // Read the value eagerly: React nulls `currentTarget` after the
                 // dispatch, and dev StrictMode re-invokes the updater later, so
-                // reading it inside `setForm((f) => …)` throws `currentTarget is
+                // reading it inside `editForm((f) => …)` throws `currentTarget is
                 // null`. The const keeps the updater pure.
                 const value = e.currentTarget.value;
-                setForm((f) => ({ ...f, motivo: value }));
+                editForm((f) => ({ ...f, motivo: value }));
               }}
               disabled={resFieldsDisabled}
               autosize
@@ -593,7 +613,7 @@ function IncidentesManager({
               value={form.comentarios}
               onChange={(e) => {
                 const value = e.currentTarget.value;
-                setForm((f) => ({ ...f, comentarios: value }));
+                editForm((f) => ({ ...f, comentarios: value }));
               }}
               disabled={resFieldsDisabled}
               autosize
@@ -623,7 +643,7 @@ function IncidentesManager({
                     placeholder="Selecione"
                     data={resolucaoTipoOptions}
                     value={form.resTipo}
-                    onChange={(v) => setForm((f) => ({ ...f, resTipo: v ?? '' }))}
+                    onChange={(v) => editForm((f) => ({ ...f, resTipo: v ?? '' }))}
                     disabled={resFieldsDisabled}
                     withAsterisk
                     // Surface the requirement as soon as "Registrar resolução" is on,
@@ -634,7 +654,7 @@ function IncidentesManager({
                     label="Data da resolução"
                     value={epochToPickerString(form.resData, 'us')}
                     onChange={(v) =>
-                      setForm((f) => ({ ...f, resData: pickerStringToEpoch(v, 'us') }))
+                      editForm((f) => ({ ...f, resData: pickerStringToEpoch(v, 'us') }))
                     }
                     valueFormat="DD/MM/YYYY HH:mm"
                     clearable
@@ -644,7 +664,7 @@ function IncidentesManager({
                 <CurrencyInput
                   label="Despesa da resolução"
                   value={form.resValor}
-                  onChange={(n) => setForm((f) => ({ ...f, resValor: n }))}
+                  onChange={(n) => editForm((f) => ({ ...f, resValor: n }))}
                   disabled={resFieldsDisabled}
                 />
                 <Textarea
@@ -653,7 +673,7 @@ function IncidentesManager({
                   value={form.resComentarios}
                   onChange={(e) => {
                     const value = e.currentTarget.value;
-                    setForm((f) => ({ ...f, resComentarios: value }));
+                    editForm((f) => ({ ...f, resComentarios: value }));
                   }}
                   disabled={resFieldsDisabled}
                   autosize

@@ -1,6 +1,6 @@
 'use client';
 
-import { useLayoutEffect, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 
 export interface ServerTruthSeedArgs {
   /** Record id of the current snapshot; `undefined` while nothing is loaded. */
@@ -13,6 +13,18 @@ export interface ServerTruthSeedArgs {
   fromCache: boolean | undefined;
   /** Whether the form holds unsaved edits — a dirty form is never overwritten. */
   isDirty: boolean;
+  /**
+   * The same question, answered at the moment of the call instead of by the
+   * render that scheduled the effect: `() => form.control._formState.isDirty`
+   * for react-hook-form.
+   *
+   * ⚠️ An edit can land after a snapshot commits and before React runs that
+   * commit's effects. `isDirty` still says `false` there, so without this the
+   * correction reset the form and silently dropped the edit: the pedido editor
+   * answered "Nenhuma alteração para salvar" to an operator who had just picked
+   * a new estado.
+   */
+  isDirtyNow: () => boolean;
   /**
    * Apply the snapshot. Called at most twice per record: once for the first
    * paint, once more when server truth arrives and the form is still pristine.
@@ -58,23 +70,28 @@ export interface ServerTruthSeedArgs {
  *
  * Extracted from `ObjectView`, whose tests pin this behaviour.
  */
-export function useServerTruthSeed({ id, fromCache, isDirty, onSeed }: ServerTruthSeedArgs): void {
+export function useServerTruthSeed({
+  id,
+  fromCache,
+  isDirty,
+  isDirtyNow,
+  onSeed,
+}: ServerTruthSeedArgs): void {
   /** Last id painted from ANY source (cache or server). */
   const seededId = useRef<string | undefined>(undefined);
   /** Last id corrected from server truth — so the correction happens once. */
   const serverSeededId = useRef<string | undefined>(undefined);
 
-  // ⚠️ A LAYOUT effect, because `isDirty` is the value this render captured. A
-  // passive effect runs some time after the commit, and an edit made in between
-  // is already in the form while this closure still says `isDirty: false` — so
-  // `onSeed` reset the form and silently dropped it. That is how the pedido
-  // editor answered "Nenhuma alteração para salvar" to an operator who had just
-  // picked a new estado. Inside the commit no event can run in between.
-  useLayoutEffect(() => {
+  // ⚠️ Passive on purpose. A layout effect would also close the race `isDirtyNow`
+  // closes, but it would run before the children's passive effects: `form.reset`
+  // unregisters every field, so a child seeding its own field with `resetField`
+  // in the same commit would do nothing (the Loja Integrada freight tabs).
+  useEffect(() => {
     if (id === undefined) return;
     const serverTruth = fromCache === false;
     const firstPaint = seededId.current !== id;
-    const correctCachePaint = serverTruth && serverSeededId.current !== id && !isDirty;
+    const correctCachePaint =
+      serverTruth && serverSeededId.current !== id && !isDirty && !isDirtyNow();
     if (!firstPaint && !correctCachePaint) return;
     onSeed(serverTruth);
     seededId.current = id;
@@ -93,8 +110,8 @@ export function useServerTruthSeed({ id, fromCache, isDirty, onSeed }: ServerTru
     // `onSeed` resets the form, which drives `isDirty` false and re-runs this
     // once more, by which point `serverSeededId.current === id` stops it.
     //
-    // `onSeed` stays out on purpose — it is a fresh closure every render, and
-    // depending on it would re-seed on any parent re-render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- onSeed is a fresh closure every render; tracking it re-seeds on any parent render (see above)
+    // `onSeed` and `isDirtyNow` stay out on purpose — they are fresh closures
+    // every render, and depending on them would re-seed on any parent re-render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- both are fresh closures every render; tracking them re-seeds on any parent render (see above)
   }, [id, fromCache, isDirty]);
 }

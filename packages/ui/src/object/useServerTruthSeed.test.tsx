@@ -4,18 +4,18 @@ import { render, screen } from '@testing-library/react';
 import { useForm } from 'react-hook-form';
 import { useServerTruthSeed, type ServerTruthSeedArgs } from './useServerTruthSeed';
 
+type Emission = Omit<ServerTruthSeedArgs, 'onSeed' | 'isDirtyNow'>;
+
 /**
  * Drives the hook through a snapshot sequence. Each entry is one emission; the
  * component re-renders per entry, which is what a live `onSnapshot` does.
  */
-function Harness(props: Omit<ServerTruthSeedArgs, 'onSeed'> & { onSeed: (s: boolean) => void }) {
-  useServerTruthSeed(props);
+function Harness(props: Emission & { onSeed: (s: boolean) => void }) {
+  useServerTruthSeed({ ...props, isDirtyNow: () => props.isDirty });
   return null;
 }
 
-function seedThrough(
-  emissions: ReadonlyArray<Omit<ServerTruthSeedArgs, 'onSeed'>>,
-): Array<boolean> {
+function seedThrough(emissions: ReadonlyArray<Emission>): Array<boolean> {
   const seen: boolean[] = [];
   const onSeed = (serverTruth: boolean) => void seen.push(serverTruth);
   const { rerender } = render(<Harness {...emissions[0]!} onSeed={onSeed} />);
@@ -146,6 +146,7 @@ function EdicaoNoCommitDoServidor({ fromCache }: { fromCache: boolean }) {
     id: 'p1',
     fromCache,
     isDirty: form.formState.isDirty,
+    isDirtyNow: () => form.control._formState.isDirty,
     onSeed: () => form.reset({ estado: 'finalizado' }),
   });
   useLayoutEffect(() => {
