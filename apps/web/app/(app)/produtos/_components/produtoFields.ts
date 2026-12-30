@@ -160,8 +160,10 @@ export const produtoObjectViewSchema = produtoPageBaseSchema.extend({
  * armed while another tab shows. Persisting it would keep its listeners alive
  * with no registration to guard.
  *
- * Amazon and Loja Integrada are absent too: they register no flush and hold no
- * unsaved work.
+ * **Loja Integrada** is absent for the same reasons: no flush, and what was typed
+ * there and not sent is kept by the tab's body and told to the page through
+ * `onDirtyChange`, with no effect cleanup. Amazon is absent too: it registers no
+ * flush and holds no unsaved work.
  */
 export const PRODUTO_PERSISTENT_SECTIONS: string[] = [
   SECTION_MERCADO_LIVRE,
