@@ -190,6 +190,51 @@ the totals match the ERP's `/relatorios/mais-vendidos` for outgoing `pago` and
   `MAX_DIAS` in `src/mcp/salesRanking.ts` before enabling: the function stops at
   120 seconds.
 
+## One proposal for every change to a product
+
+`propor_edicao_produto` (`src/mcp/catalogEdit.ts`) carries any number of changes to
+one existing product: its fields, its variations, new combinations, the kit recipes,
+the size chart, photos, videos, attachments and price increases. The operator opens
+one review and approves once.
+
+- It runs the tools that make each change alone, in the order of `MCP_EDICAO_AREAS`
+  (`@delfrance/schemas`). Each part reads the product as the earlier parts leave it
+  (`ToolContext.projecao`), so a price is calculated with the kit cost saved with it.
+- Everything is read before anything is written, and all writes go in the approval's
+  one transaction. A refused part refuses the call and names the part. A blocked part
+  blocks the whole proposal until the operator takes it out on the review screen.
+- A variation created in the same proposal has no id yet, so `kit.variacoes` names it by
+  its options (`opcoes`). A simple product can become a kit with sizes in one approval.
+- Files are copied before the transaction, under the same lock as `organizar_fotos`.
+- The permissions are those of the parts sent (`Tool.inputPermissions`).
+- Removing a video or an attachment needs its own confirmation, because the file is
+  deleted. A removed photo is kept in the product's reference photos.
+
+### Merging proposals that already exist
+
+`juntar_propostas` (`src/mcp/merge.ts`, `juntar` in `review.ts`) turns 2 to 10
+undecided proposals for one product into one `propor_edicao_produto` proposal. The
+server reads the stored inputs, so the agent does not send the data again.
+
+- Different fields merge on their own. Two values for one field, or a field whose
+  stored value is no longer the one the proposal was made from, is a conflict:
+  nothing is written and the answer lists each one with its options. The agent
+  repeats the call with the value in `ajustes` or the field in `descartar`.
+- A kit, a size chart, new combinations, photos, videos and attachments are one
+  choice each. Photos use positions, so a changed gallery is always a conflict.
+- The review shows the originals, the operator's comments on them and each decision
+  of the agent. Warnings and confirmations are calculated again on the result.
+- The originals become `withdrawn` (`replacedBy`) in the transaction that creates the
+  new proposal. If one of them was approved or edited first, nothing is created.
+- Not mergeable: a new product, creating or editing a size chart, size-chart photos,
+  anything sent to Mercado Livre, and a price proposal for several products.
+- Filing a second proposal for a product answers with
+  `propostasPendentesMesmoProduto`, which tells the agent to merge.
+
+⚠️ **Rollout order.** The web app must know this tool before the Functions codebase
+creates its proposals. Rolling the Functions back to a version that lists only the
+tools it knows hides these proposals but keeps them stored.
+
 ## Migrating a legacy Mercado Livre listing
 
 Use a single parent product and a single legacy listing per proposal.
@@ -325,6 +370,15 @@ existing migration queue and preserve the receipts.
   copy itself is interrupted, retry after three minutes: files already copied
   are skipped, and copied files of a product that was never created are
   removed by the unreferenced arquivo sweep after its grace window.
+- File one `propor_edicao_produto` for a test product with a new name, a photo, the
+  size chart and a price. Check that "O que muda" lists the four parts, take one out,
+  confirm the new preview and approve once. All the remaining parts must be saved.
+- File separate proposals for one test product (name, chart, photos, price). From the
+  second one, the answer lists the others under `propostasPendentesMesmoProduto`. File
+  a second name too, then ask the agent to merge: the first call must answer
+  `criada: false` with the name conflict, and the second must create one proposal.
+  The review shows "Propostas juntadas" and the decision, the originals show
+  **Retirada pelo agente**, and one approval applies everything.
 - Edit a family's variations with `propor_alteracao_variacoes`: rename one,
   change a SKU to one already in use (refused), and reorder with the full list
   of variation IDs. A product without variations is edited on the parent.

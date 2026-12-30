@@ -19,7 +19,7 @@ import {
 import { getAdminApp } from '../lib/admin';
 import { authorize, denied, expiry, type Principal } from './auth';
 import { photoBits, suppliedBytes, upload, uploadRef } from './photos';
-import { PRODUTO_INEXISTENTE } from './catalogBase';
+import { PRODUTO_INEXISTENTE, projetar } from './catalogBase';
 import { McpError, type Claim, type Tool, type ToolContext } from './types';
 
 // Same limits as the product screen (VideoManager / AnexoManager).
@@ -185,7 +185,7 @@ async function mediaMeta(db: Firestore, tx: Transaction, uid: string, id: string
   return found.data;
 }
 
-const organize = z.strictObject({
+export const organize = z.strictObject({
   id: docIdSchema.max(180),
   tipo,
   uploadIds: z.array(z.uuid()).max(5).default([]),
@@ -260,7 +260,7 @@ export async function stagedMedia(
     novo: { uploadId, nome: m.nome, tamanho: m.size, tipo: m.contentType },
   };
 }
-function view(list: Entry[]) {
+export function view(list: Entry[]) {
   return list.map((v, indice) => ({
     indice,
     arquivoId: idFromRefOrNull(v.arquivoOuterRef),
@@ -274,8 +274,9 @@ async function organizeMedia(ctx: ToolContext, raw: Record<string, unknown>) {
   const field = video ? 'videos' : 'anexos';
   const { db, tx } = ctx;
   const ref = produtoCollection.docRef(db, {}, a.id);
-  const current = (await tx.get(ref)).data();
-  if (!current) throw new McpError(PRODUTO_INEXISTENTE);
+  const stored = (await tx.get(ref)).data();
+  if (!stored) throw new McpError(PRODUTO_INEXISTENTE);
+  const current = projetar(ctx, a.id, stored);
   const before: Entry[] = video
     ? z.array(videoSchema).parse(current.videos ?? [])
     : z.array(anexoSchema).parse(current.anexos ?? []);
@@ -325,6 +326,7 @@ async function organizeMedia(ctx: ToolContext, raw: Record<string, unknown>) {
         produtoCollection.parseMerge({ [field]: after, ultimaModificacao: Date.now() }),
       );
     },
+    projeta: [{ id: a.id, data: { [field]: after } }],
   };
 }
 

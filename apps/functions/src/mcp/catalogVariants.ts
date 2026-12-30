@@ -35,7 +35,7 @@ import {
 } from './catalogBase';
 import { recipeInput } from './catalogKit';
 import { Problems } from './problems';
-import { McpError, type ToolContext, type ToolResult } from './types';
+import { McpError, type Projetado, type ToolContext, type ToolResult } from './types';
 import { createAdminProdutoPort } from './catalogPort';
 
 export const variantSelection = z
@@ -170,6 +170,13 @@ export function applyChildren(ctx: ToolContext, children: ChildPlan[], now: numb
     else if (row.patch)
       ctx.tx.update(ref, produtoCollection.parseMerge({ ...row.patch, ultimaModificacao: now }));
   }
+}
+
+/** The same rows `applyChildren` writes, for the next part of a complete edit. */
+export function projetaFilhos(children: ChildPlan[]): Projetado[] {
+  return children.flatMap(({ id, before, after, patch }) =>
+    before ? (patch ? [{ id, data: patch }] : []) : [{ id, data: after, novo: true as const }],
+  );
 }
 
 /**
@@ -340,7 +347,7 @@ export async function planVariants(
   return { plans, patch, grupos: snapshots.map((s) => ({ grupoId: s.id, versao: version(s) })) };
 }
 
-const variationSchema = z.strictObject({
+export const variationSchema = z.strictObject({
   produtoId: catalogId,
   variacoes: variantSelection,
   reaproveitarEmSku: skuInput.optional(),
@@ -396,6 +403,7 @@ async function propose(
             );
             applyChildren(ctx, plans, now);
           },
+          projeta: [{ id: produtoId, data: patch }, ...projetaFilhos(plans)],
         }
       : {}),
   };
@@ -442,7 +450,7 @@ export const simularVariacoes = catalogTool(
 );
 
 const childEdit = z.strictObject({ produtoId: catalogId, ...childIdentity });
-const childEditSchema = z.strictObject({
+export const childEditSchema = z.strictObject({
   produtoId: catalogId,
   variacoes: z.array(childEdit).max(50).default([]),
   ordem: z.array(catalogId).min(1).max(50).optional(),
@@ -530,6 +538,7 @@ export const proporAlteracaoVariacoes = catalogTool(
         ? ['Anúncios vinculados pelo SKU podem precisar de revisão nos canais.']
         : [],
       apply: () => applyChildren(ctx, changed, Date.now()),
+      projeta: projetaFilhos(changed),
     };
   },
 );

@@ -16,6 +16,7 @@ import { see } from './mlCommon';
 import { localChartLink } from './mlCharts';
 import { prepareUptin, uptinReceipt } from './mlUptin';
 import { catalogTools } from './catalog';
+import { editOwner, estadoDoProduto, promoteEdit, proporEdicaoProduto } from './catalogEdit';
 import { newProductUploads, promoteNewProduct } from './catalogMedia';
 import { contextTools } from './context';
 import { docsTools } from './docs';
@@ -30,6 +31,15 @@ import {
   photoBits,
   thumbnail,
 } from './photos';
+import {
+  combinar,
+  edicaoDe,
+  juncaoSchema,
+  mergeInput,
+  produtoDaJuncao,
+  registro,
+  type Conflito,
+} from './merge';
 import { groupIds, missingFromProduct } from './missing';
 import { McpError, type Tool, type ToolResult } from './types';
 import { prepareUploads, uploadTools } from './uploads';
@@ -96,12 +106,15 @@ const schema = z.object({
   confirmations: z.array(z.string()),
   links: z.array(z.string()),
   send: bag.optional(),
+  juncao: juncaoSchema.optional(),
 });
 export type Proposal = z.infer<typeof schema>;
 /** Statuses nothing has acted on yet: the operator may still approve, and the agent may withdraw. */
 const OPEN: readonly string[] = ['draft', 'review', 'changes', 'conflict'];
 const STATUS_HINT =
   'Status: draft (bloqueada), review (aguarda o operador), changes (ajustes pedidos, leia comment), conflict (dados mudaram), applied (aplicada), rejected (rejeitada), withdrawn (retirada), sending, validation ou unconfirmed (envio a um canal em andamento).';
+const EDICAO = 'propor_edicao_produto';
+export const JUNTAR = 'juntar_propostas';
 const queryTools: Record<string, Tool> = {
   consultar_migracao_uptin: {
     kind: 'read',
@@ -149,6 +162,16 @@ const queryTools: Record<string, Tool> = {
       throw denied();
     },
   },
+  [JUNTAR]: {
+    kind: 'proposal',
+    description:
+      'Junte de 2 a 10 propostas suas, ainda não decididas, do MESMO produto existente em uma única proposta (propor_edicao_produto), para o operador aprovar uma vez só. O servidor lê as entradas guardadas: não envie os dados de novo. Campos diferentes são unidos sozinhos. Se duas propostas divergem em um campo, ou se o cadastro mudou, a resposta traz criada: false e conflitos, e nada muda: decida cada um e repita a chamada com o valor escolhido em ajustes ou com o campo em descartar. Suas decisões aparecem para o operador. As originais são retiradas na mesma operação. Não junta produto novo, criação ou alteração de tabela de medidas, anúncios, envios ao Mercado Livre nem preços de vários produtos.',
+    schema: mergeInput,
+    permissions: PERM.produto.read | PERM.produto.write,
+    async run() {
+      throw denied();
+    },
+  },
   retirar_proposta: {
     kind: 'withdraw',
     description:
@@ -163,6 +186,7 @@ const queryTools: Record<string, Tool> = {
 export const tools: Record<string, Tool> = {
   ...docsTools,
   ...catalogTools,
+  [EDICAO]: proporEdicaoProduto,
   ...marketplaceTools,
   ...photoTools,
   ...mediaTools,
@@ -189,6 +213,7 @@ const ownInput = (input: Record<string, unknown>): [unknown, unknown] => [
 const promoters: Record<string, Promoter> = {
   organizar_fotos: { run: (db, actor, input) => promote(db, actor, input), owner: ownInput },
   organizar_midia: { run: (db, actor, input) => promoteMedia(db, actor, input), owner: ownInput },
+  [EDICAO]: { run: promoteEdit, owner: editOwner },
   propor_produto: {
     run: promoteNewProduct,
     owner: (input, key) =>
@@ -213,15 +238,21 @@ export function canRun(actor: Principal, tool: Tool) {
     (actor.mask & tool.permissions) === tool.permissions
   );
 }
-/** The bits one call needs: naming an account also requires reading integrations. */
+/** The bits one call needs: an account, or a part of a complete edit, may ask for more. */
 function needed(tool: Tool, input: Record<string, unknown>) {
-  return tool.permissions | (input.integracaoId ? (tool.accountPermissions ?? 0n) : 0n);
+  return (
+    tool.permissions |
+    (input.integracaoId ? (tool.accountPermissions ?? 0n) : 0n) |
+    (tool.inputPermissions?.(input) ?? 0n)
+  );
 }
 function requireAccount(bits: bigint, tool: Tool, input: Record<string, unknown>) {
   const required = needed(tool, input);
   if ((bits & required) !== required)
     throw new McpError(
-      'É necessário acesso de leitura a integrações para usar integracaoId. Omita-o para usar só os dados do ERP.',
+      input.integracaoId
+        ? 'É necessário acesso de leitura a integrações para usar integracaoId. Omita-o para usar só os dados do ERP.'
+        : 'É necessário acesso de leitura a integrações (preços e contas) e de escrita a arquivos (fotos, vídeos e anexos) para estas partes da edição.',
     );
 }
 export function boundedJson(value: unknown, limit = 400_000): string {
@@ -406,6 +437,8 @@ async function propose(
       input,
       status: result.blocked?.length ? 'draft' : 'review',
       ...details(result),
+      // The operator's edit keeps the record of the proposals this one was merged from.
+      ...(prior?.juncao ? { juncao: prior.juncao } : {}),
     };
     // One transaction: the operator never sees both, nor neither.
     if (replaced) {
@@ -472,6 +505,89 @@ const withdrawn = (row: Proposal, comment: string): Proposal => ({
   updatedAt: Date.now(),
   comment,
 });
+/**
+ * Merges the agent's own undecided proposals for one product into one complete edit. The
+ * proposals are read twice: once to find the conflicts and the chart Mercado Livre must be
+ * asked about, and again in the transaction that writes. The second read decides everything
+ * anew (`withdrawable`, then `combinar` against the live product), so an approval, an edit or
+ * a product change in between leaves the originals as they are. The new proposal and the
+ * withdrawals are one write: at most 11 documents and their audits of 400 kB each, below
+ * Firestore's limit for a transaction.
+ */
+async function juntar(
+  db: Firestore,
+  actor: Principal,
+  args: Record<string, unknown>,
+  key: string,
+): Promise<{ row: Proposal } | { conflitos: Conflito[] }> {
+  const { propostas, motivo, ...escolhas } = mergeInput.parse(args);
+  const pedido = bag.parse(JSON.parse(boundedJson({ propostas, motivo, ...escolhas })));
+  if (new Set(propostas.map((p) => p.id)).size !== propostas.length)
+    throw new McpError('Proposta repetida em propostas.');
+  if (propostas.some((p) => p.id === key))
+    throw new McpError('Use um requestId novo para juntar propostas.');
+  const { permissions } = checkTool(JUNTAR);
+  const tool = checkTool(EDICAO);
+  const contexto = (tx: Transaction, bits: bigint, now: number) => ({
+    db,
+    tx,
+    uid: actor.uid,
+    bits,
+    id: key,
+    now,
+    applying: false,
+  });
+  async function ler(tx: Transaction) {
+    const bits = await authorize(db, tx, actor, permissions);
+    const snap = await tx.get(ref(db, key));
+    if (snap.exists) {
+      const prior = unpack(snap.data(), actor, bits);
+      if (!isDeepStrictEqual(prior.juncao?.pedido, pedido))
+        throw new McpError('A chave de repetição já foi usada em outra proposta.');
+      return { prior };
+    }
+    const originais: Proposal[] = [];
+    for (const { id: original, revision: rev } of propostas)
+      originais.push(
+        await withdrawable(db, tx, actor, bits, original, rev).catch((err: unknown) => {
+          if (err instanceof McpError)
+            throw new McpError('Nada foi criado. Proposta ' + original + ': ' + err.message);
+          throw err;
+        }),
+      );
+    const vivo = await estadoDoProduto(contexto(tx, bits, 0), produtoDaJuncao(originais));
+    return { bits, originais, ...combinar(originais, vivo, escolhas) };
+  }
+  const antes = await db.runTransaction(ler);
+  if (antes.prior) return { row: antes.prior };
+  if (antes.conflitos.length) return { conflitos: antes.conflitos };
+  const external = await remote(db, actor, EDICAO, antes.input);
+  return db.runTransaction(async (tx) => {
+    const lido = await ler(tx);
+    if (lido.prior) return { row: lido.prior };
+    const { bits, originais, input, conflitos, decisoes } = lido;
+    if (conflitos.length) return { conflitos };
+    requireAccount(bits, tool, input);
+    const now = Date.now();
+    const result = await tool.run({ ...contexto(tx, bits, now), remote: external }, input);
+    const row: Proposal = {
+      id: key,
+      revision: 1,
+      createdAt: now,
+      updatedAt: now,
+      tool: EDICAO,
+      input,
+      status: result.blocked?.length ? 'draft' : 'review',
+      ...details(result),
+      juncao: registro(originais, decisoes, pedido, motivo),
+    };
+    for (const original of originais)
+      persist(db, tx, actor, withdrawn(original, 'Juntada pelo agente na proposta ' + key), {
+        replacedBy: key,
+      });
+    return { row: persist(db, tx, actor, row) };
+  });
+}
 /** The agent withdraws its own undecided proposal. */
 export async function withdraw(
   db: Firestore,
@@ -494,28 +610,45 @@ const proposedSku = (row: Pick<Proposal, 'preview' | 'input'>) => {
   return typeof sku === 'string' ? sku : null;
 };
 /**
- * Other undecided propor_produto proposals with the same SKU. Agent-facing advice only: it is
- * never stored in the proposal's warnings, because approval compares those with unchanged()
- * and withdrawing the twin would then turn this proposal into a false conflict.
+ * The agent's other undecided proposals for the same new SKU, or for the same existing
+ * product. Agent-facing advice only: it is never stored in the proposal's warnings, because
+ * approval compares those with unchanged() and withdrawing the twin would then turn this
+ * proposal into a false conflict.
  */
-async function sameSku(db: Firestore, actor: Principal, row: Proposal) {
-  const sku = proposedSku(row);
-  if (row.tool !== 'propor_produto' || !sku) return [];
+async function pendentes(db: Firestore, actor: Principal, row: Proposal) {
+  const novo = row.tool === 'propor_produto';
+  const alvo = (p: Proposal) => (novo ? proposedSku(p) : (edicaoDe(p)?.produtoId ?? null));
+  const meu = alvo(row);
+  if (!meu || !OPEN.includes(row.status)) return {};
   const snap = await mcpRecords.proposals
     .ref(db, {})
     .where('uid', '==', actor.uid)
     .orderBy('updatedAt', 'desc')
     .limit(50)
     .get();
-  return snap.docs.flatMap((d) => {
+  const outras = snap.docs.flatMap((d) => {
     const other = schema.parse(JSON.parse(z.string().parse(d.get('json'))));
     return other.id !== row.id &&
-      other.tool === row.tool &&
+      (other.tool === 'propor_produto') === novo &&
       OPEN.includes(other.status) &&
-      proposedSku(other) === sku
-      ? [{ id: other.id, revision: other.revision, status: other.status }]
+      alvo(other) === meu
+      ? [{ id: other.id, revision: other.revision, status: other.status, tool: other.tool }]
       : [];
   });
+  if (!outras.length) return {};
+  return novo
+    ? {
+        propostasPendentesMesmoSku: outras.map(({ tool: _tool, ...p }) => p),
+        aviso:
+          'Outras propostas pendentes usam o mesmo SKU. Se esta proposta as substitui, retire as antigas com retirar_proposta. Da próxima vez, cite a antiga em substitui.',
+      }
+    : {
+        propostasPendentesMesmoProduto: outras,
+        aviso:
+          'Há outras propostas pendentes deste produto. Aprovar uma costuma invalidar as outras, e o operador teria de revisar cada uma. Se fazem parte do mesmo pedido, junte todas agora com ' +
+          JUNTAR +
+          ', citando esta (id e revision) e as listadas.',
+      };
 }
 /** Advice for the agent on a new product still under review; never stored, like `sameSku`. */
 async function missing(db: Firestore, row: Proposal) {
@@ -587,23 +720,32 @@ export async function runTool(
   const replaces = substitui === undefined ? undefined : replacement.parse(substitui);
   if (replaces?.id === key)
     throw new McpError('Use um requestId novo para substituir uma proposta.');
-  const result = await propose(db, actor, name, input, key, undefined, replaces);
+  if (name === JUNTAR && replaces)
+    throw new McpError('Cite todas as propostas em propostas, sem substitui.');
+  const junta = name === JUNTAR ? await juntar(db, actor, input, key) : null;
+  if (junta && 'conflitos' in junta)
+    return {
+      criada: false,
+      conflitos: junta.conflitos,
+      aviso:
+        'Nada foi criado nem retirado. Decida cada campo e repita ' +
+        JUNTAR +
+        ' com o valor escolhido em ajustes, no mesmo formato de propor_edicao_produto, ou com o nome do campo em descartar para não o alterar. Fotos, vídeos e anexos usam posições: confira a galeria atual com obter_produto e envie em ajustes o arranjo final completo.',
+    };
+  const result = junta
+    ? junta.row
+    : await propose(db, actor, name, input, key, undefined, replaces);
   if (tool.kind === 'proposal' && 'id' in result) {
-    const { send: _send, ...safe } = result;
-    const twins = await sameSku(db, actor, result);
+    const { send: _send, juncao, ...safe } = result;
     const faltando = await missing(db, result);
     return {
+      ...(junta ? { criada: true } : {}),
       ...safe,
+      ...(juncao ? { juntadas: juncao.propostas, decisoes: juncao.decisoes } : {}),
       reviewPath: '/produtos/revisoes?id=' + key,
       ...(replaces ? { substituida: { id: replaces.id, status: 'withdrawn' } } : {}),
       ...(faltando.length ? { faltando } : {}),
-      ...(twins.length
-        ? {
-            propostasPendentesMesmoSku: twins,
-            aviso:
-              'Outras propostas pendentes usam o mesmo SKU. Se esta proposta as substitui, retire as antigas com retirar_proposta. Da próxima vez, cite a antiga em substitui.',
-          }
-        : {}),
+      ...(await pendentes(db, actor, result)),
     };
   }
   return result;
@@ -677,6 +819,9 @@ export async function review(
       );
       const items = snap.docs.flatMap((d) => {
         const row = schema.parse(JSON.parse(z.string().parse(d.get('json'))));
+        // Stored by a newer version of these functions: after a rollback, one such
+        // proposal must not hide all the others.
+        if (!Object.hasOwn(tools, row.tool)) return [];
         const perm = needed(checkTool(row.tool), row.input);
         if ((bits & perm) !== perm) return [];
         const { send: _send, ...summary } = row;
@@ -684,7 +829,10 @@ export async function review(
         return [
           {
             ...summary,
-            input: { id: id ?? null, produtoId: produtoId ?? row.preview.produtoId ?? null },
+            input: {
+              id: id ?? null,
+              produtoId: produtoId ?? row.preview.produtoId ?? edicaoDe(row)?.produtoId ?? null,
+            },
             preview: {
               nome: row.preview.nome ?? nome ?? record(row.preview.depois).nome ?? null,
               sku: proposedSku(row),
@@ -728,7 +876,16 @@ export async function review(
       const row = unpack((await tx.get(ref(db, key))).data(), actor, bits);
       pending(row, command.revision);
       const result = await tool.run(
-        { db, tx, uid: actor.uid, bits, id: key, now: row.createdAt, applying: false },
+        {
+          db,
+          tx,
+          uid: actor.uid,
+          bits,
+          id: key,
+          now: row.createdAt,
+          applying: false,
+          remote: external,
+        },
         row.input,
       );
       if (!unchanged(row, result)) throw new McpError('Arquivos alterados. Revise a proposta.');
