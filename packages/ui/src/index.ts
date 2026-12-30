@@ -102,6 +102,7 @@ export {
   RecordRecoveryContext,
   type RecordAbsenceAlertProps,
 } from './object/RecordAbsenceAlert';
+export { existsOnServer } from './object/existsOnServer';
 export {
   SERVER_ANSWER_TIMEOUT_MS,
   useRecordPresence,

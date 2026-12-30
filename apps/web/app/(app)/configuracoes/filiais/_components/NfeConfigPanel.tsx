@@ -33,7 +33,6 @@ import {
 import { notifications } from '@mantine/notifications';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FirebaseError } from 'firebase/app';
-import { getDoc } from 'firebase/firestore';
 import { z } from 'zod';
 
 import { PERM } from '@delfrance/auth';
@@ -52,12 +51,9 @@ import {
 import { buildConflictFields, ConflictModal, labelFromShape } from '@delfrance/ui';
 
 import { usePermission } from '@/lib/auth';
-import { NFE_CONFIG_DOC_ID, nfeConfigCollection } from '@/lib/data/nfeConfigCollection';
-import {
-  SIMPLES_CONFIG_DOC_ID,
-  simplesNacionalConfigCollection,
-} from '@/lib/data/simplesNacionalConfigCollection';
+import { RegistroNaoConferidoError } from '@/lib/data/lerDocConferido';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
+import { nfeConfigQuery, simplesConfigQuery } from '@/lib/fiscal/configsDaFilial';
 import { useNFeClient } from '@/lib/nfe/client';
 import { createNfeConfigPort } from '@/lib/nfe/nfeConfigPort';
 import {
@@ -67,6 +63,7 @@ import {
   saveNfeConfig,
   type PanelOwnedKey,
 } from '@/lib/nfe/saveNfeConfig';
+import { ConfigNaoConferida } from './ConfigNaoConferida';
 
 const MODO_LABELS: Record<ContingenciaModo, string> = {
   none: 'Normal (sem contingência)',
@@ -143,25 +140,11 @@ export function NfeConfigPanel({ filialId }: { filialId: string }) {
   const queryClient = useQueryClient();
   const { allowed: canWrite } = usePermission(PERM.fiscal.write);
 
-  const cfgQuery = useQuery({
-    queryKey: ['nfeconfig', filialId],
-    queryFn: async () => {
-      const snap = await getDoc(nfeConfigCollection.docRef(db, { filialId }, NFE_CONFIG_DOC_ID));
-      return snap.exists() ? snap.data() : null;
-    },
-  });
+  const cfgQuery = useQuery(nfeConfigQuery(db, filialId));
 
   // Same key and shape as the "Simples Nacional" tab, so its save refreshes this
   // one. Not read yet, or denied: counts as off, and the save checks it again.
-  const simplesQuery = useQuery({
-    queryKey: ['simplesnacional', filialId],
-    queryFn: async () => {
-      const snap = await getDoc(
-        simplesNacionalConfigCollection.docRef(db, { filialId }, SIMPLES_CONFIG_DOC_ID),
-      );
-      return snap.exists() ? snap.data() : null;
-    },
-  });
+  const simplesQuery = useQuery(simplesConfigQuery(db, filialId));
 
   const [modo, setModo] = useState<ContingenciaModo | null>(null);
   const [justificativa, setJustificativa] = useState<string | null>(null);
@@ -263,6 +246,15 @@ export function NfeConfigPanel({ filialId }: { filialId: string }) {
   }
 
   if (cfgQuery.isLoading) return <Loader size="sm" />;
+  if (cfgQuery.error instanceof RegistroNaoConferidoError) {
+    return (
+      <ConfigNaoConferida
+        erro={cfgQuery.error}
+        tentando={cfgQuery.isFetching}
+        onTentarDeNovo={() => void cfgQuery.refetch()}
+      />
+    );
+  }
   if (cfgQuery.isError) {
     return (
       <Alert color="red" title="Falha ao carregar a configuração NF-e">
