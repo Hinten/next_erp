@@ -431,7 +431,11 @@ it('turns a product into a kit with the variations created in the same proposal'
     },
     precos: [{ listaId: c.listaId, regra: recalcular }],
   };
-  await expect(propor(EDIT, { ...input, kit })).rejects.toThrow(/Faltam: Conjunto G/);
+  await expect(propor(EDIT, { ...input, kit })).rejects.toThrow(/Faltam: Conjunto G \(nova\)\.$/);
+  // One refusal names every variation without a recipe, the existing ones by id.
+  await expect(propor(EDIT, { ...input, kit: { ...kit, variacoes: [] } })).rejects.toThrow(
+    `Faltam: CJ${id.slice(0, 8)}-p (${id}-p), CJ${id.slice(0, 8)}-m (${id}-m), Conjunto G (nova).`,
+  );
   await expect(
     propor(EDIT, {
       ...input,
@@ -474,9 +478,18 @@ it('turns a product into a kit with the variations created in the same proposal'
   await produto(simples + '-un').set(
     produtoCollection.parse({ ...unidade, sku: sku + '-UN', paiId: simples }),
   );
+  const novasVariacoes = { variacoes: ['p', 'm'].map(grupo), reaproveitarEmSku: sku + '-p' };
+  // The reused unit is one of the sizes too, so it is named with the new one.
+  await expect(
+    propor(EDIT, {
+      produtoId: simples,
+      novasVariacoes,
+      kit: { componentes: kit.componentes, variacoes: [] },
+    }),
+  ).rejects.toThrow(`Faltam: ${sku}-p (${simples}-un), Conjunto novo M (nova).`);
   const novo = await propor(EDIT, {
     produtoId: simples,
-    novasVariacoes: { variacoes: ['p', 'm'].map(grupo), reaproveitarEmSku: sku + '-p' },
+    novasVariacoes,
     kit: {
       componentes: kit.componentes,
       variacoes: ['p', 'm'].map((v) => ({ opcoes: [grupo(v)], componentes: receita(v) })),

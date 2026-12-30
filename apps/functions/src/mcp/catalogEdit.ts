@@ -169,11 +169,19 @@ async function comVariacoesNovas(ctx: ToolContext, { produtoId, kit }: Input) {
       'variacoes[' + String(i) + ']: ',
     );
   problems.done();
-  const faltando = novas.filter((n) => !variacoes.some((v) => v.produtoId === n.id));
-  if (faltando.length)
+  // Every one that is missing, or the agent learns about the existing ones only on the next call.
+  const faltando = children.filter((c) => !variacoes.some((v) => v.produtoId === c.id));
+  const criada = (id: string) => novas.some((n) => n.id === id);
+  if (novas.length && faltando.length)
     throw new McpError(
-      'Envie também a composição das variações criadas em novasVariacoes, citando as opções de cada uma em opcoes. Faltam: ' +
-        faltando.map((n) => String(n.data.nome)).join(', ') +
+      'Envie em kit.variacoes a composição de cada variação: as existentes pelo produtoId e as criadas em novasVariacoes pelas opções (opcoes). Faltam: ' +
+        faltando
+          .map((c) =>
+            criada(c.id)
+              ? c.data.nome + ' (nova)'
+              : (c.data.sku ?? c.data.nome) + ' (' + c.id + ')',
+          )
+          .join(', ') +
         '.',
     );
   return { ...kit, variacoes };
