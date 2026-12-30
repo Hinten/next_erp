@@ -1497,7 +1497,6 @@ export function renderResumoResultado(r: ResumoResultadoPublicacao): string[] {
   if (r.tabelaDeMedidas.avisoObrigatoria) {
     linhas.push('  ⚠️ a categoria declara tabela OBRIGATÓRIA e nenhuma foi enviada');
   }
-  linhas.push();
   linhas.push(`  chamadas à Shopee ....... ${String(r.chamadasShopee)}`);
 
   linhas.push('');

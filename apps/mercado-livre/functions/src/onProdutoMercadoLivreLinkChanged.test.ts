@@ -35,7 +35,8 @@ vi.mock('../../lib/marketplace/anuncios/integracoesComProduto', async () => {
 });
 
 // Wrapped, not replaced: by default the REAL second arm runs, so the zero-read
-// assertions below cover both arms' gates.
+// assertions below cover both arms' gates. A test where that arm does read (a new
+// or re-pointed link) stubs it: `problemaDoAnuncio.test.ts` covers those reads.
 const problema = vi.hoisted(() => ({ tratar: vi.fn() }));
 vi.mock('../../lib/marketplace/anuncios/problemaDoAnuncio', async () => {
   const real = await vi.importActual<
@@ -137,6 +138,7 @@ describe('onProdutoMercadoLivreLinkChanged wiring', () => {
   });
 
   it('adds the conta when a listing goes live, passing the named db and the event params', async () => {
+    problema.tratar.mockResolvedValueOnce(undefined);
     await run(null, link());
     expect(core.adicionarConta).toHaveBeenCalledWith(admin.db, PRODUTO, CONTA);
     expect(core.removerContaSeOrfa).not.toHaveBeenCalled();
@@ -166,6 +168,7 @@ describe('onProdutoMercadoLivreLinkChanged wiring', () => {
   });
 
   it('re-points a changed conta ref as remove-from-old + add-to-new', async () => {
+    problema.tratar.mockResolvedValueOnce(undefined);
     await run(link(), link({ contaOuterRef: `documents/integracao/${OUTRA}` }));
     expect(core.adicionarConta).toHaveBeenCalledWith(admin.db, PRODUTO, OUTRA);
     expect(core.removerContaSeOrfa).toHaveBeenCalledWith(
@@ -200,6 +203,7 @@ describe('onProdutoMercadoLivreLinkChanged wiring', () => {
   });
 
   it('ignores a link whose conta ref is unresolvable rather than acting on it', async () => {
+    problema.tratar.mockResolvedValueOnce(undefined);
     await run(null, link({ contaOuterRef: 'documents/produtos/p1' }));
     expect(admin.getDb).not.toHaveBeenCalled();
     expect(core.adicionarConta).not.toHaveBeenCalled();

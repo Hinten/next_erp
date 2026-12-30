@@ -17,9 +17,11 @@
  * Under User Products each variation is its own ML item, and the parent link
  * carries a FOLD of the members (`upFamilyStatus.ts`) that reads `active` while
  * one member is paused. So the member links speak for their own items, and the
- * parent link speaks only for an item no member link holds. The key is the ML
- * item id, so the `family_id`-less family — where member 0's item id sits on the
- * parent link too — cannot produce two rows.
+ * parent link speaks only for an item no member link holds: asked about one a
+ * member holds, it answers with the MEMBER's reading. Answering nothing would
+ * leave open a row the parent wrote just before the member appeared. The key is
+ * the ML item id, so the `family_id`-less family — where member 0's item id sits
+ * on the parent link too — cannot produce two rows.
  *
  * ⚠️ Only a CHANGE reaches this module. Listings already in trouble when it
  * shipped come from `tools/migrations/src/2026-12-problemas-anuncio`.
@@ -67,25 +69,32 @@ export async function sincronizarProblemaDoLink(
   alvo: LinkAVerificar,
   agoraMs: number,
 ): Promise<ResultadoProblemaAnuncio | 'sem-conta'> {
-  const { origem, produtoId, linkDocId } = documento;
   const contaDe = async (link: Link) =>
     contaIdFromRef(await resolverContaRefDaVariacao(link, lerLinkPai(db)));
 
   const contaId = await contaDe(alvo.link);
   if (contaId == null) return 'sem-conta';
 
-  const observar = async (): Promise<ObservacaoDoLink | null> => {
-    if (origem === 'pai') {
-      const membros = await membrosDaFamilia(db, { produtoId, linkDocId });
-      if (membros.some((m) => m.itemId === alvo.anuncioId)) return null;
-    }
+  /** The document that speaks for this listing NOW. */
+  const quemFala = async (): Promise<DocumentoLinkMl> => {
+    if (documento.origem === 'membro') return documento;
+    const membro = (await membrosDaFamilia(db, documento)).find((m) => m.itemId === alvo.anuncioId);
+    return membro
+      ? { origem: 'membro', produtoId: membro.memberProdutoId, linkDocId: membro.memberDocId }
+      : documento;
+  };
+
+  const observar = async (): Promise<ObservacaoDoLink> => {
+    const fonte = await quemFala();
     const colecao =
-      origem === 'pai' ? produtoMercadoLivreLinkCollection : variacaoMercadoLivreLinkCollection;
-    const snap = await colecao.docRef(db, { produtoId }, linkDocId).get();
+      fonte.origem === 'pai'
+        ? produtoMercadoLivreLinkCollection
+        : variacaoMercadoLivreLinkCollection;
+    const snap = await colecao.docRef(db, { produtoId: fonte.produtoId }, fonte.linkDocId).get();
     const link = snap.exists ? ((snap.data() ?? {}) as Link) : null;
     if (
       link === null ||
-      anuncioDoLinkMl(origem, link) !== alvo.anuncioId ||
+      anuncioDoLinkMl(fonte.origem, link) !== alvo.anuncioId ||
       (await contaDe(link)) !== contaId
     ) {
       return {
@@ -93,7 +102,7 @@ export async function sincronizarProblemaDoLink(
         identidade: donoDoLinkMl(documento, alvo.link),
       };
     }
-    return { observacao: problemaDoLinkMl(link), identidade: donoDoLinkMl(documento, link) };
+    return { observacao: problemaDoLinkMl(link), identidade: donoDoLinkMl(fonte, link) };
   };
 
   return convergirProblemaAnuncio(
