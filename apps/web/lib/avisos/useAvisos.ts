@@ -5,7 +5,6 @@ import { arrayUnion, limit, orderBy, query, setDoc, where } from 'firebase/fires
 import {
   type Aviso,
   type AvisosLeitura,
-  TIPO_AVISO,
   avisoNaoLido,
   avisosLeituraSchema,
   entradaDeLeitura,
@@ -99,17 +98,13 @@ export function useAvisos(): UseAvisosResult {
 
   const rows = useMemo<AvisoRow[]>(() => {
     if (!uid || !avisos.data) return [];
-    return (
-      avisos.data
-        .map((row: SnapshotRow<Aviso>) => ({
-          id: row.id,
-          aviso: row.data,
-          naoLido: avisoNaoLido(row.data, row.id, estadoLeitura, uid),
-        }))
-        .filter((row) => row.aviso.destinatarioUid === null || row.aviso.destinatarioUid === uid)
-        // Listing problems live on `/produtos/problemas`; the menu shows their count.
-        .filter((row) => row.aviso.tipo !== TIPO_AVISO.anuncioComViolacao)
-    );
+    return avisos.data
+      .map((row: SnapshotRow<Aviso>) => ({
+        id: row.id,
+        aviso: row.data,
+        naoLido: avisoNaoLido(row.data, row.id, estadoLeitura, uid),
+      }))
+      .filter((row) => row.aviso.destinatarioUid === null || row.aviso.destinatarioUid === uid);
   }, [avisos.data, estadoLeitura, uid]);
 
   const marcarComoLido = useCallback(
