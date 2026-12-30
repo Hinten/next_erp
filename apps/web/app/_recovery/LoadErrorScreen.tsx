@@ -1,7 +1,7 @@
 'use client';
 
+import { RecoveryLink } from './RecoveryLink';
 import { recoveryStyles } from './recovery-styles';
-import { RECOVERY_PATH, recoveryHref } from './recovery-url';
 
 export function LoadErrorScreen() {
   return (
@@ -25,17 +25,7 @@ export function LoadErrorScreen() {
           >
             Voltar
           </button>
-          <a
-            href={RECOVERY_PATH}
-            ref={(link) => {
-              if (link) {
-                const { pathname, search, hash } = window.location;
-                link.href = recoveryHref(`${pathname}${search}${hash}`);
-              }
-            }}
-          >
-            Limpar o cache e recarregar
-          </a>
+          <RecoveryLink />
         </div>
       </div>
     </main>

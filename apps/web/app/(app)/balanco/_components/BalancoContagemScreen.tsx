@@ -5,6 +5,7 @@ import { useCallback } from 'react';
 import { Alert, Anchor, Badge, Button, Group, Loader, Stack, Text, Title } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { PERM } from '@delfrance/auth';
+import { RecordAbsenceAlert } from '@delfrance/ui';
 import { ESTADO_BALANCO_VISIVEL_LABELS } from '@delfrance/schemas';
 import { movimentoBalancoCollection } from '@/lib/data/movimentoBalancoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
@@ -25,7 +26,7 @@ export function BalancoContagemScreen({ balancoId }: { balancoId: string }) {
   const db = getFirebaseFirestore();
   const { user } = useAuth();
   const { allowed: podeEscrever } = usePermission(PERM.estoque.write);
-  const { balanco, estado, loading, error } = useBalanco(balancoId);
+  const { balanco, estado, presence, error } = useBalanco(balancoId);
 
   const usuarioOuterRef = `documents/usuarios/${user?.uid ?? ''}`;
   const aberto = estado === 'aberto';
@@ -48,9 +49,9 @@ export function BalancoContagemScreen({ balancoId }: { balancoId: string }) {
     });
   }, []);
 
-  if (loading) return <Loader />;
+  if (presence === 'loading') return <Loader />;
   if (error) return <Alert color="red">Não foi possível carregar o balanço: {error.message}</Alert>;
-  if (!balanco) return <Alert color="red">Balanço não encontrado.</Alert>;
+  if (!balanco) return <RecordAbsenceAlert presence={presence} missing="Balanço não encontrado." />;
 
   return (
     <Stack>
