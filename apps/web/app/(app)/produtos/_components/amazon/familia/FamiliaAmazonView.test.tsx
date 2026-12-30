@@ -25,6 +25,8 @@ const h = vi.hoisted(() => ({
   falha: null as Error | null,
   /** Produto ids missing from an offline cache: the SDK rejects their read `unavailable`. */
   semRede: new Set<string>(),
+  /** Produto ids the server HAS, and a damaged cache reports as deleted (`fromCache: false`). */
+  cacheDanificado: new Set<string>(),
   lidos: [] as string[],
   lidasParticoes: [] as string[],
   busca: '',
@@ -45,6 +47,12 @@ vi.mock('firebase/firestore', async (importOriginal) => ({
     const dados = h.produtos.get(id);
     return { exists: () => dados !== undefined, data: () => dados, metadata: { fromCache: false } };
   },
+  waitForPendingWrites: () => Promise.resolve(),
+  runTransaction: (_db: unknown, fn: (tx: unknown) => Promise<unknown>) =>
+    fn({
+      get: (ref: DocumentReference) =>
+        Promise.resolve({ exists: () => h.cacheDanificado.has(ref.path.split('/')[1] ?? '') }),
+    }),
   getDocs: async (alvo: Query | CollectionReference) => {
     const produtoId =
       alvo.type === 'query' ? null : ((alvo as CollectionReference).path.split('/')[1] ?? '');
@@ -118,6 +126,7 @@ beforeEach(() => {
   h.doCache = false;
   h.falha = null;
   h.semRede = new Set();
+  h.cacheDanificado = new Set();
   h.lidos = [];
   h.lidasParticoes = [];
   h.busca = '';
@@ -344,6 +353,23 @@ describe('FamiliaAmazonView', () => {
   it('NEAR-MISS: a produto the server says does not exist ⇒ "Produto não encontrado."', async () => {
     mostrar('nada');
     expect(await screen.findByText('Produto não encontrado.')).toBeTruthy();
+  });
+
+  it('a produto or parent hidden by a damaged cache ⇒ it exists, never "não encontrado" nor "Sem conexão"', async () => {
+    h.produtos.delete('raiz');
+    h.cacheDanificado = new Set(['raiz']);
+    for (const [aberto, doPai] of [
+      ['raiz', false],
+      ['f1', true],
+    ] as const) {
+      mostrar(aberto);
+      expect(await screen.findByText(/este navegador não consegue abri-lo/)).toBeTruthy();
+      expect(screen.queryByText('Não foi possível abrir o pai deste produto.') !== null).toBe(
+        doPai,
+      );
+      expect(screen.queryByText(/não (foi )?encontrado|Sem conexão/)).toBeNull();
+      cleanup();
+    }
   });
 
   it('offline with no cached produto, or no cached parent ⇒ "Sem conexão" naming which, with a retry, never "não encontrado"', async () => {

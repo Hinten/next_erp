@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getApps } from 'firebase/app';
 import { readEmulatorAccessConfig, verifyEmulatorNamespaceAccess } from './verify-emulator-access';

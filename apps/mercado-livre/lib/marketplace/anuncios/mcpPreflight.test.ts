@@ -111,6 +111,87 @@ describe('read-only MCP access to ML', () => {
     expect(h.calls.filter((c) => c.path === '/catalog/charts/501')).toHaveLength(1);
     expect(h.calls.every((c) => c.method === 'GET')).toBe(true);
   });
+  describe('what a published family already holds on ML', () => {
+    async function audit(link: Record<string, unknown>, family: () => Response) {
+      const h = chartHarness();
+      h.db.seed('integracao', 'account', account);
+      const query = (docs: unknown[]) => {
+        const q = {
+          where: () => q,
+          limit: () => q,
+          select: () => q,
+          get: async () => ({ docs, size: docs.length }),
+        };
+        return q;
+      };
+      const collection = h.db.collection.bind(h.db);
+      const db = {
+        collection: (path: string) =>
+          path === 'produtos/p/produtoMercadoLivre'
+            ? query([
+                {
+                  id: 'a',
+                  ref: { path: path + '/a' },
+                  data: () => ({ contaOuterRef: 'integracao/account', attributes: null, ...link }),
+                },
+              ])
+            : path === 'produtos'
+              ? query([{}, {}])
+              : collection(path),
+        collectionGroup: () => query([{ get: () => 'MLB1' }, { get: () => 'MLB2' }]),
+      } as unknown as Firestore;
+      h.intercept = async (_method, path) => {
+        const id = /^\/items\/(MLB\d)$/.exec(path)?.[1];
+        if (id)
+          return Response.json({
+            id,
+            seller_id: 7,
+            status: 'active',
+            family_id: 99,
+            attributes: [
+              { id: 'MODEL', value_id: null, value_name: 'Conjunto' },
+              { id: 'COLOR', value_id: '283161', value_name: 'Azul-marinho' },
+              { id: 'MATERIAL', value_name: 'Algodão' },
+            ],
+          });
+        return path === '/user-products-families/99' ? family() : null;
+      };
+      const result = await readMlPreflight(db, h.api, {
+        ...search,
+        consulta: { tipo: 'anuncios', produtoId: 'p', linkDocId: null, categoria: null },
+      });
+      const reads = h.calls.filter((c) => c.path.startsWith('/user-products-families'));
+      return { anuncio: result.anuncios![0]!, reads: reads.length };
+    }
+    const family = () =>
+      Response.json({
+        family_id: 99,
+        attributes: [{ id: 'MODEL' }, { id: 'LINE' }],
+        child_attributes_ids: ['COLOR'],
+      });
+
+    it('gives the shared attributes with their values, reading the family once', async () => {
+      const { anuncio, reads } = await audit({ id: '99', isUserProductModel: true }, family);
+      expect(anuncio.agrupamento).toEqual([
+        { id: 'MODEL', value_id: null, value_name: 'Conjunto' },
+        { id: 'LINE', value_id: null, value_name: null },
+      ]);
+      expect(reads).toBe(1);
+    });
+    it('reads no family for a listing in the old format', async () => {
+      const { anuncio, reads } = await audit({ id: 'MLB1' }, family);
+      expect(anuncio).not.toHaveProperty('agrupamento');
+      expect(reads).toBe(0);
+    });
+    it('reports a family ML no longer has, and does not hide any other failure', async () => {
+      const failing = (status: number) => () => Response.json({}, { status });
+      const link = { id: '99', isUserProductModel: true };
+      const { anuncio } = await audit(link, failing(404));
+      expect(anuncio).not.toHaveProperty('agrupamento');
+      expect(anuncio.pendencias.join(' ')).toContain('não encontrou a família');
+      await expect(audit(link, failing(500))).rejects.toThrow();
+    });
+  });
   it('projects values and full row ids, excluding provider extras and computed SIZE from editable footwear measurements', () => {
     const remote = {
       ...chartHarness().remote,

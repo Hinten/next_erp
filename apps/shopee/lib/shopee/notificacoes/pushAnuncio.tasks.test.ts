@@ -47,7 +47,7 @@
  *       false here: the anúncio arm imports the PARSER (`alvoDoPushDeAnuncio`)
  *       BEFORE `findIntegracaoByShopId`, so `anuncios/pushAnuncio.ts`'s entire
  *       static graph — `@delfrance/schemas`, `@delfrance/data/admin/collections`
- *       and `avisoAnuncio.ts`'s µs seam — is loaded for real in the functions
+ *       and `avisos/autorizacao.ts`'s µs seam — is loaded for real in the functions
  *       process. A bundle that failed to carry that chunk THROWS at the import
  *       instead of deferring, which lands as `failed` with `tentativas`
  *       climbing — never as `deferred` / `tentativas: 0`.

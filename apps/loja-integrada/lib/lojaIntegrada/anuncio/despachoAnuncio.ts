@@ -54,6 +54,7 @@ import {
   type TarefaAnuncioLi,
   acaoAnuncioLiSchema,
   anuncioLojaIntegradaSchema,
+  isHttpUrl,
   mensagemRecusaAnuncioLi,
   tarefaAnuncioLiSchema,
 } from '@delfrance/schemas';
@@ -184,13 +185,18 @@ export interface EntradaComMotorLi extends EntradaDoPassoLi {
    * store write.
    */
   readonly reservar: (fatos: readonly FatoAnuncioLi[]) => Promise<void>;
+  /**
+   * What a detail of the main product answered as its public address: this dispatch's own write
+   * stores it. One that is no web address leaves the stored one as it is.
+   */
+  readonly anotarEndereco: (idLi: number, url: unknown) => void;
 }
 
 /** The decision fields a finished step may set. */
 export type DecisoesDoPassoLi = Partial<
   Pick<
     AnuncioLojaIntegrada,
-    'gate' | 'cadastro' | 'orfaos' | 'progresso' | 'url' | 'problemas' | 'membros'
+    'gate' | 'cadastro' | 'orfaos' | 'progresso' | 'url' | 'urlDe' | 'problemas' | 'membros'
   >
 >;
 
@@ -276,6 +282,8 @@ interface DespachoLi {
   doc: AnuncioLojaIntegrada | null;
   aberto: MotorAbertoLi | null;
   abrindo: Promise<MotorAbertoLi> | null;
+  /** The main product's address as this dispatch read it, with the store id it is of. */
+  endereco: Pick<DecisoesDoPassoLi, 'url' | 'urlDe'>;
   /** Every checkpoint patch this dispatch tried: the last attempt's proof of a hand-off. */
   readonly patchesDoCheckpoint: Record<string, unknown>[];
 }
@@ -368,6 +376,7 @@ export async function despacharAnuncioLi(
     doc: null,
     aberto: null,
     abrindo: null,
+    endereco: {},
     patchesDoCheckpoint: [],
   };
   try {
@@ -462,6 +471,9 @@ async function executar(x: DespachoLi): Promise<ResultadoDespachoAnuncioLi> {
     crencas,
     abrirMotor: () => abrirMotor(x),
     reservar: (fatos) => reservarLi(db, posse, fatos, relogioDe(deps)),
+    anotarEndereco: (idLi, url) => {
+      if (typeof url === 'string' && isHttpUrl(url)) x.endereco = { url, urlDe: idLi };
+    },
   };
   let d: DesfechoDoPassoLi;
   try {
@@ -701,7 +713,8 @@ async function gravarCheckpoint(
 ): Promise<ResultadoDespachoAnuncioLi> {
   const posse = x.posse;
   if (posse === null) throw new TypeError('anuncio: posse ausente');
-  const r = await checkpointLi(x.db, posse, decisao, relogioDe(x.deps), (patch) => {
+  const montar = (bruto: BrutoAnuncioLi) => ({ ...x.endereco, ...decisao.montar(bruto) });
+  const r = await checkpointLi(x.db, posse, { ...decisao, montar }, relogioDe(x.deps), (patch) => {
     x.patchesDoCheckpoint.push(patch);
   });
   if (r === 'parado') return resultado('parado', null, etapa);
@@ -828,7 +841,14 @@ async function terminar(
   const r = await encerrarLi(
     x.db,
     posse,
-    { fatos, montar: (bruto) => ({ ...decisoes, ...decisoesDoFimLi(bruto, doc.acao, fim) }) },
+    {
+      fatos,
+      montar: (bruto) => ({
+        ...x.endereco,
+        ...decisoes,
+        ...decisoesDoFimLi(bruto, doc.acao, fim),
+      }),
+    },
     relogioDe(x.deps),
   );
   if (r !== 'gravado') return resultado('parado');

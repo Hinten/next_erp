@@ -35,6 +35,7 @@ import {
   lerCartaoAnuncioLi,
 } from './cartaoAnuncio';
 import { PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS } from './estadoAnuncio';
+import { iniciarStatusAnuncioLi } from './inicioStatus';
 
 beforeEach(() => {
   vi.stubGlobal('fetch', () => {
@@ -58,6 +59,9 @@ const FICHA_VAZIA: FichaAnuncioLi = {
   descricao: null,
 };
 const FICHA_GUARDADA: FichaAnuncioLi = { ...FICHA_ENVIAR_LI, destaque: true, descricao: 'minha' };
+
+/** One product of a run, done with or not. */
+const membro = (produtoId: string, feito: boolean) => ({ produtoId, idLi: 500, feito, pular: [] });
 
 const montar = (familia: OpcoesFamiliaEnviarLi = {}, o: OpcoesRigEnviarLi = {}) =>
   montarEnviarLi({ passos: PASSOS_COM_FOTOS_LI, ...o, familia });
@@ -128,6 +132,7 @@ describe('the whole card', () => {
       skuIncerto: null,
       ficha: FICHA_VAZIA,
       fichaEm: null,
+      fichaEnviadaEm: null,
       url: null,
       atualizadoEm: null,
       vinculos: [
@@ -149,16 +154,17 @@ describe('the whole card', () => {
       codigoDe: ACAO_ANUNCIO_LI.enviar,
       mensagem: 'Um problema.',
       problemas: [problema],
-      progresso: { feitos: 2, total: 5 },
       pausado: true,
       url: 'https://loja.invalid/produto-500',
       atualizadoEm: ANTES_MS,
       ficha: FICHA_GUARDADA,
       fichaEm: ANTES_MS - 1,
+      fichaEnviadaEm: ANTES_MS - 2,
     };
     const nota = { codigo: 'fluxo-nao-enviado', mensagem: 'Não enviado.' };
     const r = await cartaoDe({
       ...shown,
+      urlDe: ID_PAI_ANUNCIO_LI,
       avisos: [{ ...nota, caso: 'preco:desligado', itens: ['SKU-A-1'] }],
     });
     expect(r).toMatchObject({ ...shown, avisos: [nota] });
@@ -309,15 +315,19 @@ describe('a document that does not read whole', () => {
     codigo: 'com-problemas',
     codigoDe: ACAO_ANUNCIO_LI.enviar,
     mensagem: 'Um problema.',
-    progresso: { feitos: 1, total: 2 },
+    membros: [membro(RAIZ_ENVIAR_LI, true), membro(FILHO_ENVIAR_LI, false)],
     pausado: true,
     url: 'https://loja.invalid/produto-500',
+    urlDe: ID_PAI_ANUNCIO_LI,
     ficha: FICHA_GUARDADA,
     fichaEm: ANTES_MS,
+    fichaEnviadaEm: ANTES_MS,
     avisos: [{ codigo: 'c', mensagem: 'm' }],
   };
+  const { membros: _membros, urlDe: _urlDe, ...DO_DOCUMENTO } = BOM;
   const MOSTRADO = {
-    ...BOM,
+    ...DO_DOCUMENTO,
+    progresso: { feitos: 1, total: 2 },
     emAndamento: true,
     primeiraTerminada: true,
     acao: ACAO_ANUNCIO_LI.enviar,
@@ -330,13 +340,14 @@ describe('a document that does not read whole', () => {
 
   it.each([
     ['fotos', {}],
-    ['membros', {}],
+    ['membros', { progresso: null }],
     ['passo', {}],
     ['avisos', { avisos: [] }],
     ['ficha', { ficha: FICHA_VAZIA }],
-    ['progresso', { progresso: null }],
     ['fichaEm', { fichaEm: null }],
+    ['fichaEnviadaEm', { fichaEnviadaEm: null }],
     ['url', { url: null }],
+    ['urlDe', { url: null }],
     ['codigo', { codigo: null }],
     ['codigoDe', { codigoDe: null }],
     ['mensagem', { mensagem: null }],
@@ -345,10 +356,10 @@ describe('a document that does not read whole', () => {
     // A start reads these too: the document's own sentence takes the place of the stored one.
     ['ocultos', { ...ILEGIVEL, primeiraTerminada: false }],
     ['pausado', { ...ILEGIVEL, pausado: false }],
-    ['acao', { ...ILEGIVEL, acao: null }],
+    ['acao', { ...ILEGIVEL, acao: null, progresso: null }],
     ['seq', ILEGIVEL],
-    ['estado', { ...ILEGIVEL, estado: null, emAndamento: false }],
-    ['atualizadoEm', { ...ILEGIVEL, atualizadoEm: null, emAndamento: false }],
+    ['estado', { ...ILEGIVEL, estado: null, emAndamento: false, progresso: null }],
+    ['atualizadoEm', { ...ILEGIVEL, atualizadoEm: null, emAndamento: false, progresso: null }],
   ])('only `%s` unreadable ⇒ the rest is shown', async (campo, muda) => {
     const { [campo]: _, ...esperado } = { ...MOSTRADO, ...muda } as DocData;
     const r = await cartaoDe({ ...BOM, [campo]: { ruim: true } });
@@ -392,17 +403,113 @@ describe('a running job', () => {
     expect(await cartaoDe({ estado: E.executando, atualizadoEm })).toMatchObject({ emAndamento });
   });
 
-  it('a click refused over a finished job ⇒ the card is newer than the job; NEAR-MISS an accepted one ⇒ not', async () => {
+  describe('how far a running Enviar is', () => {
+    const CORRENDO = {
+      estado: E.executando,
+      acao: ACAO_ANUNCIO_LI.enviar,
+      atualizadoEm: AGORA_MS,
+      membros: [
+        membro(RAIZ_ENVIAR_LI, true),
+        membro(FILHO_ENVIAR_LI, true),
+        membro(FILHO_2_ENVIAR_LI, false),
+      ],
+    };
+
+    it.each<[string, DocData, OpcoesFamiliaEnviarLi, { feitos: number; total: number }]>([
+      ['done with two of its three products', {}, {}, { feitos: 2, total: 3 }],
+      [
+        'the same, of a product the store does not have yet',
+        {},
+        { semVinculos: true },
+        { feitos: 2, total: 3 },
+      ],
+      [
+        'one product listed',
+        { membros: [membro(RAIZ_ENVIAR_LI, false)] },
+        {},
+        { feitos: 0, total: 1 },
+      ],
+    ])('%s ⇒ the count', async (_caso, muda, familia, esperado) => {
+      expect((await cartaoDe({ ...CORRENDO, ...muda }, familia)).progresso).toEqual(esperado);
+    });
+
+    it.each<[string, DocData]>([
+      ['the same job ended', { estado: E.concluido }],
+      [
+        'the same job ended, over a document that stores a count',
+        { estado: E.concluido, progresso: { feitos: 1, total: 2 } },
+      ],
+      ['the same job ended in an error', { estado: E.erro }],
+      ['the same job silent for 31 minutes', { atualizadoEm: AGORA_MS - 31 * MINUTO_MS }],
+      ['a Pausar', { acao: ACAO_ANUNCIO_LI.pausar }],
+      ['a Reativar', { acao: ACAO_ANUNCIO_LI.reativar }],
+      ['an Enviar that has listed no product yet', { membros: [] }],
+    ])('NEAR-MISS: %s ⇒ no count', async (_caso, muda) => {
+      expect((await cartaoDe({ ...CORRENDO, ...muda })).progresso).toBeNull();
+    });
+
+    it.each([
+      ['its variation sent', 'SKU-A-1', E.concluido],
+      ['its variation refused, which counts as done', 'SKU-X', E.erro],
+    ])('a real one with a photo, card by card: %s', async (_caso, skuNaLoja, fim) => {
+      const rig = montar({ fotos: { raiz: ['arq-1'] } });
+      Object.assign(rig.p.estado.produtos.get(ID_FILHO_ANUNCIO_LI) ?? {}, { sku: skuNaLoja });
+      expect((await rig.clicarEnviar()).kind).toBe('iniciado');
+      const vistos = [(await cartao(rig)).progresso];
+      while (rig.pendentes() > 0) {
+        await rig.rodarProxima();
+        vistos.push((await cartao(rig)).progresso);
+      }
+      expect(rig.lido().estado).toBe(fim);
+      const de2 = (feitos: number) => ({ feitos, total: 2 });
+      // The start; the check of the family; each product; the photos; the end.
+      expect(vistos).toEqual([null, de2(0), de2(1), de2(2), de2(2), de2(2), null]);
+    });
+  });
+
+  it('a click refused over a finished job ⇒ a card no Enviar took; NEAR-MISS an accepted one ⇒ taken', async () => {
     const rig = montar({ filho: { nome: '' } });
-    guardar(rig);
+    guardar(rig, { fichaEnviadaEm: ANTES_MS });
     expect((await rig.clicarEnviar({ ficha: FICHA_GUARDADA })).kind).toBe('recusado');
-    expect(await cartao(rig)).toMatchObject({ fichaEm: AGORA_MS, atualizadoEm: ANTES_MS });
+    expect(await cartao(rig)).toMatchObject({
+      fichaEm: AGORA_MS,
+      fichaEnviadaEm: ANTES_MS,
+      atualizadoEm: ANTES_MS,
+    });
 
     const bom = montar();
-    guardar(bom);
+    guardar(bom, { fichaEnviadaEm: ANTES_MS });
     expect((await bom.clicarEnviar({ ficha: FICHA_GUARDADA })).kind).toBe('iniciado');
-    expect(await cartao(bom)).toMatchObject({ fichaEm: AGORA_MS, atualizadoEm: AGORA_MS });
+    expect(await cartao(bom)).toMatchObject({
+      fichaEm: AGORA_MS,
+      fichaEnviadaEm: AGORA_MS,
+      atualizadoEm: AGORA_MS,
+    });
   });
+
+  it.each([ACAO_ANUNCIO_LI.pausar, ACAO_ANUNCIO_LI.reativar] as const)(
+    '⚠️ a card a refused click saved, then a %s ⇒ still a card no Enviar took, though the job is newer',
+    async (acao) => {
+      const rig = montar({ filho: { nome: '' } });
+      guardar(rig, { fichaEnviadaEm: ANTES_MS });
+      expect((await rig.clicarEnviar({ ficha: FICHA_GUARDADA })).kind).toBe('recusado');
+      rig.relogio.agoraMs += MINUTO_MS;
+      const deps = {
+        agoraMs: () => rig.relogio.agoraMs,
+        novoId: () => 'exec-status',
+        agendador: rig.agendador,
+      };
+      const alvo = { contaId: CONTA_ENVIAR_LI, produtoId: RAIZ_ENVIAR_LI, acao };
+      expect((await iniciarStatusAnuncioLi(asDb(rig.db), alvo, deps)).kind).toBe('iniciado');
+      expect(await cartao(rig)).toMatchObject({
+        acao,
+        ficha: FICHA_GUARDADA,
+        fichaEm: AGORA_MS,
+        fichaEnviadaEm: ANTES_MS,
+        atualizadoEm: AGORA_MS + MINUTO_MS,
+      });
+    },
+  );
 });
 
 describe('the first send, the lost create, the address and the pause', () => {
@@ -421,7 +528,12 @@ describe('the first send, the lost create, the address and the pause', () => {
 
   it('nothing linked, a create still open and the product paused ⇒ paused, the SKU asked, no address, not finished', async () => {
     const r = await cartaoDe(
-      { ...intencao(RAIZ_ENVIAR_LI), pausado: true, url: 'https://loja.invalid/produto-500' },
+      {
+        ...intencao(RAIZ_ENVIAR_LI),
+        pausado: true,
+        url: 'https://loja.invalid/produto-500',
+        urlDe: ID_PAI_ANUNCIO_LI,
+      },
       { semVinculos: true },
     );
     expect(r).toMatchObject({
@@ -449,13 +561,29 @@ describe('the first send, the lost create, the address and the pause', () => {
   it('the main product in the store’s trash is still linked ⇒ its address, finished; NEAR-MISS two store ids ⇒ neither', async () => {
     const url = 'https://loja.invalid/produto-500';
     const rig = montar();
-    guardar(rig, { url });
+    guardar(rig, { url, urlDe: ID_PAI_ANUNCIO_LI });
     linkDaRaiz(rig, { removido: true });
     expect(await cartao(rig)).toMatchObject({ url, primeiraTerminada: true });
     const dois = montar();
-    guardar(dois, { url });
+    guardar(dois, { url, urlDe: ID_PAI_ANUNCIO_LI });
     seedLinkFilho(dois.db, RAIZ_ENVIAR_LI, 'link-599', CONTA_ENVIAR_LI, 599);
     expect(await cartao(dois)).toMatchObject({ url: null, primeiraTerminada: false });
+  });
+
+  it.each([
+    ['of the linked store product', ID_PAI_ANUNCIO_LI, true],
+    ['of another store product', 777, false],
+    ['of nobody knows which', null, false],
+  ])('an address %s (%s) ⇒ shown: %s', async (_caso, urlDe, mostrado) => {
+    const url = 'https://loja.invalid/produto-500';
+    expect(await cartaoDe({ url, urlDe })).toMatchObject({ url: mostrado ? url : null });
+  });
+
+  it('with nothing linked, an address of nobody knows which stays out too', async () => {
+    const url = 'https://loja.invalid/produto-500';
+    expect(await cartaoDe({ url, urlDe: null }, { semVinculos: true })).toMatchObject({
+      url: null,
+    });
   });
 
   it('skuIncerto: not while a job runs, nor once its product is linked; NEAR-MISS linked to another conta', async () => {

@@ -1,5 +1,4 @@
 import { logger } from 'firebase-functions';
-import { FieldValue } from 'firebase-admin/firestore';
 import { FUNCTIONS_REGION } from './options';
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { variacaoLinkHasListing, variacaoMercadoLivre } from '@delfrance/schemas';
@@ -13,7 +12,7 @@ import {
   sobrevivemVariacoesDoProduto,
   variacaoPodeMudarMembership,
 } from '../../lib/marketplace/anuncios/integracoesComProduto';
-import { tratarModeracaoDoLink } from '../../lib/marketplace/anuncios/avisoModeracao';
+import { tratarProblemaDoLink } from '../../lib/marketplace/anuncios/problemaDoAnuncio';
 import { getDb } from './lib/admin';
 
 /**
@@ -40,10 +39,10 @@ import { getDb } from './lib/admin';
  * `getDb()` — it has to, since resolving the conta may itself need a read on
  * rows that predate the `contaOuterRef` field.
  *
- * Second arm: the `anuncioComViolacao` aviso (`avisoModeracao.ts`). Under User
- * Products each member is its own ML listing, and the parent link's folded status
- * hides one paused member, so the member's own link is what raises it. That gate
- * is payload-only too.
+ * Second arm: the listing's row in `problemasAnuncio` (`problemaDoAnuncio.ts`).
+ * Under User Products each member is its own ML listing, and the parent link's
+ * folded status hides one paused member, so the member's own link is what opens
+ * it. That gate is payload-only too.
  */
 export const onVariacaoMercadoLivreLinkChanged = onDocumentWritten(
   {
@@ -66,12 +65,12 @@ export const onVariacaoMercadoLivreLinkChanged = onDocumentWritten(
       await sincronizarIntegracoes(produtoId, docId, before, after);
     }
 
-    await tratarModeracaoDoLink(
+    await tratarProblemaDoLink(
       getDb,
       { origem: 'membro', produtoId, linkDocId: docId },
       before,
       after,
-      { increment: (by) => FieldValue.increment(by), nowMs: Date.now(), logger },
+      { nowMs: Date.now(), logger },
     );
   },
 );

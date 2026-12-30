@@ -1427,7 +1427,6 @@ const REVERIFICAR = {
   violacoes: [VIOLACAO],
   violacoesLidas: true,
   modelos: { total: 2, atualizados: 1, ausentes: 0 },
-  avisoResolvido: false,
   avisoReceitaKit: null,
   chamadasShopee: 3,
 };

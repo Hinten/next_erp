@@ -39,8 +39,8 @@ export interface FamiliaAmazonPronta {
   readonly paiAusente: boolean;
   /**
    * Produtos the page could name as members (`membroUnico`: the root names it) but that the
-   * children read did not return and their own read could not confirm: only this browser's
-   * cache answered, and it holds no doc. Their docs are not on the page.
+   * children read did not return and their own read could not confirm: it found no doc, and the
+   * server did not say that it is gone. Their docs are not on the page.
    */
   readonly foraDaLista: readonly { readonly id: string; readonly membroUnico: boolean }[];
   /** Produtos the children read did not return, read and proven children of the root: they joined. */
@@ -55,7 +55,7 @@ type DesfechoDoCandidato =
   | { readonly tipo: 'junta'; readonly lido: ProdutoLidoFamiliaAmazon }
   /** It names another parent, or the server says it does not exist. */
   | { readonly tipo: 'refutado' }
-  /** Only this browser's cache answered, and it holds no doc: nothing is decided. */
+  /** No doc was found, and the server did not confirm that it is gone: nothing is decided. */
   | { readonly tipo: 'nao-conferido' };
 
 function desfechoDoCandidato(
@@ -74,8 +74,15 @@ export type EstadoFamiliaAmazon =
   | {
       readonly tipo: 'endereco-invalido' | 'carregando' | 'nao-encontrado' | 'familia-ilegivel';
     }
-  /** Only this browser's cache answered, and it holds no doc: the opened produto's, or its parent's. */
-  | { readonly tipo: 'nao-conferido'; readonly alvo: 'produto' | 'pai' }
+  /**
+   * The doc of the opened produto, or of its parent, was not found, and the server did not confirm
+   * that it is gone. `cacheDanificado`: the server HAS it, and this browser cannot open it.
+   */
+  | {
+      readonly tipo: 'nao-conferido';
+      readonly alvo: 'produto' | 'pai';
+      readonly cacheDanificado: boolean;
+    }
   | { readonly tipo: 'erro'; readonly erro: Error }
   | { readonly tipo: 'redirecionando'; readonly destino: string }
   | ({ readonly tipo: 'pronta' } & FamiliaAmazonPronta);
@@ -254,12 +261,22 @@ export function useFamiliaAmazon(entrada: {
     if (aberto.data === undefined) return { tipo: 'carregando' };
     if (!aberto.data.existe) {
       return aberto.data.doCache
-        ? { tipo: 'nao-conferido', alvo: 'produto' }
+        ? {
+            tipo: 'nao-conferido',
+            alvo: 'produto',
+            cacheDanificado: aberto.data.cacheDanificado,
+          }
         : { tipo: 'nao-encontrado' };
     }
     if (novoEndereco !== null) return { tipo: 'redirecionando', destino: novoEndereco };
     if (destino?.tipo === 'ilegivel') return { tipo: 'familia-ilegivel' };
-    if (destino?.tipo === 'nao-conferido') return { tipo: 'nao-conferido', alvo: 'pai' };
+    if (destino?.tipo === 'nao-conferido') {
+      return {
+        tipo: 'nao-conferido',
+        alvo: 'pai',
+        cacheDanificado: paiLido?.cacheDanificado === true,
+      };
+    }
     if (
       raiz === null ||
       filhos.data === undefined ||

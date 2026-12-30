@@ -13,6 +13,7 @@ import { produtoCollection } from '../data/produtoCollection';
 import { latestCheckoutQuery } from './queries';
 import { incidenteCollection } from '../data/incidenteCollection';
 import { getDocsByIds } from '../data/getDocsByIds';
+import { exigirAusencia, lerDocConferido } from '../data/lerDocConferido';
 
 /** A pedido the finder resolved from typed/scanned text. */
 export interface PedidoCandidate {
@@ -30,6 +31,12 @@ export type FindPedidoResult =
  * deduped by id. Port of `_findPedido` (`checkout.dart:423`): 0 hits → `none`,
  * exactly 1 → `one`, >1 → `many` (the UI shows a picker). Only `ehSaida` pedidos
  * qualify (checkout is dispatch, never an entrada).
+ *
+ * A miss by id is the normal case (the operator types a `numero`), so the server is asked about
+ * that id only when NOTHING was found. The `numero` query itself cannot be checked that way: in a
+ * browser with a damaged cache it may still miss a live pedido.
+ *
+ * @throws RegistroNaoConferidoError nothing was found, and the server did not confirm it
  */
 export async function findPedidoCandidates(db: Firestore, text: string): Promise<FindPedidoResult> {
   const trimmed = text.trim();
@@ -38,9 +45,10 @@ export async function findPedidoCandidates(db: Firestore, text: string): Promise
   const found = new Map<string, PedidoCandidate>();
 
   // By doc id — but a doc id can't contain '/', which would make an invalid ref.
-  if (!trimmed.includes('/')) {
-    const byId = await getDoc(pedidoCollection.docRef(db, {}, trimmed));
-    if (byId.exists() && byId.data().ehSaida) {
+  const refById = trimmed.includes('/') ? null : pedidoCollection.docRef(db, {}, trimmed);
+  const byId = refById && (await getDoc(refById));
+  if (byId?.exists()) {
+    if (byId.data().ehSaida) {
       found.set(byId.id, { id: byId.id, numero: byId.data().numero });
     }
   }
@@ -55,12 +63,15 @@ export async function findPedidoCandidates(db: Firestore, text: string): Promise
   for (const d of byNumero.docs) found.set(d.id, { id: d.id, numero: d.data().numero });
 
   const candidates = [...found.values()];
-  if (candidates.length === 0) return { kind: 'none' };
+  if (candidates.length === 0) {
+    if (refById && !byId?.exists()) await exigirAusencia(refById);
+    return { kind: 'none' };
+  }
   if (candidates.length === 1) return { kind: 'one', candidate: candidates[0]! };
   return { kind: 'many', candidates };
 }
 
-/** The pedido id passed to `loadCheckoutData` resolved to no document. */
+/** The server confirmed that the pedido id passed to `loadCheckoutData` has no document. */
 export class CheckoutPedidoNotFoundError extends Error {
   constructor(readonly pedidoId: string) {
     super(`Pedido ${pedidoId} não encontrado`);
@@ -117,11 +128,14 @@ export function collectComponentIds(wave1: ReadonlyMap<string, EngineProduto>): 
  * bulk-fetched in two waves (line items, then unseen kit components) via
  * `getDocsByIds` — ~34+34 chunked concurrent queries for a 1000-item pedido, not
  * ~2000 serial reads. Photos are NOT loaded here (lazy per visible row, PR 5).
+ *
+ * @throws CheckoutPedidoNotFoundError the server confirmed that the pedido does not exist
+ * @throws RegistroNaoConferidoError the pedido, or a line's produto, was not found but the server
+ *   did not confirm that it is gone — the engine would call that line "Produto não encontrado"
  */
 export async function loadCheckoutData(db: Firestore, pedidoId: string): Promise<CheckoutData> {
-  const pedidoSnap = await getDoc(pedidoCollection.docRef(db, {}, pedidoId));
-  if (!pedidoSnap.exists()) throw new CheckoutPedidoNotFoundError(pedidoId);
-  const pedido = pedidoSnap.data();
+  const pedido = await lerDocConferido(pedidoCollection.docRef(db, {}, pedidoId));
+  if (pedido === null) throw new CheckoutPedidoNotFoundError(pedidoId);
   const itens = flattenPedidoItens(pedido.itens);
 
   // Wave 1: line-item produtos.
@@ -129,6 +143,16 @@ export async function loadCheckoutData(db: Firestore, pedidoId: string): Promise
   const wave1Docs = await getDocsByIds(db, produtoCollection, itemIds);
   const produtos = new Map<string, EngineProduto>();
   for (const [id, p] of wave1Docs) produtos.set(id, toEngineProduto(id, p));
+
+  // One read per line produto that looks missing, normally none. The first goes alone: when the
+  // server does not answer, or the cache is damaged, that already settles it.
+  const [primeiro, ...demais] = itemIds
+    .filter((id) => !produtos.has(id))
+    .map((id) => produtoCollection.docRef(db, {}, id));
+  if (primeiro) {
+    await exigirAusencia(primeiro);
+    await Promise.all(demais.map(exigirAusencia));
+  }
 
   // Wave 2: kit-component produtos not already fetched.
   const wave2Docs = await getDocsByIds(db, produtoCollection, collectComponentIds(produtos));

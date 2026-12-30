@@ -75,7 +75,7 @@ function useCategoryNames(integracaoId: string | null, categoryId: string | null
   );
 }
 
-function Fact({ label, children }: { label: string; children: ReactNode }) {
+export function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
     <Paper p="xs" radius="sm" withBorder>
       <Text size="xs" fw={600} c="dimmed">

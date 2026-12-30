@@ -74,7 +74,7 @@ import {
  * per-page loop's, line for line. Only a delete that landed gets a `change`
  * row, and a fault is rethrown after every landed write is logged.
  *
- * ⚠️ Every produto write fires `onProdutoChanged` and `onProdutoMediaChanged`
+ * ⚠️ Every produto write fires `onProdutoChanged`
  * when the functions are deployed. `PRODUTO_HISTORY_IGNORE_FIELDS` keeps
  * `nome_embedding` so that those writes record no history row, but each one is
  * still an invocation. Run it BEFORE the functions deploy (the runbook says

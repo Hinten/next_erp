@@ -277,7 +277,6 @@ function resultadoDouble(): ResultadoPublicacao {
     falhasDeFoto: [],
     taxInfoOmitido: null,
     relistagem: null,
-    avisoResolvido: false,
     leituraDeVolta: true,
     tabelaDeMedidas: {
       // Shopee's own doc-sample template id — never a real shop's.

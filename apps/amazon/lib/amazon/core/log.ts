@@ -140,7 +140,12 @@ export interface LoggerAmazon {
  * on `falhou`, the failure's class (`Firestore/<code>`, a class name or
  * `<outro>`); never the search text, the schema's link, a checksum or a
  * label) or the daily return codes (one line per conta: counts and closed
- * tokens only, never an order id, a tracking code or an RMA).
+ * tokens only, never an order id, a tracking code or an RMA) or the listing
+ * editor's live read (step 11, request-time on App Hosting: each search's line,
+ * counts, flags and the rate; and one line per answer, `resultado` a closed
+ * token, a code, the counts, the wait, the duration and a `motivo`: a slug of
+ * its motivo set or, on `falhou`, the failure's class; never a SKU, a title, a
+ * value or a field path of a refused body).
  */
 export type EventoAmazon =
   | 'chamada'
@@ -160,7 +165,8 @@ export type EventoAmazon =
   | 'ancora'
   | 'vinculo'
   | 'definicao'
-  | 'devolucao';
+  | 'devolucao'
+  | 'anuncios-ao-vivo';
 
 /** What a NON-call line is about: `chamada` is written by the observer alone. */
 export type EventoAvulsoAmazon = Exclude<EventoAmazon, 'chamada'>;
@@ -184,6 +190,7 @@ const EVENTOS_AVULSOS: Readonly<Record<EventoAvulsoAmazon, true>> = {
   vinculo: true,
   definicao: true,
   devolucao: true,
+  'anuncios-ao-vivo': true,
 };
 
 /** The body excerpt's cap, in UTF-8 bytes, applied AFTER the regex layer. */

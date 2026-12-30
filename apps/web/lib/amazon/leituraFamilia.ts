@@ -10,6 +10,7 @@ import { FirebaseError } from 'firebase/app';
 import { getDoc, getDocs, type Firestore } from 'firebase/firestore';
 import { buildQuery, limit, orderByField, whereEqual } from '@delfrance/data';
 
+import { conferirAusencia } from '@/lib/data/lerDocConferido';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { prodAmazonCollection } from '@/lib/data/produtoMarketplaceSubcollections';
 import {
@@ -28,6 +29,8 @@ export interface ProdutoAbertoFamiliaAmazon {
   readonly existe: boolean;
   /** The answer came from this browser's cache: a miss there does not prove the doc is gone. */
   readonly doCache: boolean;
+  /** `existe: false`, but the server HAS the doc: this browser's cache is damaged. */
+  readonly cacheDanificado: boolean;
   /** The doc as stored, or `null` when it does not exist. */
   readonly raw: Readonly<Record<string, unknown>> | null;
 }
@@ -39,22 +42,38 @@ export interface ProdutoAbertoFamiliaAmazon {
  * Offline, `getDoc` answers a doc it has cached, and REJECTS `unavailable` for one it has not.
  * That rejection is a miss in the cache, which does not prove the doc is gone, so it is returned
  * as one (`existe: false, doCache: true`). Any other error is thrown.
+ *
+ * ⚠️ A miss that `getDoc` reports as the server's own is checked again directly
+ * (`conferirAusencia`, one more read): a damaged cache reports a live doc that way. Only a miss
+ * the server confirmed is returned with `doCache: false`.
  */
 export async function lerProdutoFamiliaAmazon(
   db: Firestore,
   id: string,
 ): Promise<ProdutoAbertoFamiliaAmazon> {
   try {
-    const snap = await getDoc(produtoCollection.docRef(db, {}, id).withConverter(null));
+    const ref = produtoCollection.docRef(db, {}, id).withConverter(null);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      return {
+        id,
+        existe: true,
+        doCache: snap.metadata.fromCache,
+        cacheDanificado: false,
+        raw: snap.data() ?? null,
+      };
+    }
+    const ausencia = snap.metadata.fromCache ? 'sem-resposta' : await conferirAusencia(ref);
     return {
       id,
-      existe: snap.exists(),
-      doCache: snap.metadata.fromCache,
-      raw: snap.data() ?? null,
+      existe: false,
+      doCache: ausencia !== 'ausente',
+      cacheDanificado: ausencia === 'cache-danificado',
+      raw: null,
     };
   } catch (err) {
     if (err instanceof FirebaseError && err.code === 'unavailable') {
-      return { id, existe: false, doCache: true, raw: null };
+      return { id, existe: false, doCache: true, cacheDanificado: false, raw: null };
     }
     throw err;
   }

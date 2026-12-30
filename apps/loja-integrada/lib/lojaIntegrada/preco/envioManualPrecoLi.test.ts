@@ -307,7 +307,7 @@ describe('the reads', () => {
       indexes: {
         collectionGroup: string;
         queryScope: string;
-        fields: { fieldPath: string; order?: string }[];
+        fields: { fieldPath: string; order?: string; arrayConfig?: string }[];
       }[];
     };
     const declarados = indexes.filter(
@@ -317,7 +317,21 @@ describe('the reads', () => {
         JSON.stringify(i.fields.map((f) => f.fieldPath)) ===
           JSON.stringify([...CAMPOS_INDICE_FILHOS_ENVIO_MANUAL_LI, '__name__']),
     );
-    expect(declarados).toHaveLength(1);
+    // Two entries share these field paths since 2026-12-30: the all-ASC one and
+    // its CONTAINS twin, declared for the price jobs' anchors page. Either serves
+    // this expansion. The pin: the ASC one is there, exactly once, and anything
+    // else on these paths is that twin.
+    const ascendentes = declarados.filter((i) => i.fields.every((f) => f.order === 'ASCENDING'));
+    expect(ascendentes).toHaveLength(1);
+    const outros = declarados.filter((i) => !ascendentes.includes(i));
+    expect(outros.length).toBeLessThanOrEqual(1);
+    for (const gemeo of outros) {
+      expect(gemeo.fields).toEqual([
+        { fieldPath: 'paiId', order: 'ASCENDING' },
+        { fieldPath: 'integracoesComProduto', arrayConfig: 'CONTAINS' },
+        { fieldPath: '__name__', order: 'ASCENDING' },
+      ]);
+    }
   });
 
   it('a selected CHILD is its own target: no expansion, its siblings untouched; a root and its child both selected ⇒ one task for that child', async () => {

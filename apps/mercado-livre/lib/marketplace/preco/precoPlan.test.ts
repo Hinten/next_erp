@@ -11,8 +11,10 @@ import {
   type PrecoFamilyRow,
   type PrecoLinkRow,
   buildPrecoDrafts,
+  desbastarMarcos,
   fetchPrecoFamiliasByIds,
   fetchPrecoPage,
+  lerMarcosDoPlano,
   podeEnviarPreco,
   precoItemsPerDispatch,
   precoPageLimit,
@@ -23,7 +25,7 @@ import { classificarLinkNaoEnumerado } from '../anuncios/linksNaoEnumerados';
 /* ------------------------------ fake Firestore ----------------------------- */
 // fetchPrecoPage runs CLASSIC queries only (no pipelines — the module doc's
 // point), so the fake needs just chained where/orderBy(documentId)/startAfter/
-// limit/select/get over seeded docs. Mirrors itemsStatusSync.test.ts, plus the
+// endAt/limit/select/get/stream over seeded docs. Mirrors itemsStatusSync.test.ts, plus the
 // query surface the keyset paging uses.
 
 type DocData = Record<string, unknown>;
@@ -71,7 +73,23 @@ class FakeDb {
     const clauses: Array<{ field: string; op: string; value: unknown }> = [];
     let byDocId = false;
     let after: string | null = null;
+    let until: string | null = null;
     let max: number | null = null;
+    const executar = (): Array<[string, DocData]> => {
+      self.queries.push({
+        path,
+        clauses: clauses.map(({ field, op }) => ({ field, op })),
+      });
+      let rows = [...col.entries()].filter(([, d]) =>
+        clauses.every(({ field, op, value }) => matches(d[field], op, value)),
+      );
+      if (byDocId) rows.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      if (after != null) rows = rows.filter(([id]) => id > after!);
+      // `endAt` is INCLUSIVE — the boundary anchor belongs to its own page.
+      if (until != null) rows = rows.filter(([id]) => id <= until!);
+      if (max != null) rows = rows.slice(0, max);
+      return rows;
+    };
     const q = {
       where(field: string, op: string, value: unknown) {
         clauses.push({ field, op, value });
@@ -93,6 +111,10 @@ class FakeDb {
         after = id;
         return q;
       },
+      endAt(id: string) {
+        until = id;
+        return q;
+      },
       limit(n: number) {
         max = n;
         return q;
@@ -102,17 +124,15 @@ class FakeDb {
       doc(id: string) {
         return { id, __col: path, __id: id };
       },
+      // The boundaries read streams its rows instead of holding a snapshot.
+      stream() {
+        const rows = executar();
+        return (async function* () {
+          for (const [id, d] of rows) yield { id, data: () => d };
+        })();
+      },
       async get() {
-        self.queries.push({
-          path,
-          clauses: clauses.map(({ field, op }) => ({ field, op })),
-        });
-        let rows = [...col.entries()].filter(([, d]) =>
-          clauses.every(({ field, op, value }) => matches(d[field], op, value)),
-        );
-        if (byDocId) rows.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-        if (after != null) rows = rows.filter(([id]) => id > after!);
-        if (max != null) rows = rows.slice(0, max);
+        const rows = executar();
         return {
           docs: rows.map(([id, d]) => ({ id, data: () => d })),
           empty: rows.length === 0,
@@ -872,6 +892,126 @@ describe('fetchPrecoPage — anchor filtering, keyset, joins, soft reads', () =>
     expect(page2.nextAfterAnchorId).toBeNull();
   });
 
+  it('an upper boundary closes the page: (cursor, boundary], boundary INCLUDED, nothing past it', async () => {
+    const db = new FakeDb();
+    for (const id of ['A1', 'A2', 'A3', 'A4', 'A5']) seedAnchor(db, id);
+
+    const pagina = await fetchPrecoPage(asDb(db), {
+      integracaoId: CONTA,
+      afterAnchorId: 'A1',
+      ateAnchorId: 'A3',
+      pageLimit: 10,
+    });
+    // Near-misses on both ends: A1 is the cursor (excluded), A4 is past the
+    // boundary (excluded) although the limit had room for it.
+    expect(pagina.rows.map((r) => r.produtoId)).toEqual(['A2', 'A3']);
+    // Short of the limit: the RANGE is drained — the caller knows A3 was a boundary.
+    expect(pagina.nextAfterAnchorId).toBeNull();
+    // Still the two anchor terms: the boundary is a cursor, never a third where.
+    expect(db.queries[0]).toEqual({
+      path: 'produtos',
+      clauses: [
+        { field: 'paiId', op: '==' },
+        { field: 'integracoesComProduto', op: 'array-contains' },
+      ],
+    });
+  });
+
+  it('a full bounded page reports its own last anchor, so the caller can tell boundary from more', async () => {
+    const db = new FakeDb();
+    for (const id of ['A1', 'A2', 'A3', 'A4']) seedAnchor(db, id);
+
+    const naFronteira = await fetchPrecoPage(asDb(db), {
+      integracaoId: CONTA,
+      ateAnchorId: 'A2',
+      pageLimit: 2,
+    });
+    expect(naFronteira.nextAfterAnchorId).toBe('A2'); // === the boundary: drained
+
+    const antesDela = await fetchPrecoPage(asDb(db), {
+      integracaoId: CONTA,
+      ateAnchorId: 'A4',
+      pageLimit: 2,
+    });
+    expect(antesDela.nextAfterAnchorId).toBe('A2'); // !== the boundary: more in the range
+  });
+});
+
+describe('lerMarcosDoPlano — the page boundaries, read once per job', () => {
+  it('returns the id of every pageLimit-th anchor of the conta, in key order', async () => {
+    const db = new FakeDb();
+    // Seeded out of order, with a foreign anchor and a variation child between.
+    for (const id of ['A7', 'A2', 'A5', 'A1', 'A4', 'A3', 'A6']) seedAnchor(db, id);
+    seedAnchor(db, 'A2b', { integracoesComProduto: ['outra-conta'] });
+    db.seed('produtos', 'A3b', { paiId: 'A3', integracoesComProduto: [CONTA] });
+
+    const marcos = await lerMarcosDoPlano(asDb(db), { integracaoId: CONTA, pageLimit: 3 });
+
+    // 7 anchors in pages of 3: boundaries after the 3rd and the 6th. A7 is the
+    // tail, and the tail has no boundary.
+    expect(marcos).toEqual(['A3', 'A6']);
+    // Keys only, through the SAME two anchor terms as the page.
+    expect(db.projections).toEqual([{ kind: 'select', fields: [] }]);
+    expect(db.queries).toEqual([
+      {
+        path: 'produtos',
+        clauses: [
+          { field: 'paiId', op: '==' },
+          { field: 'integracoesComProduto', op: 'array-contains' },
+        ],
+      },
+    ]);
+  });
+
+  it('fewer anchors than a page: no boundary at all', async () => {
+    const db = new FakeDb();
+    seedAnchor(db, 'A1');
+    seedAnchor(db, 'A2');
+    expect(await lerMarcosDoPlano(asDb(db), { integracaoId: CONTA, pageLimit: 3 })).toEqual([]);
+  });
+
+  it('the boundaries page the conta exactly once each: no anchor skipped, none read twice', async () => {
+    const db = new FakeDb();
+    const ids = Array.from({ length: 11 }, (_, i) => 'A' + String(i).padStart(2, '0'));
+    for (const id of ids) seedAnchor(db, id);
+    const pageLimit = 4;
+    const marcos = await lerMarcosDoPlano(asDb(db), { integracaoId: CONTA, pageLimit });
+
+    // Walk it the way the job does: one closed range per boundary, then the tail.
+    const lidos: string[] = [];
+    let cursor: string | null = null;
+    for (const ate of [...marcos, null]) {
+      const pagina = await fetchPrecoPage(asDb(db), {
+        integracaoId: CONTA,
+        afterAnchorId: cursor,
+        ateAnchorId: ate,
+        pageLimit,
+      });
+      lidos.push(...pagina.rows.map((r) => r.produtoId));
+      cursor = ate;
+    }
+    expect(lidos).toEqual(ids);
+  });
+});
+
+describe('desbastarMarcos — a bounded list of boundaries', () => {
+  const marcos = ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7'];
+
+  it('leaves a list that already fits untouched', () => {
+    expect(desbastarMarcos(marcos, 7)).toEqual(marcos);
+    expect(desbastarMarcos([], 3)).toEqual([]);
+  });
+
+  it('keeps every k-th boundary, k the smallest step that fits, in order', () => {
+    // 7 into at most 3: step 3 keeps the 3rd and the 6th. Each is still a real
+    // page end; m7 falls into the tail.
+    expect(desbastarMarcos(marcos, 3)).toEqual(['m3', 'm6']);
+    // One over the cap is already thinned (step 2), never truncated to a prefix.
+    expect(desbastarMarcos(marcos, 6)).toEqual(['m2', 'm4', 'm6']);
+  });
+});
+
+describe('fetchPrecoPage — links and joins', () => {
   it('link matching accepts BOTH contaOuterRef forms, foreign contas excluded', async () => {
     const db = new FakeDb();
     seedAnchor(db, 'A1');
