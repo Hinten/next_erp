@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   sync: vi.fn(),
   migrate: vi.fn(),
   attributes: vi.fn(),
+  specs: vi.fn(),
   accounts: new Map<string, { nome: string }>(),
   allowed: true,
   credential: vi.fn(),
@@ -52,6 +53,7 @@ vi.mock('@/lib/mercado-livre/client', async (original) => ({
     sizeChartSync: mocks.sync,
     migrarAnuncio: mocks.migrate,
     categoriaAtributos: mocks.attributes,
+    sizeChartSpecs: mocks.specs,
   }),
 }));
 vi.mock('@/lib/data/useIntegracoes', () => ({
@@ -425,6 +427,177 @@ describe('Mercado Livre listing review', () => {
     expect(screen.getByText('Ainda não publicado')).toBeTruthy();
     expect(screen.getByText('Clássico')).toBeTruthy();
     expect(screen.queryByRole('table', { name: 'Atributos alterados' })).toBeNull();
+  });
+});
+
+describe('size-guide review', () => {
+  const column = (id: string, name: string, tags: string[] = []) => ({
+    component: 'TEXT_INPUT',
+    label: name,
+    attributes: [{ id, name, value_type: 'string', tags }],
+  });
+  const domainSpec = {
+    input: {
+      groups: [
+        {
+          components: [
+            {
+              component: 'COMBO',
+              label: 'Gênero',
+              attributes: [
+                {
+                  id: 'GENDER',
+                  name: 'Gênero',
+                  value_type: 'list',
+                  tags: ['grid_template_required', 'grid_filter'],
+                  values: [{ id: '1', name: 'Feminino' }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const gridSpec = {
+    input: {
+      groups: [
+        {
+          components: [
+            {
+              component: 'GRID',
+              components: [
+                column('SIZE', 'Tamanho', ['main_attribute_candidate']),
+                column('CHEST', 'Contorno do peito', ['BODY_MEASURE']),
+                {
+                  component: 'LINKED_BY_CONNECTOR_INPUT',
+                  label: 'Altura',
+                  attributes: [
+                    { id: 'HEIGHT_FROM', name: 'Altura de', value_type: 'number_unit' },
+                    { id: 'HEIGHT_TO', name: 'Altura até', value_type: 'number_unit' },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const grupoDeVariacoesUid = '/grupoDeVariacoes/g1';
+  const guide = (chest: string, extra = {}) => ({
+    nome: 'Guia de blusas',
+    domain_id: 'MLB-T_SHIRTS',
+    tipo: 'BODY_MEASURE',
+    grupoDeVariacoesUid,
+    attributes: [{ id: 'GENDER', value_id: '1', value_name: 'Feminino' }],
+    rows: [
+      {
+        varianteUid: '/grupoDeVariacoes/g1/variante/v-p',
+        attributes: [
+          { id: 'SIZE', value_name: 'P' },
+          { id: 'CHEST', value_name: chest, unit_id: 'cm' },
+          { id: 'HEIGHT_FROM', value_name: '150', unit_id: 'cm' },
+          { id: 'HEIGHT_TO', value_name: '160', unit_id: 'cm' },
+        ],
+      },
+    ],
+    ...extra,
+  });
+  const guideProposal = (depois: unknown, antes: unknown = null, extra = {}): Proposal => ({
+    ...base,
+    tool: 'propor_alteracao_tabela',
+    input: {},
+    confirmations: [],
+    preview: {
+      tabMediId: 't1',
+      integracaoId: 'conta-1',
+      chartIndex: 0,
+      antes,
+      depois,
+      variantes: [{ id: 'v-p', nome: 'Pequeno' }],
+    },
+    ...extra,
+  });
+  const headings = () => screen.getAllByRole('columnheader').map((h) => h.textContent);
+  const answer = (input: { attributes?: unknown }) =>
+    Promise.resolve(input.attributes ? gridSpec : domainSpec);
+
+  it('names the columns, the guide attributes, the sizes and the measure type', async () => {
+    mocks.specs.mockImplementation(answer);
+    mount(guideProposal(guide('91'), guide('90,5')));
+    expect(await screen.findAllByText('Contorno do peito')).toHaveLength(2);
+    const columns = ['Variação', 'Tamanho', 'Contorno do peito', 'Altura de', 'Altura até'];
+    expect(headings()).toEqual([...columns, ...columns]);
+    expect(screen.getAllByText('Gênero:')[0]!.parentElement!.textContent).toBe('Gênero: Feminino');
+    expect(screen.getAllByText('1. Pequeno')).toHaveLength(2);
+    expect(screen.getByText('Tamanhos do grupo').parentElement!.textContent).toContain('Pequeno');
+    expect(screen.queryByText(/id = v-p/)).toBeNull();
+    expect(screen.getAllByText('Medidas do corpo')).toHaveLength(2);
+    expect(screen.getByText('90,5 cm')).toBeTruthy();
+    expect(screen.getByText('91 cm')).toBeTruthy();
+    expect(screen.queryByText(/O nome de alguns atributos/)).toBeNull();
+    // The two reads of the guide editor, whatever the number of guides on the screen.
+    expect(mocks.specs.mock.calls).toEqual([
+      [{ integracaoId: 'conta-1', domainId: 'MLB-T_SHIRTS' }],
+      [
+        {
+          integracaoId: 'conta-1',
+          domainId: 'MLB-T_SHIRTS',
+          attributes: [
+            {
+              id: 'GENDER',
+              value_id: '1',
+              value_name: 'Feminino',
+              values: [{ id: '1', name: 'Feminino' }],
+            },
+          ],
+        },
+      ],
+    ]);
+  });
+
+  it('asks for nothing when the guide already carries every name', () => {
+    mount(
+      guideProposal({
+        ...guide('91'),
+        attributes: [{ id: 'GENDER', name: 'Gênero', value_name: 'Feminino' }],
+        rows: [
+          { varianteUid: 'P', attributes: [{ id: 'SIZE', name: 'Tamanho', value_name: 'P' }] },
+        ],
+      }),
+    );
+    expect(headings()).toEqual(['Variação', 'Tamanho']);
+    expect(screen.getByText('1. P')).toBeTruthy();
+    expect(mocks.specs).not.toHaveBeenCalled();
+  });
+
+  it('shows the codes and still allows approval when the names cannot be read', async () => {
+    mocks.specs.mockRejectedValue(
+      new MercadoLivreClientHttpError('reconecte', 409, 'ML_REAUTH_REQUIRED'),
+    );
+    mount(guideProposal(guide('91')));
+    expect(await screen.findByText(/O nome de alguns atributos não está disponível/)).toBeTruthy();
+    expect(headings()).toEqual(['Variação', 'SIZE', 'CHEST', 'HEIGHT_FROM', 'HEIGHT_TO']);
+    expect(button('Aprovar versão 8').disabled).toBe(false);
+  });
+
+  it('keeps the code of a refused cell beside its column name', async () => {
+    mocks.specs.mockImplementation(answer);
+    mount(
+      guideProposal(guide('91'), null, {
+        status: 'validation',
+        comment: 'Linha 1 · CHEST · Medida inválida',
+      }),
+    );
+    expect(await screen.findByText('Contorno do peito')).toBeTruthy();
+    expect(headings()).toEqual([
+      'Variação',
+      'Tamanho',
+      'Contorno do peitoCHEST',
+      'Altura de',
+      'Altura até',
+    ]);
   });
 });
 

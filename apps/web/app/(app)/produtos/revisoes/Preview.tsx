@@ -4,8 +4,6 @@ import {
   Accordion,
   Alert,
   Anchor,
-  Badge,
-  Group,
   Paper,
   SimpleGrid,
   Stack,
@@ -13,11 +11,12 @@ import {
   Text,
   Title,
 } from '@mantine/core';
-import { mlSizeChartSchema, type MlSizeChart } from '@delfrance/schemas';
+import { mlSizeChartSchema } from '@delfrance/schemas';
 import type { Proposal } from '@/lib/erp-mcp/console';
 import { object, price, productEditHref, shown } from './presentation';
 import { PhotoOrder, photoOrderSchema, Photos } from './Photos';
 import { ChartCoverage, proposalSizeChart } from './ChartCoverage';
+import { GuideGrids, sizeList } from './GuideGrids';
 import { KitRecipes } from './KitRecipes';
 import { hasOptions, namedValue, useGrupos } from './variationNames';
 
@@ -57,6 +56,7 @@ export const fields: Record<string, string> = {
   tabMediId: 'Tabela de medidas',
   tabelaDeMedidasModaUid: 'Tabela de medidas',
   guias: 'Guias de tamanhos',
+  variantes: 'Tamanhos do grupo',
   integracaoId: 'Conta do Mercado Livre',
   chartIndex: 'Índice da guia',
   anuncioId: 'Anúncio',
@@ -157,60 +157,6 @@ export function Diff({ before, after }: { before: unknown; after: unknown }) {
         </Table.Tbody>
       </Table>
     </Table.ScrollContainer>
-  );
-}
-
-function Grid({ chart }: { chart: MlSizeChart }) {
-  const rows = chart.rows ?? [];
-  const columns = Array.from(
-    new Set(rows.flatMap((row) => (row.attributes ?? []).map((a) => a.id))),
-  );
-  return (
-    <Stack gap={6}>
-      <Group gap="sm">
-        <Text fw={600}>{chart.nome}</Text>
-        <Badge variant="outline">{chart.domain_id}</Badge>
-        <Text c="dimmed" size="xs">
-          {chart.tipo}
-        </Text>
-      </Group>
-      {chart.attributes?.length ? value(chart.attributes) : null}
-      <Table.ScrollContainer minWidth={360}>
-        <Table striped withTableBorder withColumnBorders>
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>Variação</Table.Th>
-              {columns.map((id) => (
-                <Table.Th key={id}>{id}</Table.Th>
-              ))}
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
-            {rows.map((row, i) => (
-              <Table.Tr key={i}>
-                <Table.Td>
-                  {i + 1}. {row.varianteUid || row.id || '—'}
-                </Table.Td>
-                {columns.map((id) => {
-                  const cell = row.attributes?.find((a) => a.id === id);
-                  return (
-                    <Table.Td key={id}>
-                      {cell ? (
-                        <>
-                          {shown(cell.value_name ?? cell.valueList ?? cell.value_id)} {cell.unit_id}
-                        </>
-                      ) : (
-                        '—'
-                      )}
-                    </Table.Td>
-                  );
-                })}
-              </Table.Tr>
-            ))}
-          </Table.Tbody>
-        </Table>
-      </Table.ScrollContainer>
-    </Stack>
   );
 }
 
@@ -354,7 +300,9 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
                     : 'Tabela de medidas'
                   : newProduct && (key === 'videos' || key === 'anexos')
                     ? mediaLabels(v).join('\n')
-                    : v,
+                    : chart && key === 'variantes'
+                      ? sizeList(v)
+                      : v,
               )}
             </Paper>
           ))}
@@ -366,16 +314,7 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
         p.tool !== 'organizar_fotos' && ids.length > 0 && <Photos ids={ids} />
       )}
       {chart ? (
-        <>
-          {previous && (
-            <>
-              <Title order={5}>Guia atual</Title>
-              <Grid chart={previous} />
-            </>
-          )}
-          <Title order={5}>Guia proposta</Title>
-          <Grid chart={chart} />
-        </>
+        <GuideGrids proposal={p} chart={chart} previous={previous ?? null} />
       ) : media ? (
         <Diff before={{ itens: mediaLabels(antes) }} after={{ itens: mediaLabels(depois) }} />
       ) : hasDiff ? (

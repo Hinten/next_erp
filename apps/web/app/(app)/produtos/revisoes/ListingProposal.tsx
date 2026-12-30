@@ -31,6 +31,7 @@ import {
 } from './listingAttributes';
 import { Diff, ProposalFootnotes } from './Preview';
 import { object, shown } from './presentation';
+import { UnnamedNote } from './UnnamedNote';
 
 export const LISTING_TOOL = 'propor_anuncio';
 
@@ -284,12 +285,7 @@ export function ListingProposal({ proposal: p }: { proposal: Proposal }) {
       {motivo != null && motivo !== '' && <Fact label="Motivo">{shown(motivo)}</Fact>}
       {otherChanges && <Diff before={plainBefore} after={plainAfter} />}
       {named && named.length > 0 && <Attributes rows={named} isNew={before === null} />}
-      {unresolved && (
-        <Text size="xs" c="dimmed">
-          O nome de alguns atributos não está disponível. O código do Mercado Livre aparece no
-          lugar.
-        </Text>
-      )}
+      {unresolved && <UnnamedNote />}
       {issues && (
         <Alert
           color={issues.length ? 'yellow' : 'teal'}
