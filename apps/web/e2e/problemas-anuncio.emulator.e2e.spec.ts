@@ -6,12 +6,14 @@ import {
 } from '@delfrance/schemas';
 import {
   cleanupAvisos,
+  cleanupByNamePrefix,
   cleanupProblemasAnuncio,
   e2ePrefix,
   escreverAvisoDeViolacao,
   escreverAvisoReal,
   escreverProblemaAnuncioReal,
   lerProblemaAnuncio,
+  seedProdutoComFilho,
 } from './_helpers/seed-data';
 
 /**
@@ -103,5 +105,87 @@ test.describe.serial('Problemas de anúncios', () => {
     await expect(
       page.getByTestId('aviso-row').filter({ hasText: `${prefix}-anuncio` }),
     ).toHaveCount(0);
+  });
+});
+
+/**
+ * The same problems as a filter of the products table: the real client query over
+ * `problemasAnuncio`, joined to the catalog in the browser.
+ */
+test.describe.serial('Produtos com problema de anúncio', () => {
+  const prefix = e2ePrefix('filtro-problemas');
+  const recente = `${prefix}-recente`;
+  const antigo = `${prefix}-antigo`;
+  const saudavel = `${prefix}-saudavel`;
+  const ids: string[] = [];
+
+  test.beforeAll(async () => {
+    const { parentId: produtoAntigo } = await seedProdutoComFilho(antigo);
+    const { parentId: produtoRecente } = await seedProdutoComFilho(recente);
+    await seedProdutoComFilho(saudavel);
+    // One at a time: the filter lists the newest problem first.
+    for (const [i, [produtoId, efeito]] of (
+      [
+        [produtoAntigo, EFEITO_PROBLEMA_ANUNCIO.parado],
+        [produtoRecente, EFEITO_PROBLEMA_ANUNCIO.removido],
+        [produtoRecente, EFEITO_PROBLEMA_ANUNCIO.penalizado],
+      ] as const
+    ).entries()) {
+      ids.push(
+        await escreverProblemaAnuncioReal(prefix, {
+          anuncioId: String(9100 + i),
+          sku: `${prefix}-${String(i)}`,
+          efeito,
+          codigo: `cod-${efeito}`,
+          produtoId,
+        }),
+      );
+    }
+  });
+
+  test.afterAll(async () => {
+    await cleanupProblemasAnuncio(ids);
+    await cleanupByNamePrefix('produtos', prefix);
+  });
+
+  const linhas = (page: Page) => page.locator('tbody tr').filter({ hasText: prefix });
+
+  async function filtrar(page: Page, campo: string, opcao: string) {
+    await page.getByRole('button', { name: 'Problemas de anúncio', exact: true }).click();
+    await page.getByRole('combobox', { name: campo }).click();
+    await page.getByRole('option', { name: opcao, exact: true }).click();
+    await page.getByRole('button', { name: 'Aplicar', exact: true }).click();
+  }
+
+  test('mostra só os produtos com problema, do mais recente ao mais antigo', async ({ page }) => {
+    await page.goto('/produtos');
+    await page.getByRole('button', { name: 'Problemas de anúncio', exact: true }).click();
+    await page.getByRole('button', { name: 'Aplicar', exact: true }).click();
+    await expect(linhas(page)).toHaveCount(2);
+    await expect(linhas(page).first()).toContainText(recente);
+    await expect(linhas(page).first()).toContainText('Vendendo com menos exposição');
+    await expect(linhas(page).first()).toContainText('Shopee');
+    await expect(linhas(page).first()).not.toContainText('Removido pelo marketplace');
+    await expect(linhas(page).last()).toContainText('Parado, dá para corrigir');
+
+    // The choice is in the URL.
+    await page.reload();
+    await expect(linhas(page)).toHaveCount(2);
+
+    const busca = page.getByRole('textbox', { name: 'Buscar', exact: true });
+    await busca.fill(antigo);
+    await expect(linhas(page)).toHaveCount(1);
+    await expect(linhas(page).first()).toContainText(antigo);
+    await busca.clear();
+
+    await filtrar(page, 'Efeito', 'Removido pelo marketplace');
+    await expect(linhas(page)).toHaveCount(1);
+    await expect(linhas(page).first()).toContainText(recente);
+
+    await filtrar(page, 'Canal', 'Amazon');
+    await expect(linhas(page)).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Limpar filtros' }).click();
+    await expect(page.getByRole('columnheader', { name: 'Problema' })).toHaveCount(0);
   });
 });

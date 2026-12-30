@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   act,
   createEvent,
@@ -23,6 +23,7 @@ import {
 import { MantineTestProvider } from '../testing/mantine';
 import { z } from 'zod';
 import type { CollectionHandle } from '@delfrance/data';
+import type { RankedFilter } from './useRankedRows';
 import type { SnapshotRow, SnapshotState } from '@delfrance/data/hooks';
 
 // Stub the snapshot hooks + the query helpers so the table renders a static
@@ -484,32 +485,34 @@ describe('TableView', () => {
         db={{} as never}
         pageSize={2}
         defaultColumns={['nome']}
-        rankedFilter={{
-          key: 'sales',
-          label: 'Vendas',
-          afterColumn: 'nome',
-          formatValue: (v) => v + ' dias',
-          renderControl: ({ value, publish }) => (
-            <button
-              onClick={() =>
-                publish({
-                  value: value!,
-                  ids,
-                  columns: [
-                    {
-                      key: 'quantity',
-                      label: 'Vendidos ↓',
-                      dependsOn: [],
-                      renderCell: (row) => row.id,
-                    },
-                  ],
-                })
-              }
-            >
-              Resolve {value}
-            </button>
-          ),
-        }}
+        rankedFilters={[
+          {
+            key: 'sales',
+            label: 'Vendas',
+            afterColumn: 'nome',
+            formatValue: (v) => v + ' dias',
+            renderControl: ({ value, publish }) => (
+              <button
+                onClick={() =>
+                  publish({
+                    value: value!,
+                    ids,
+                    columns: [
+                      {
+                        key: 'quantity',
+                        label: 'Vendidos ↓',
+                        dependsOn: [],
+                        renderCell: (row) => row.id,
+                      },
+                    ],
+                  })
+                }
+              >
+                Resolve {value}
+              </button>
+            ),
+          },
+        ]}
       />,
     );
     expect(buildPipelineSpy).not.toHaveBeenCalled();
@@ -533,6 +536,85 @@ describe('TableView', () => {
     expect(screen.queryByText('Vendidos ↓')).toBeNull();
     expect(window.location.search).not.toContain('sales=');
     expect(window.location.search).toContain('tipo=');
+  });
+
+  describe('two rankings at once', () => {
+    const ranking = (key: string, ids: string[]): RankedFilter<z.infer<typeof testSchema>> => ({
+      key,
+      label: 'Filtro ' + key,
+      afterColumn: 'nome',
+      formatValue: String,
+      renderControl: ({ value, publish }) => (
+        <button
+          onClick={() =>
+            publish({
+              value: value!,
+              ids,
+              columns: [
+                { key: 'c-' + key, label: 'Coluna ' + key, dependsOn: [], renderCell: () => key },
+              ],
+            })
+          }
+        >
+          Resolve {key}
+        </button>
+      ),
+    });
+    // New objects on every render, as a page that builds them inline passes them.
+    const Tabela = () => (
+      <TableView
+        schema={testSchema}
+        collection={fakeCollection()}
+        db={{} as never}
+        defaultColumns={['nome']}
+        rankedFilters={[ranking('a', ['3', '1', '2']), ranking('b', ['2', '3', '9'])]}
+      />
+    );
+    beforeEach(() => {
+      buildPipelineSpy.mockClear();
+      readRanked.mockReset().mockImplementation(async () => ({
+        results: (buildPipelineSpy.mock.calls.at(-1)![1] as { idIn: string[] }).idIn.map((id) => ({
+          data: () => ({ rowId: id, nome: 'product-' + id }),
+        })),
+      }));
+    });
+    const names = () => screen.getAllByText(/^product-/).map((cell) => cell.textContent);
+
+    it('shows only what both have, in the order of the first, and waits for both', async () => {
+      searchParamsRef.current = new URLSearchParams('a=eq:x&b=eq:y');
+      wrap(<Tabela />);
+      fireEvent.click(screen.getByText('Resolve b'));
+      // One chip still loading: rows now would ignore it.
+      expect(buildPipelineSpy).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText('Resolve a'));
+      await screen.findByText('product-3');
+      expect(names()).toEqual(['product-3', 'product-2']);
+      expect(readRanked).toHaveBeenCalledTimes(1);
+      const headers = screen.getAllByRole('columnheader').map((th) => th.textContent);
+      expect(headers.filter((h) => h?.startsWith('Coluna'))).toEqual(['Coluna a', 'Coluna b']);
+
+      fireEvent.click(screen.getByRole('button', { name: /Remover filtro Filtro a/ }));
+      await screen.findByText('product-9');
+      expect(names()).toEqual(['product-2', 'product-3', 'product-9']);
+      expect(screen.queryByText('Coluna a')).toBeNull();
+    });
+
+    it('reads nothing when they have no product in common', async () => {
+      searchParamsRef.current = new URLSearchParams('a=eq:x&b=eq:y');
+      wrap(
+        <TableView
+          schema={testSchema}
+          collection={fakeCollection()}
+          db={{} as never}
+          defaultColumns={['nome']}
+          rankedFilters={[ranking('a', ['1']), ranking('b', ['2'])]}
+        />,
+      );
+      fireEvent.click(screen.getByText('Resolve a'));
+      fireEvent.click(screen.getByText('Resolve b'));
+      expect(await screen.findByText('Nenhum resultado.')).toBeTruthy();
+      expect(readRanked).not.toHaveBeenCalled();
+    });
   });
 
   it('shows details for the sole visible row, independently of selection, and projects its fields', () => {
