@@ -304,11 +304,13 @@ export const fetchPrecoPage: FetchPrecoPage = async (db, args) => {
   // per #705. The field mask keeps the page light (produtos docs carry heavy
   // media arrays).
   //
-  // Measured on staging (2026-12-30, `precoPlan.staging.test.ts`): the index is
-  // bounded on `paiId [null]` only, so every page scans the index entry of
-  // every ROOT produto and tests the conta on each. That is cheap (entries are
-  // billed by bytes) and was left alone; the documents a page fetches are its
-  // own, and that suite reds if either stops being true.
+  // ⚠️ Measured on staging (2026-12-30, `precoPlan.staging.test.ts`): the index
+  // is bounded on `paiId [null]` only and orders the entries by the ARRAY VALUE
+  // before the key. So every page scans the index entry of every root produto
+  // (cheap: entries are billed by bytes) and then fetches the DOCUMENT of every
+  // anchor of the conta after its cursor, to sort them by id. A job of N anchors
+  // fetches about N² / (2 × page) documents, not N. Open: see that suite's
+  // docblock, which pins this as a ceiling until a fix is chosen.
   //
   // ⚠️ No `publicado == true`: see the module docblock's "Discovery scope".
   // `integracoesComProduto` already carries the live-listing question, in real

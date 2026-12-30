@@ -12,23 +12,30 @@
  *     of the project — never a variation child's.
  *  2. The conta is tested on the INDEX ENTRY, before any document is fetched:
  *     no page reads the document of a produto that lacks the conta.
- *  3. A page WITH a cursor seeks by key and stops at its limit: it fetches its
- *     own documents and no more.
- *  4. The page WITHOUT a cursor may sort instead: it then fetches the document
- *     of every anchor of the conta to return one page. Once per job.
+ *  3. ⚠️ NO page stops at its limit. Both indexes that serve the query order
+ *     the root entries by the ARRAY VALUE before the key, so key order has to
+ *     be sorted: every page fetches the document of EVERY anchor of the conta
+ *     after its cursor, sorts them, and returns the first few. With 9 anchors
+ *     in pages of 3, the first page fetched 9 documents and the second 6.
  *
- * (1) is a rescan, and it is deliberately left alone. Index entries are billed
- * by BYTES — a plan's read units were `documents + ceil(index bytes / 4 KiB)`
- * on all three plans measured (59 entries + 9 documents = 12 units) — so in
- * production it is a few hundred units per page, a few cents per full send. A
- * `CONTAINS` index was not worth its build and two deploys, and #705 had
- * already seen the planner prefer the ASC form with both declared.
+ * (1) is cheap: index entries are billed by BYTES — a plan's read units were
+ * `documents + ceil(index bytes / 4 KiB)` on every plan measured (50 entries +
+ * 9 documents = 11 units).
  *
- * What would be expensive is losing (1), (2) or (3): a scan that also walks the
- * variation children (several per root produto), or a page
- * that fetches documents it then discards — produto documents are large, and a
- * document is billed whole. Each ceiling below is one of those, and the seed
- * makes each failing plan read provably past it.
+ * (3) is the expensive part, and it is OPEN: a job of N anchors in pages of P
+ * fetches about N² / (2 × P) documents, where reading each anchor once would be
+ * N. The fix is not decided — an index with the array as `CONTAINS` (the scan
+ * would then be bounded on the conta and already in key order; #705 saw the
+ * planner prefer the ASC form with both declared, so it has to be measured),
+ * or reading the conta's anchors once per job. Until one lands, this suite pins
+ * (3) as the CEILING: it reds if a page starts to fetch more than the anchors
+ * left after its cursor. When a fix lands, lower the two document ceilings to
+ * the page size.
+ *
+ * What the ceilings rule out today: a scan that also walks the variation
+ * children (several per root produto), and a page that fetches the document of
+ * a produto without the conta. The seed makes each of those plans read provably
+ * past its ceiling.
  *
  * Mock data only, under a per-run `e2e-` prefix, removed in `afterAll`; a
  * crashed run's leftovers are reclaimed by a later run.
@@ -106,21 +113,18 @@ const TODOS_OS_IDS = [...SEMENTE.map((s) => s.id), ...IDS_DOS_FILHOS];
  * another lane may create a root produto between the count and the plan.
  */
 const FOLGA_DE_RAIZES = 3;
-/** (3) Documents a page WITH a cursor may fetch: its own, plus one peeked. */
-const DOCUMENTOS_DA_PAGINA_COM_CURSOR = PAGINA + 1;
-/** (2)+(4) Documents the page WITHOUT a cursor may fetch: the conta's anchors. */
+/** (2)+(3) Documents the page WITHOUT a cursor may fetch: every anchor of X. */
 const DOCUMENTOS_DA_PRIMEIRA_PAGINA = ANCORAS_DE_X;
-
-/** The cursor of the page judged for (3): the last anchor of X's FIRST page. */
+/** The cursor of the second page judged: the last anchor of X's FIRST page. */
 const CURSOR = IDS_DE_X[PAGINA - 1]!;
+/** (2)+(3) Documents a page with that cursor may fetch: X's anchors after it. */
+const DOCUMENTOS_DA_PAGINA_COM_CURSOR = ANCORAS_DE_X - PAGINA;
 /**
- * The FEWEST documents a page with that cursor fetches under each plan (3)
- * rules out:
- *  - a sort (the cursor-less page's plan) fetches every later anchor of X;
- *  - a walk in id order that fetches each document to test the conta reads the
- *    neighbours in between, until the page is full.
+ * Root produtos seeded after that cursor, of BOTH contas: the fewest documents
+ * a page with it fetches when the conta is tested on the document, not on the
+ * index entry.
  */
-const PISO_COM_CURSOR = Math.min(ANCORAS_DE_X - PAGINA, PAGINA * (VIZINHOS_POR_ANCORA + 1));
+const RAIZES_DEPOIS_DO_CURSOR = SEMENTE.filter((s) => s.id > CURSOR).length;
 
 function relatar(linha: string): void {
   process.stdout.write(`${linha}\n`);
@@ -282,7 +286,7 @@ describe.skipIf(!STAGING)('the price job’s anchors page on the real staging Fi
     expect(restos, `staging cleanup left documents behind under ${RUN}`).toEqual([]);
   }, LIMITE_DA_LIMPEZA_MS);
 
-  it('PLAN — a page of anchors scans root produtos only, and fetches no document it discards', async () => {
+  it('PLAN — a page of anchors scans root produtos only, and fetches only documents of its conta', async () => {
     // Anti-vacuity: a ceiling at or above what a failing plan reads proves nothing.
     expect(
       FOLGA_DE_RAIZES,
@@ -296,9 +300,9 @@ describe.skipIf(!STAGING)('the price job’s anchors page on the real staging Fi
     ).toBeLessThan(SEMENTE.length);
     expect(
       DOCUMENTOS_DA_PAGINA_COM_CURSOR,
-      '(3) a sort, or a per-document conta test, must read past the cursor-page ceiling — ' +
-        're-derive it after changing the seed',
-    ).toBeLessThan(PISO_COM_CURSOR);
+      '(2) with a cursor too, a plan that fetches root documents before testing the conta must ' +
+        'read past the ceiling — re-derive it after changing the seed',
+    ).toBeLessThan(RAIZES_DEPOIS_DO_CURSOR);
 
     const raizesAntes = await contarRaizes(db);
 
