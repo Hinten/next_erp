@@ -10,7 +10,9 @@ import {
   type MlSizeChart,
 } from '@delfrance/schemas';
 import type { Proposal } from '@/lib/erp-mcp/console';
+import { NA_VALUE_ID } from '@/lib/mercado-livre/attributeForm';
 import {
+  type ChartSpecValue,
   chartLevelAttributes,
   extractColumns,
   extractGridTemplates,
@@ -30,15 +32,53 @@ const chartAttributes = (chart: MlSizeChart | null) => [
   ...(chart?.rows ?? []).flatMap((row) => row.attributes ?? []),
 ];
 
-/** The names two specifications give: the guide's own questions and its columns. */
-export function specNames(domain: unknown, grid: unknown): Map<string, string> {
-  const names = new Map(chartLevelAttributes(domain, grid).map((a) => [a.id, a.name]));
+interface GuideNames {
+  attributes: ReadonlyMap<string, string>;
+  /** Option names by attribute id, then by value id. */
+  options: ReadonlyMap<string, ReadonlyMap<string, string>>;
+}
+
+/** The names two specifications give: the guide's own questions, its columns and their options. */
+export function specNames(domain: unknown, grid: unknown): GuideNames {
+  const attributes = new Map<string, string>();
+  const options = new Map<string, Map<string, string>>();
+  const add = (id: string, name: string, values: ChartSpecValue[]) => {
+    attributes.set(id, name);
+    const known = options.get(id) ?? new Map<string, string>();
+    for (const v of values) known.set(v.id, v.name);
+    options.set(id, known);
+  };
+  for (const a of chartLevelAttributes(domain, grid)) add(a.id, a.name, a.values);
   // No measure type: a column of the other type still deserves its name here.
   for (const column of extractColumns(grid, null))
     for (const part of column.parts)
       // A «de / até» pair shares the column's label, so each half keeps its own.
-      names.set(part.attributeId, column.parts.length > 1 ? part.label : column.label);
-  return names;
+      add(part.attributeId, column.parts.length > 1 ? part.label : column.label, part.values);
+  return { attributes, options };
+}
+
+const word = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : null);
+
+/** A cell's choices: what each says by itself, and its code. */
+function choices(cell: MlAttributeWire) {
+  const list = Array.isArray(cell.valueList) ? cell.valueList : [];
+  if (!list.length)
+    return { list: false, items: [{ text: word(cell.value_name), code: word(cell.value_id) }] };
+  return {
+    list: true,
+    items: list.map((v) =>
+      object(v)
+        ? { text: word(v.value_name) ?? word(v.name), code: word(v.value_id) ?? word(v.id) }
+        : { text: null, code: null },
+    ),
+  };
+}
+
+/** Whether a choice of this cell can only be read as a code with the names at hand. */
+function hasBareCode(cell: MlAttributeWire, options?: ReadonlyMap<string, string>): boolean {
+  return choices(cell).items.some(
+    ({ text, code }) => !text && code !== null && code !== NA_VALUE_ID && !options?.has(code),
+  );
 }
 
 /**
@@ -50,17 +90,16 @@ function useGuideNames(integracaoId: unknown, chart: MlSizeChart, previous: MlSi
   const client = useMercadoLivreClient();
   const account = typeof integracaoId === 'string' && integracaoId ? integracaoId : null;
   const domainId = chart.domain_id || null;
-  const own = useMemo(() => {
-    const names = new Map<string, string>();
-    for (const a of [...chartAttributes(chart), ...chartAttributes(previous)])
-      if (a.name?.trim()) names.set(a.id, a.name.trim());
-    return names;
-  }, [chart, previous]);
-  const ids = useMemo(
-    () => new Set([...chartAttributes(chart), ...chartAttributes(previous)].map((a) => a.id)),
+  const cells = useMemo(
+    () => [...chartAttributes(chart), ...chartAttributes(previous)],
     [chart, previous],
   );
-  const needed = [...ids].some((id) => !own.has(id));
+  const own = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const a of cells) if (a.name?.trim()) names.set(a.id, a.name.trim());
+    return names;
+  }, [cells]);
+  const needed = cells.some((a) => !own.has(a.id) || hasBareCode(a));
 
   const domain = useQuery({
     queryKey: ['ml-chart-domain-specs', account, domainId],
@@ -89,25 +128,31 @@ function useGuideNames(integracaoId: unknown, chart: MlSizeChart, previous: MlSi
     retry: mercadoLivreQueryRetry,
   });
 
-  const names = useMemo(
-    () => new Map([...specNames(domain.data ?? null, grid.data ?? null), ...own]),
-    [domain.data, grid.data, own],
-  );
+  const names = useMemo<GuideNames>(() => {
+    const spec = specNames(domain.data ?? null, grid.data ?? null);
+    return { ...spec, attributes: new Map([...spec.attributes, ...own]) };
+  }, [domain.data, grid.data, own]);
   const loading = domain.isLoading || grid.isLoading;
-  return { names, unresolved: !loading && [...ids].some((id) => !names.has(id)) };
+  const missing = cells.some(
+    (a) => !names.attributes.has(a.id) || hasBareCode(a, names.options.get(a.id)),
+  );
+  return { names, unresolved: !loading && missing };
 }
 
-/** A cell as text. A multiple choice stores its options in `valueList`. */
-export function cellText(cell: MlAttributeWire | undefined): string {
+/**
+ * A cell as text. A choice stored as a code alone takes its name from `options`, and a
+ * multiple choice keeps its choices in `valueList`.
+ */
+export function cellText(
+  cell: MlAttributeWire | undefined,
+  options?: ReadonlyMap<string, string>,
+): string {
   if (!cell) return '—';
-  const list = Array.isArray(cell.valueList) ? cell.valueList.filter(object) : [];
-  const texts = list.flatMap((v) => {
-    const text = v.value_name ?? v.name ?? v.value_id ?? v.id;
-    return typeof text === 'string' && text ? [text] : [];
-  });
-  // An option that cannot be read keeps the count visible instead of vanishing.
-  if (texts.length > 0 && texts.length === list.length) return texts.join(', ');
-  return list.length > 0 ? JSON.stringify(cell.valueList) : attributeValue(cell);
+  const { list, items } = choices(cell);
+  const texts = items.map(({ text, code }) => text ?? (code && (options?.get(code) ?? code)));
+  if (!list) return attributeValue({ ...cell, value_name: texts[0] });
+  // A choice that cannot be read shows the raw list instead of vanishing.
+  return texts.every(Boolean) ? texts.join(', ') : JSON.stringify(cell.valueList);
 }
 
 /** The size a row measures, by the names the preview carries for the guide's own group. */
@@ -137,7 +182,7 @@ function Grid({
   size,
 }: {
   chart: MlSizeChart;
-  names: ReadonlyMap<string, string>;
+  names: GuideNames;
   /** Codes a refused send names, shown beside the column so it can be found. */
   refused: ReadonlySet<string>;
   size: (path: string | null | undefined) => string | null;
@@ -160,9 +205,9 @@ function Grid({
       {(chart.attributes ?? []).map((a, i) => (
         <Text size="sm" key={i}>
           <Text span fw={500} inherit>
-            {names.get(a.id) ?? a.id}:
+            {names.attributes.get(a.id) ?? a.id}:
           </Text>{' '}
-          {cellText(a)}
+          {cellText(a, names.options.get(a.id))}
         </Text>
       ))}
       <Table.ScrollContainer minWidth={360}>
@@ -173,8 +218,8 @@ function Grid({
               <Table.Th>Variação</Table.Th>
               {columns.map((id) => (
                 <Table.Th key={id}>
-                  {names.get(id) ?? id}
-                  {names.has(id) && refused.has(id) && (
+                  {names.attributes.get(id) ?? id}
+                  {names.attributes.has(id) && refused.has(id) && (
                     <Text size="xs" c="dimmed">
                       {id}
                     </Text>
@@ -190,7 +235,12 @@ function Grid({
                   {i + 1}. {size(row.varianteUid) ?? (row.id || '—')}
                 </Table.Td>
                 {columns.map((id) => (
-                  <Table.Td key={id}>{cellText(row.attributes?.find((a) => a.id === id))}</Table.Td>
+                  <Table.Td key={id}>
+                    {cellText(
+                      row.attributes?.find((a) => a.id === id),
+                      names.options.get(id),
+                    )}
+                  </Table.Td>
                 ))}
               </Table.Tr>
             ))}

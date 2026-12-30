@@ -407,7 +407,7 @@ describe('Mercado Livre listing review', () => {
         listing([...before, { id: 'UNITS_PER_PACK', value_name: '1' }]),
       ),
     );
-    expect(await screen.findByText(/O nome de alguns atributos não está disponível/)).toBeTruthy();
+    expect(await screen.findByText(/Alguns nomes não estão disponíveis/)).toBeTruthy();
     expect(screen.getByText('UNITS_PER_PACK')).toBeTruthy();
     expect(button('Aprovar versão 8').disabled).toBe(false);
   });
@@ -536,7 +536,7 @@ describe('size-guide review', () => {
     expect(screen.getAllByText('Medidas do corpo')).toHaveLength(2);
     expect(screen.getByText('90,5 cm')).toBeTruthy();
     expect(screen.getByText('91 cm')).toBeTruthy();
-    expect(screen.queryByText(/O nome de alguns atributos/)).toBeNull();
+    expect(screen.queryByText(/Alguns nomes não/)).toBeNull();
     // The two reads of the guide editor, whatever the number of guides on the screen.
     expect(mocks.specs.mock.calls).toEqual([
       [{ integracaoId: 'conta-1', domainId: 'MLB-T_SHIRTS' }],
@@ -572,12 +572,29 @@ describe('size-guide review', () => {
     expect(mocks.specs).not.toHaveBeenCalled();
   });
 
+  it('names a choice stored as a code alone, even when every attribute has its name', async () => {
+    mocks.specs.mockImplementation(answer);
+    const coded = (code: string) => ({
+      ...guide('91'),
+      attributes: [{ id: 'GENDER', name: 'Gênero', value_id: code }],
+      rows: [{ varianteUid: 'P', attributes: [{ id: 'SIZE', name: 'Tamanho', value_name: 'P' }] }],
+    });
+    const view = mount(guideProposal(coded('1')));
+    expect(await screen.findByText('Feminino')).toBeTruthy();
+    expect(screen.queryByText(/Alguns nomes não/)).toBeNull();
+    view.unmount();
+    // An option the specification does not have keeps its code, and the screen says so.
+    mount(guideProposal(coded('99')));
+    expect(await screen.findByText(/Alguns nomes não estão disponíveis/)).toBeTruthy();
+    expect(screen.getByText('Gênero:').parentElement!.textContent).toBe('Gênero: 99');
+  });
+
   it('shows the codes and still allows approval when the names cannot be read', async () => {
     mocks.specs.mockRejectedValue(
       new MercadoLivreClientHttpError('reconecte', 409, 'ML_REAUTH_REQUIRED'),
     );
     mount(guideProposal(guide('91')));
-    expect(await screen.findByText(/O nome de alguns atributos não está disponível/)).toBeTruthy();
+    expect(await screen.findByText(/Alguns nomes não estão disponíveis/)).toBeTruthy();
     expect(headings()).toEqual(['Variação', 'SIZE', 'CHEST', 'HEIGHT_FROM', 'HEIGHT_TO']);
     expect(button('Aprovar versão 8').disabled).toBe(false);
   });

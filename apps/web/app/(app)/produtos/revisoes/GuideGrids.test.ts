@@ -20,6 +20,27 @@ describe('cellText', () => {
   });
 });
 
+describe('cellText with option names', () => {
+  const options = new Map([
+    ['1', 'Feminino'],
+    ['2', 'Masculino'],
+  ]);
+
+  it('names a code alone, in a single and in a multiple choice', () => {
+    expect(cellText({ id: 'GENDER', value_id: '1' }, options)).toBe('Feminino');
+    const valueList = [{ value_id: '1' }, { value_id: '2' }];
+    expect(cellText({ id: 'GENDER', valueList }, options)).toBe('Feminino, Masculino');
+  });
+
+  it('keeps the stored text, an unknown code and the N/A answer', () => {
+    expect(cellText({ id: 'GENDER', value_id: '1', value_name: 'Meninas' }, options)).toBe(
+      'Meninas',
+    );
+    expect(cellText({ id: 'GENDER', value_id: '3' }, options)).toBe('3');
+    expect(cellText({ id: 'GENDER', value_id: '-1' }, options)).toBe('Não se aplica');
+  });
+});
+
 describe('sizeName', () => {
   const sizes = [{ id: 'p', nome: 'Pequeno' }];
 
