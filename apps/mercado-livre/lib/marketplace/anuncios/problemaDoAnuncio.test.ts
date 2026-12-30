@@ -231,6 +231,23 @@ describe('User Products — each variation is its own listing', () => {
     expect(totalDeLinhas()).toBe(1);
   });
 
+  /** A re-import splits the listing the parent held into members: MLB100 is now member 0's. */
+  const membro0 = () => comoMembro(ativo(), { itemId: 'MLB100' });
+  it.each([
+    ['now holds a family id', ativo({ id: '6264141844942250' })],
+    ['has no family id and recovered', ativo()],
+    ['has no family id and is still paused on a sibling', pausado({ ultimaModificacao: 9 })],
+  ])('a healthy member takes over the open row of a parent that %s', async (_caso, pai) => {
+    await escrever(PAI, null, pausado());
+    expect(linha()?.situacao).toBe(aberto);
+    // Both writes land before either event is handled, the parent's first.
+    db.seed(PAI_PATH, pai);
+    db.seed(MEMBRO_PATH, membro0());
+    await tratarProblemaDoLink(asDb, PAI, pausado(), pai, deps());
+    await tratarProblemaDoLink(asDb, MEMBRO, null, membro0(), deps());
+    expect(linha()?.situacao).toBe(resolvido);
+  });
+
   it('a member that predates its own contaOuterRef resolves the account via the parent', async () => {
     db.seed(PAI_PATH, ativo({ id: '6264141844942250' }));
     await escrever(MEMBRO, null, comoMembro(pausado(), { contaOuterRef: null }));
@@ -252,6 +269,13 @@ describe('races (rule 7) — the row matches the link, whoever writes last', () 
 
   it('recovered WHILE opening → the row just written is resolved', async () => {
     db.aposEscrever = () => db.seed(PAI_PATH, ativo());
+    await escrever(PAI, ativo(), pausado());
+    expect(linha()?.situacao).toBe(resolvido);
+  });
+
+  it('a healthy member that appears WHILE the parent opens the row → resolved', async () => {
+    // The member's own event found no row yet, so only the parent can close it.
+    db.aposEscrever = () => db.seed(MEMBRO_PATH, comoMembro(ativo(), { itemId: 'MLB100' }));
     await escrever(PAI, ativo(), pausado());
     expect(linha()?.situacao).toBe(resolvido);
   });
