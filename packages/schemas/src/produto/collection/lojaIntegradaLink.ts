@@ -36,12 +36,14 @@ import { contaIdFromRef, outerRefSchema } from '../../shared/outerRef';
  *    nullable arrays since either can be absent depending on which side of
  *    the link a given doc represents.
  *
- * Four pure readers ride beside the schema, all total over a RAW stored value
+ * Pure readers ride beside the schema, all total over a RAW stored value
  * (they never throw, and never need the doc to parse): {@link contaDoLinkLi}
  * and {@link vinculoLiConta}, the anchor's conta reader and counts predicate,
  * {@link vinculoLiDaContaEId}, which decides whether a stored link IS the link
- * of one (conta, store product), and {@link vinculoPublicadoLi}, which decides
- * whether a publish may CREATE the produto in the store.
+ * of one (conta, store product), {@link vinculoPublicadoLi}, which decides
+ * whether a publish may CREATE the produto in the store, and
+ * {@link rascunhoLiDaConta} and {@link vinculoADesvincularLi}, which pick the
+ * documents a publish and an unlink delete.
  *
  * ⚠️ They decide "the same", so this file is listed in
  * `packages/config-eslint/rules/equivalence-fold-inventory.test.js`, with their
@@ -293,4 +295,19 @@ export function rascunhoLiDaConta(link: unknown, contaId: string): boolean {
     (id === null || id === undefined) &&
     contaIdFromRef(proprio(link, 'contaLojaIntegrada')) === contaId
   );
+}
+
+/**
+ * Does an unlink of this conta delete this link document? Every document of this conta, in the
+ * store's trash or not, its drafts included: one left behind is `id-ilegivel` to
+ * {@link vinculoLiDaContaEId}, so the produto could not be linked again. And one that names a store
+ * id under a conta that does not read: beside no link of this conta it is `id-ilegivel` to
+ * {@link vinculoPublicadoLi}, and no conta would ever remove it. Never another conta's.
+ */
+export function vinculoADesvincularLi(link: unknown, contaId: string): boolean {
+  if (!ehObjeto(link)) return false;
+  const conta = contaIdFromRef(proprio(link, 'contaLojaIntegrada'));
+  if (conta !== null) return conta === contaId;
+  const id = proprio(link, 'id');
+  return id !== null && id !== undefined;
 }

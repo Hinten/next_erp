@@ -14,19 +14,14 @@
  * It calls no store, reads no credential, writes nothing and enqueues nothing.
  */
 import { NextResponse } from 'next/server';
-import {
-  CODIGO_RECUSA_ANUNCIO_LI,
-  CONTA_ID_LI_REGEX,
-  idDocumentoEstoqueLiSchema,
-  mensagemRecusaAnuncioLi,
-} from '@delfrance/schemas';
+import { CONTA_ID_LI_REGEX, idDocumentoEstoqueLiSchema } from '@delfrance/schemas';
 
 import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
 import { getAdminFirestore } from '@/lib/firebase/admin';
 import { lerCartaoAnuncioLi } from '@/lib/lojaIntegrada/anuncio/cartaoAnuncio';
 import { LiContaNaoEncontradaError } from '@/lib/lojaIntegrada/core/erros';
 import {
-  respostaAnuncioRecusado,
+  respostaAnuncioDeVariacao,
   respostaDeErroLi,
   respostaIdDeProdutoInvalido,
   respostaIdInvalido,
@@ -58,11 +53,8 @@ export async function GET(
       return respostaDeErroLi(new LiContaNaoEncontradaError(contaId));
     case 'produto-ausente':
       return respostaProdutoNaoEncontrado();
-    case 'nao-e-raiz': {
-      const codigo = CODIGO_RECUSA_ANUNCIO_LI.naoERaiz;
-      const mensagem = mensagemRecusaAnuncioLi(codigo, {});
-      return respostaAnuncioRecusado([{ codigo, produtoId, params: {}, mensagem }], null);
-    }
+    case 'nao-e-raiz':
+      return respostaAnuncioDeVariacao(produtoId);
     case 'cartao':
       return NextResponse.json(lido.resposta, { headers: { 'Cache-Control': 'no-store' } });
   }

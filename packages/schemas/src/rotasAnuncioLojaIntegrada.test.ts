@@ -5,6 +5,7 @@ import { erroContaLojaIntegradaSchema } from './contaLojaIntegrada';
 import { RESULTADO_ENVIO_PRECO_LI } from './precoManualLojaIntegrada';
 import {
   MAX_PRODUTOS_ANUNCIO_STATUS_LI,
+  MAX_VARIACOES_DESVINCULAR_LI,
   corpoAnuncioStatusLiSchema,
   corpoDesvincularLiSchema,
   corpoPublicarLiSchema,
@@ -92,6 +93,7 @@ describe('the requests', () => {
     expect(ok({ alvo: ['prod-a'] })).toBe(true);
     expect(ok({ alvo: [] })).toBe(false);
     expect(ok({ alvo: ['produtos/prod-a'] })).toBe(false);
+    expect(MAX_VARIACOES_DESVINCULAR_LI).toBe(200);
     expect(ok({ alvo: ids(200) })).toBe(true);
     expect(ok({ alvo: ids(201) })).toBe(false);
     expect(ok({ alvo: 'tudo' })).toBe(false);

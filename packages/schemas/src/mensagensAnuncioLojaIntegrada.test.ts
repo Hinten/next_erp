@@ -773,6 +773,8 @@ it('what a click is told, whole', () => {
     simulacaoNaFila: 'Na fila em modo de teste: nada será gravado na loja.',
     semConfirmacao:
       'Não foi possível confirmar: a ação pode ter entrado na fila. Repetir é seguro.',
+    desvinculoParcial:
+      'Só parte dos vínculos foi removida: outra ação alterou um deles ao mesmo tempo. Desvincule de novo para terminar.',
   });
 });
 

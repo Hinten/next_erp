@@ -19,6 +19,7 @@ import {
   type FimAnuncioLi,
   type InicioDeAnuncioLi,
   type InicioGravadoLi,
+  MAX_TENTATIVAS_INICIO_LI,
   carimbarLi,
   decisoesDoFimLi,
   lerAnuncioLi,
@@ -31,9 +32,6 @@ export interface DepsInicioAnuncioLi {
   readonly novoId: () => string;
   readonly agendador: AgendadorAnuncioLi;
 }
-
-/** The start write's attempts, and the `fila` stamp's. */
-export const MAX_TENTATIVAS_INICIO_LI = 3;
 
 /** The job's first task, or the `fila` stamp in its place. `produtoId` is the ROOT. */
 type InicioEnfileiradoLi =

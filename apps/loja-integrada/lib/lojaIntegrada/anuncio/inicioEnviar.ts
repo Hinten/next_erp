@@ -40,6 +40,7 @@ import { lerEntradaEnviarLi } from './entradaEnviar';
 import {
   type InicioDeAnuncioLi,
   type LeituraAnuncioLi,
+  MAX_TENTATIVAS_INICIO_LI,
   cabecalhoDoInicioLi,
   emAndamentoAnuncioLi,
   fichaGuardadaLi,
@@ -47,11 +48,7 @@ import {
   gravarInicioAnuncioLi,
   lerAnuncioLi,
 } from './estadoAnuncio';
-import {
-  type DepsInicioAnuncioLi,
-  MAX_TENTATIVAS_INICIO_LI,
-  enfileirarInicioLi,
-} from './inicioAnuncio';
+import { type DepsInicioAnuncioLi, enfileirarInicioLi } from './inicioAnuncio';
 
 export type DepsInicioEnviarLi = DepsInicioAnuncioLi & { readonly ambiente: AmbienteLi };
 
