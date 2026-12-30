@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,12 +19,33 @@ describe('addRuntimeNodeOptions', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const write = (body) => writeFileSync(join(dir, '.env'), body);
-  const read = () => readFileSync(join(dir, '.env'), 'utf8');
+  const write = (body, name = '.env') => writeFileSync(join(dir, name), body);
+  const read = (name = '.env') => readFileSync(join(dir, name), 'utf8');
 
-  it('creates .env when the operator supplied none', () => {
-    expect(addRuntimeNodeOptions(dir, VALUE)).toBe(true);
-    expect(read()).toBe(`NODE_OPTIONS=${VALUE}\n`);
+  // firebase-tools drops a function's live variables once any dotenv file is present,
+  // so an artifact without one must stay without one.
+  it('creates no file when the operator supplied none', () => {
+    expect(addRuntimeNodeOptions(dir, VALUE)).toEqual([]);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  // A new .env would do the same to every project other than the ones named here.
+  it('uses the project files, and creates no .env, when there are only those', () => {
+    write('A=1\n', '.env.proj-a');
+    write('NODE_OPTIONS=--x\n', '.env.proj-b');
+    expect(addRuntimeNodeOptions(dir, VALUE)).toEqual(['.env.proj-a']);
+    expect(read('.env.proj-a')).toBe(`A=1\nNODE_OPTIONS=${VALUE}\n`);
+    expect(read('.env.proj-b')).toBe('NODE_OPTIONS=--x\n');
+    expect(readdirSync(dir).sort()).toEqual(['.env.proj-a', '.env.proj-b']);
+  });
+
+  // The project file is layered over .env, so a line there would beat an operator's
+  // NODE_OPTIONS in .env.
+  it('touches only .env when both exist', () => {
+    write('NODE_OPTIONS=--x\n');
+    write('A=1\n', '.env.proj-a');
+    expect(addRuntimeNodeOptions(dir, VALUE)).toEqual([]);
+    expect(read('.env.proj-a')).toBe('A=1\n');
   });
 
   it('keeps every operator line, with or without a final newline', () => {
@@ -41,7 +62,7 @@ describe('addRuntimeNodeOptions', () => {
     'leaves an operator NODE_OPTIONS alone: %j',
     (body) => {
       write(body);
-      expect(addRuntimeNodeOptions(dir, VALUE)).toBe(false);
+      expect(addRuntimeNodeOptions(dir, VALUE)).toEqual([]);
       expect(read()).toBe(body);
     },
   );
@@ -49,7 +70,7 @@ describe('addRuntimeNodeOptions', () => {
   // Where the match stops: neither of these sets the variable.
   it.each(['# NODE_OPTIONS=--x\n', 'MY_NODE_OPTIONS=--x\n'])('still adds after %j', (body) => {
     write(body);
-    expect(addRuntimeNodeOptions(dir, VALUE)).toBe(true);
+    expect(addRuntimeNodeOptions(dir, VALUE)).toEqual(['.env']);
     expect(read()).toBe(`${body}NODE_OPTIONS=${VALUE}\n`);
   });
 });

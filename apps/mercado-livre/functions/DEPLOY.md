@@ -1077,6 +1077,12 @@ on 2026-12-29 (measurements in `tools/deploy-env/runtime-node-options.mjs`). To 
 other Node options, set `NODE_OPTIONS` in `.env.deploy`: the hook then adds nothing,
 so repeat the cap in your own value.
 
+⚠️ **Without an env file for the target project, the hook does not add that line.**
+firebase-tools keeps the variables already live on a function only when the deploy has
+no dotenv file for that project. A file created just for this line would drop all of
+them, `MERCADO_LIVRE_STOCK_SYNC_ENABLED` included, with no error. The same applies to
+a file you add yourself: list every variable the functions need, not only the new one.
+
 ⚠️ The allowlist is anchored and shared by all five `prepare-deploy.mjs` scripts
 (`tools/deploy-env/env-files.mjs`). Exactly two source names are copied —
 `.env.deploy` and `.env.deploy.<project-id>`. A `.env.secrets*` **fails the hook**,

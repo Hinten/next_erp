@@ -57,8 +57,16 @@ const copiedEnv = copyDeployEnv(pkgDir, deployDir);
 // 2c. Cap V8's young generation. Every function here runs on 256 MiB, and V8's own
 //     default can take 64 MiB of that for short-lived objects: a full price run ended
 //     in an out-of-memory on 2026-12-29. The measurements, and why this cannot be set
-//     from our own code, are in tools/deploy-env/runtime-node-options.mjs.
-const nodeOptionsAdded = addRuntimeNodeOptions(deployDir, '--max-semi-space-size=4');
+//     from our own code, are in tools/deploy-env/runtime-node-options.mjs. With no
+//     operator env file it adds nothing, because a new file would make firebase drop
+//     the live variables; CI builds the artifact that way, so this only warns.
+const nodeOptionsFiles = addRuntimeNodeOptions(deployDir, '--max-semi-space-size=4');
+if (copiedEnv.length === 0) {
+  console.warn(
+    'warning: no .env.deploy file, so the NODE_OPTIONS memory cap was not added — ' +
+      'see apps/mercado-livre/functions/DEPLOY.md',
+  );
+}
 
 // 3. Junction the app's installed node_modules so firebase-tools' LOCAL trigger
 //    analysis can find + spawn the Functions SDK; kept OUT of the upload by
@@ -78,5 +86,5 @@ console.log(
     `deps=${Object.keys(realPkg.dependencies).join(', ')}, ` +
     `lock=${lock.packages} packages, ` +
     `env=${copiedEnv.length ? copiedEnv.join(' + ') : 'none'}, ` +
-    `node-options=${nodeOptionsAdded ? 'added' : 'set by the operator'}`,
+    `node-options=${nodeOptionsFiles.length ? `added to ${nodeOptionsFiles.join(' + ')}` : 'not added'}`,
 );

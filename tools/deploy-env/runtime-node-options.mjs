@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
@@ -29,24 +29,39 @@ import { join } from 'node:path';
 const NODE_OPTIONS_RE = /^\s*(?:export\s+)?NODE_OPTIONS\s*=/m;
 
 /**
- * Add `NODE_OPTIONS=<value>` to the artifact's `.env`, creating the file when the
- * operator supplied none. Call it AFTER `copyDeployEnv`, which writes that same file.
+ * Add `NODE_OPTIONS=<value>` to the env files `copyDeployEnv` put in the artifact.
+ * Call it AFTER that copy.
  *
- * An operator value always wins: `.env` is left alone when it already sets
- * `NODE_OPTIONS`, and firebase-tools layers `.env.<project-id>` over `.env`.
+ * ⚠️ It never CREATES a file. firebase-tools carries a function's live variables over
+ * only when the deploy has no dotenv file for that project
+ * (`inferDetailsFromExisting`), so a file holding just our line would drop every
+ * variable set outside the repo, feature flags included. For the same reason, with
+ * only `.env.<project-id>` files present, each of them gets the line and no `.env`
+ * appears: it would count for every OTHER project too.
+ *
+ * An operator value always wins: a file that already sets `NODE_OPTIONS` is left
+ * alone, and firebase-tools layers `.env.<project-id>` over `.env`.
  *
  * @param {string} deployDir  e.g. <root>/.deploy/mercado-livre-functions
  * @param {string} value      e.g. `--max-semi-space-size=4`
- * @returns {boolean} whether the line was added.
+ * @returns {string[]} the files that got the line; empty when none did.
  */
 export function addRuntimeNodeOptions(deployDir, value) {
-  const file = join(deployDir, '.env');
-  const current = existsSync(file) ? readFileSync(file, 'utf8') : '';
-  if (NODE_OPTIONS_RE.test(current)) return false;
+  const files = existsSync(join(deployDir, '.env'))
+    ? ['.env']
+    : readdirSync(deployDir)
+        .filter((name) => name.startsWith('.env.'))
+        .sort();
 
-  // Without this, a file that does not end in a newline would glue our line onto
-  // the operator's last value.
-  const separator = current === '' || current.endsWith('\n') ? '' : '\n';
-  writeFileSync(file, `${current}${separator}NODE_OPTIONS=${value}\n`);
-  return true;
+  return files.filter((name) => {
+    const file = join(deployDir, name);
+    const current = readFileSync(file, 'utf8');
+    if (NODE_OPTIONS_RE.test(current)) return false;
+
+    // Without this, a file that does not end in a newline would glue our line onto
+    // the operator's last value.
+    const separator = current === '' || current.endsWith('\n') ? '' : '\n';
+    writeFileSync(file, `${current}${separator}NODE_OPTIONS=${value}\n`);
+    return true;
+  });
 }
