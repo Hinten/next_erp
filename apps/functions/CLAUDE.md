@@ -50,7 +50,11 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   `default`** database (`database: FIREBASE_DATABASE_ID ?? 'default'`) — see
   gotcha #8; a trigger that omits `database` binds to `(default)` and never fires.
 - **`onProdutoMediaChanged`** (`onDocumentUpdated('produtos/{id}')`) — the eager
-  produto-**edit** reaper (sibling of the planned produto-**delete** #136). Diffs the
+  produto-**edit** reaper (sibling of the planned produto-**delete** #136). ⚠️ **Being
+  retired:** `onProdutoChanged` now runs the same step (`reconcileProdutoMediaMarks`,
+  which decides from the STORED produto because that trigger retries), so a produto
+  save starts one function less; this one goes once that is checked in production, and
+  removing it needs a manual `functions:delete` before the push. Diffs the
   edit's `before`/`after` `fotos` + `videos` + `anexos` arrays by **arquivo id**
   (`arquivoIdDaRefDeMidia`, so `arquivos/<id>` ≡ `documents/arquivos/<id>`); a ref
   that disappeared → stamp `markedForDeletionAt: now` on that `arquivos` doc; a re-added ref
