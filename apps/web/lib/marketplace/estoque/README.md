@@ -135,7 +135,7 @@ when it is `off`. Three things differ from Mercado Livre and Shopee:
   marked: it keeps its one row.
 
 The slices, the failure ladder and the row mapping live in
-`lib/loja-integrada/envioManual.ts`, shared with the price push.
+`lib/loja-integrada/envioManual.ts`, shared with the price push and the pause.
 
 ## Amazon (master plan step 12)
 

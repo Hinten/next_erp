@@ -200,6 +200,20 @@ export const mlPreflightResult = z.object({
         id: z.string().nullable(),
         uptin: mlUptinPreview.nullish(),
         pendencias: z.array(z.string()),
+        /**
+         * The attributes every member of a published User Products family shares,
+         * with the value ML holds: a republish cannot change them. Absent for any
+         * other listing, and from an older backend.
+         */
+        agrupamento: z
+          .array(
+            z.object({
+              id: z.string(),
+              value_id: z.string().nullable(),
+              value_name: z.string().nullable(),
+            }),
+          )
+          .nullish(),
         itens: z.array(
           z.object({
             id: z.string(),

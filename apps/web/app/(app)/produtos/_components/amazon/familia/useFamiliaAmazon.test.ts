@@ -28,6 +28,8 @@ const h = vi.hoisted(() => ({
   produtosDoCache: new Set<string>(),
   /** Produto ids missing from an offline cache: the SDK rejects their read `unavailable`. */
   semRede: new Set<string>(),
+  /** Produto ids the server HAS, and a damaged cache reports as deleted (`fromCache: false`). */
+  cacheDanificado: new Set<string>(),
   emVoo: 0,
   maiorEmVoo: 0,
   filhos: [] as { id: string; dados: Record<string, unknown> }[],
@@ -73,6 +75,12 @@ vi.mock('firebase/firestore', async (importOriginal) => ({
       metadata: { fromCache: h.produtosDoCache.has(id) },
     };
   },
+  waitForPendingWrites: () => Promise.resolve(),
+  runTransaction: (_db: unknown, fn: (tx: unknown) => Promise<unknown>) =>
+    fn({
+      get: (ref: DocumentReference) =>
+        Promise.resolve({ exists: () => h.cacheDanificado.has(ref.path.split('/')[1] ?? '') }),
+    }),
   getDocs: async (alvo: Query | CollectionReference) => {
     if (alvo.type === 'query') {
       h.consultasDeFilhos += 1;
@@ -153,6 +161,7 @@ beforeEach(() => {
   ]);
   h.produtosDoCache = new Set();
   h.semRede = new Set();
+  h.cacheDanificado = new Set();
   h.emVoo = 0;
   h.maiorEmVoo = 0;
   h.filhos = [
@@ -280,6 +289,22 @@ describe('useFamiliaAmazon', () => {
   it('NEAR-MISS: a parent missing from an offline cache (the read rejects unavailable) ⇒ not checked, nothing listed', async () => {
     h.semRede.add('raiz');
     expect(await ate(abrir({ id: 'f1' }), 'nao-conferido')).toMatchObject({ alvo: 'pai' });
+    expect([h.consultasDeFilhos, h.lidasParticoes]).toEqual([0, []]);
+  });
+
+  it('a produto, or a parent, that only this browser cannot find ⇒ not checked and flagged, never "not found"', async () => {
+    h.produtos.delete('raiz');
+    h.cacheDanificado.add('raiz');
+    expect(await ate(abrir(), 'nao-conferido')).toEqual({
+      tipo: 'nao-conferido',
+      alvo: 'produto',
+      cacheDanificado: true,
+    });
+    expect(await ate(abrir({ id: 'f1' }), 'nao-conferido')).toEqual({
+      tipo: 'nao-conferido',
+      alvo: 'pai',
+      cacheDanificado: true,
+    });
     expect([h.consultasDeFilhos, h.lidasParticoes]).toEqual([0, []]);
   });
 

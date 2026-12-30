@@ -20,11 +20,9 @@ import { avisoCollection } from '@delfrance/data/admin/collections';
 import { reavaliarAvisoDeReceitaKit } from '@delfrance/data/admin/avisos';
 
 import { INDICES_COMPOSTOS_SHOPEE } from '../pedidos/produtoResolve';
-// ⚠️ The REAL FakeDb and the REAL `escreverAviso`/`resolverAviso` underneath
-// `avisoAnuncio.ts`: what is under test is the PATCH and the PLANO this handler
-// hands over, and a mocked writer cannot show either.
+// ⚠️ The REAL FakeDb: what is under test is the PATCH this handler writes, and a
+// mocked writer cannot show it.
 import { FakeDb, asDb, increment } from '../testing/fakeDb';
-import { MOTIVO_AVISO_ANUNCIO, chaveAnuncioComViolacao } from './avisoAnuncio';
 import {
   ACAO_PUSH_ANUNCIO,
   alvoDoPushDeAnuncio,
@@ -51,9 +49,6 @@ const AGORA_MS = 1_789_000_000_000;
 const PRAZO_S = 1_789_600_000;
 const PRAZO_MS = PRAZO_S * 1000;
 const AGENDADO_S = 1_789_100_000;
-
-const CHAVE_AVISO = chaveAnuncioComViolacao(CONTA, PAI);
-const AVISO_PATH = `avisos/${CHAVE_AVISO}`;
 
 /**
  * Recognisable stand-ins for the provider PROSE that must never reach a log line
@@ -444,11 +439,6 @@ describe('tratarPushDeAnuncio — code 16', () => {
       deboost: true,
     });
     expect(r.acao).toBe(ACAO_PUSH_ANUNCIO.deboostRegistrado);
-    // O aviso é levantado com o motivo do REMÉDIO certo — mover a categoria.
-    expect(db.store[AVISO_PATH]?.data).toMatchObject({
-      motivo: MOTIVO_AVISO_ANUNCIO.deboost,
-      params: { violacao: 'rebaixamento na busca' },
-    });
   });
 
   it('6b — ⚠️ a STRING "FALSE" do sandbox não é um deboost', async () => {
@@ -483,8 +473,6 @@ describe('tratarPushDeAnuncio — code 16', () => {
       produtoId: null,
       estadoAnuncio: null,
       violacoes: 0,
-      avisoResultado: null,
-      avisoResolvido: false,
     });
     expect(cli.chamadas).toEqual([]);
     expect(db.writes).toEqual([]);
@@ -674,17 +662,15 @@ describe('o detalhe de violação é best-effort', () => {
       update_time: PRAZO_MS,
       days_to_fix: null,
     });
-    // E o prazo do aviso é o MESMO número em ms, convertido uma única vez.
-    expect(db.store[AVISO_PATH]?.data).toMatchObject({ prazo: PRAZO_MS * 1000 });
   });
 });
 
 /* -------------------------------------------------------------------------- */
-/*                        12–14 — the aviso, and the patch                     */
+/*                        12–14 — the outcome, and the patch                   */
 /* -------------------------------------------------------------------------- */
 
-describe('o aviso', () => {
-  it('12 — um code 16 LIMPO (NORMAL, sem deboost, sem violações) RESOLVE o aviso', async () => {
+describe('o desfecho e o patch', () => {
+  it('12 — um code 16 LIMPO (NORMAL, sem deboost, sem violações) grava a leitura limpa', async () => {
     // ⚠️ Este braço existe porque o push 18 dispara nas DUAS direções: uma
     // listagem cujo rebaixamento foi retirado entrega um code 16 com
     // `deboost: false`, e ler isso como "nada a fazer" deixa o aviso de pé para
@@ -701,83 +687,21 @@ describe('o aviso', () => {
       ],
     });
 
-    // Uma linha ABERTA, escrita por uma entrega anterior.
-    await tratarPushDeAnuncio(
-      asDb(db),
-      alvoDoCorpo(16, corpoPush16({ item_status_details: [detalhe()] }), {
-        carimboMs: AGORA_MS - 10_000,
-      }),
-      {
-        clientFor: () =>
-          Promise.resolve(
-            clienteQueResponde({
-              base: [linhaBase({ item_status: 'BANNED' })],
-              violacao: erroApi('error_param'),
-            }).client,
-          ),
-        increment,
-      },
-    );
-    expect(db.store[AVISO_PATH]?.data).toMatchObject({ resolvidoEm: null });
-
     const r = await tratarPushDeAnuncio(asDb(db), alvoDoCorpo(16, corpoPush16()), {
       clientFor: () => Promise.resolve(cli.client),
       increment,
     });
 
     expect(r.acao).toBe(ACAO_PUSH_ANUNCIO.anuncioNormalizado);
-    // Uma TRANSIÇÃO: `true` só quando havia linha aberta e esta entrega a fechou.
-    expect(r.avisoResolvido).toBe(true);
-    expect(db.store[AVISO_PATH]?.data).toMatchObject({
-      resolucaoMotivo: 'anuncio-normalizado',
-    });
-  });
-
-  it('12b — ⚠️ uma leitura LIMPA que não está VIVA (em revisão) NÃO resolve', async () => {
-    // `em_revisao` é exatamente onde a listagem fica entre a correção do vendedor
-    // e a decisão da Shopee. O patch entra; fechar a linha diria ao operador que o
-    // problema passou enquanto o anúncio continua não vendendo.
-    const db = new FakeDb();
-    semearLink(db);
-    db.seed(AVISO_PATH, {
-      tipo: 'anuncioComViolacao',
-      conta: CONTA,
-      entidade: PAI,
-      severidade: 'atencao',
-      canal: 'shopee',
-      params: {},
-      motivo: MOTIVO_AVISO_ANUNCIO.violacao,
-      destinatarioUid: null,
-      urlInterna: null,
-      urlExterna: null,
-      prazo: null,
-      relogioEvento: null,
-      criadoEm: (AGORA_MS - 10_000) * 1000,
-      atualizadoEm: (AGORA_MS - 10_000) * 1000,
-      ocorrencias: 1,
-      resolvidoEm: null,
-      resolucaoMotivo: null,
-    });
-    const cli = clienteQueResponde({ base: [linhaBase({ item_status: 'REVIEWING' })] });
-
-    const r = await tratarPushDeAnuncio(asDb(db), alvoDoCorpo(16, corpoPush16()), {
-      clientFor: () => Promise.resolve(cli.client),
-      increment,
-    });
-
-    expect(r.acao).toBe(ACAO_PUSH_ANUNCIO.anuncioNormalizado);
-    expect(r.avisoResolvido).toBe(false);
     expect(patchDoLink(db)).toMatchObject({
-      estadoAnuncio: ESTADO_ANUNCIO_SHOPEE.emRevisao,
+      estadoAnuncio: ESTADO_ANUNCIO_SHOPEE.ativo,
+      deboost: false,
     });
-    expect(db.store[AVISO_PATH]?.data).toMatchObject({ resolvidoEm: null, ocorrencias: 1 });
   });
 
-  it('12c — ⚠️ uma derrubada COM deboost avisa violacao, nunca rebaixamento', async () => {
-    // Os dois braços de W1 §8.4 se sobrepõem numa entrega BANNED que traz
-    // `deboost: true`, e o motivo escolhe o REMÉDIO do operador: uma violação se
-    // resolve no Seller Centre, um rebaixamento movendo a categoria. Chamar uma
-    // derrubada de "rebaixamento na busca" manda o operador para o lugar errado.
+  it('12c — ⚠️ uma derrubada COM deboost é violacao, nunca rebaixamento', async () => {
+    // As duas leituras se sobrepõem numa entrega BANNED com `deboost: true`: o
+    // anúncio está fora do ar, não rebaixado.
     const db = new FakeDb();
     semearLink(db);
     const cli = clienteQueResponde({
@@ -791,17 +715,9 @@ describe('o aviso', () => {
     });
 
     expect(r.acao).toBe(ACAO_PUSH_ANUNCIO.violacaoRegistrada);
-    expect(db.store[AVISO_PATH]?.data).toMatchObject({
-      motivo: MOTIVO_AVISO_ANUNCIO.violacao,
-      // O PRIMEIRO `violation_type`, e nunca a prosa.
-      params: { violacao: 'Spam', anuncio: String(ITEM_ID) },
-    });
   });
 
-  it('13 — code 27 grava agendamentoFalhouEm e levanta o aviso com motivo agendamento-falhou, sem prazo', async () => {
-    // ⚠️ O push carrega NENHUMA razão — três campos em `data`, nenhum deles um
-    // código de erro ou uma mensagem — então o aviso diz exatamente isso e aponta
-    // para a listagem. Inventar uma causa seria pior que nenhuma.
+  it('13 — code 27 grava agendamentoFalhouEm', async () => {
     const db = new FakeDb();
     semearLink(db);
     const cli = clienteQueResponde({ base: [linhaBase({ item_status: 'UNLIST' })] });
@@ -828,12 +744,6 @@ describe('o aviso', () => {
       ultimaModificacao: AGORA_MS,
     });
     expect(patchDoLink(db).agendamentoFalhouEm).not.toBe(AGENDADO_S * 1000);
-    expect(db.store[AVISO_PATH]?.data).toMatchObject({
-      motivo: MOTIVO_AVISO_ANUNCIO.agendamentoFalhou,
-      params: { violacao: 'publicação agendada falhou' },
-      // SEM prazo: o push não traz deadline nenhum.
-      prazo: null,
-    });
   });
 
   it('13b — ⚠️ NEAR-MISS: um code 27 SEM agendamento utilizável carimba nowMs e NÃO apaga o anterior', async () => {
@@ -860,9 +770,8 @@ describe('o aviso', () => {
     expect(db.store[LINK_PATH]?.data).toMatchObject({ agendamentoFalhouEm: AGORA_MS });
   });
 
-  it('14 — uma reentrega idêntica reescreve a MESMA leitura, sem mover violacoesLidasEm, e o aviso responde ignorado', async () => {
-    // Idempotência por RE-BUSCA: a mesma leitura produz a mesma leitura escrita,
-    // e a marca d'água do relógio do evento derruba a segunda entrega.
+  it('14 — uma reentrega idêntica reescreve a MESMA leitura, sem mover violacoesLidasEm', async () => {
+    // Idempotência por RE-BUSCA: a mesma leitura produz a mesma leitura escrita.
     //
     // ⚠️ PAR (regra O10): a segunda entrega é o primeiro patch MENOS
     // `violacoesLidasEm` — o campo significa "quando a lista armazenada MUDOU",
@@ -882,10 +791,10 @@ describe('o aviso', () => {
     };
     const entrega = alvoDoCorpo(16, corpoPush16());
 
-    const primeira = await tratarPushDeAnuncio(asDb(db), entrega, deps);
+    await tratarPushDeAnuncio(asDb(db), entrega, deps);
     const patch1 = db.writes.filter((w) => w.path === LINK_PATH).at(-1)?.patch;
 
-    const segunda = await tratarPushDeAnuncio(asDb(db), entrega, deps);
+    await tratarPushDeAnuncio(asDb(db), entrega, deps);
     const patch2 = db.writes.filter((w) => w.path === LINK_PATH).at(-1)?.patch;
 
     // A primeira entrega MOVE o carimbo: o vínculo não tinha lista nenhuma.
@@ -894,11 +803,6 @@ describe('o aviso', () => {
     expect(patch2).not.toHaveProperty('violacoesLidasEm');
     const { violacoesLidasEm: _carimbo, ...semCarimbo } = patch1 as Record<string, unknown>;
     expect(patch2).toEqual(semCarimbo);
-    expect(primeira.avisoResultado).toBe('criado');
-    // ⚠️ `ignorado`, não `repetido`: o mesmo `relogioEvento` não é mais fresco que
-    // o armazenado, e `ocorrencias` não se move.
-    expect(segunda.avisoResultado).toBe('ignorado');
-    expect(db.store[AVISO_PATH]?.data).toMatchObject({ ocorrencias: 1 });
   });
 
   it('14b — ⚠️ NEAR-MISS: uma linha com violation_type DIFERENTE move violacoesLidasEm', async () => {
@@ -1145,28 +1049,9 @@ describe('a listagem que a Shopee não tem mais', () => {
     expect(r.acao).toBe(ACAO_PUSH_ANUNCIO.ignoradoRemovido);
   });
 
-  it('resolve o aviso com motivo anuncio-removido', async () => {
+  it('o code 27 de um item que a Shopee não tem não carimba agendamentoFalhouEm', async () => {
     const db = new FakeDb();
     semearLink(db);
-    db.seed(AVISO_PATH, {
-      tipo: 'anuncioComViolacao',
-      conta: CONTA,
-      entidade: PAI,
-      severidade: 'atencao',
-      canal: 'shopee',
-      params: {},
-      motivo: MOTIVO_AVISO_ANUNCIO.violacao,
-      destinatarioUid: null,
-      urlInterna: null,
-      urlExterna: null,
-      prazo: null,
-      relogioEvento: null,
-      criadoEm: (AGORA_MS - 10_000) * 1000,
-      atualizadoEm: (AGORA_MS - 10_000) * 1000,
-      ocorrencias: 1,
-      resolvidoEm: null,
-      resolucaoMotivo: null,
-    });
     const cli = clienteQueResponde({ base: erroApi('error_item_not_found') });
 
     const r = await tratarPushDeAnuncio(asDb(db), alvoDoCorpo(27, { item_id: ITEM_ID }), {
@@ -1176,8 +1061,7 @@ describe('a listagem que a Shopee não tem mais', () => {
 
     // ⚠️ UM braço para os dois codes: carimbar `agendamentoFalhouEm` numa
     // listagem que a Shopee não tem mais seria um carimbo num fantasma.
-    expect(r.avisoResolvido).toBe(true);
-    expect(db.store[AVISO_PATH]?.data).toMatchObject({ resolucaoMotivo: 'anuncio-removido' });
+    expect(r.acao).toBe(ACAO_PUSH_ANUNCIO.ignoradoRemovido);
     expect(patchDoLink(db)).not.toHaveProperty('agendamentoFalhouEm');
   });
 

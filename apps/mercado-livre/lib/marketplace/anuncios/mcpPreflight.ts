@@ -33,7 +33,9 @@ import {
 } from '@delfrance/data/admin/collections';
 import { contaRefForms } from '@delfrance/data/admin/produtos';
 import {
+  groupingFromFamily,
   itemSchema,
+  MercadoLivreHttpError,
   ML_MULTIGET_MAX_IDS,
   type MercadoLivreApi,
   type MlItem,
@@ -73,6 +75,7 @@ type Reader = Pick<
   | 'suggestCategories'
   | 'listSiteCategories'
   | 'getItemsByIds'
+  | 'getUserProductFamilyDetail'
   | 'getLastModeration'
 >;
 
@@ -229,6 +232,34 @@ async function findCategories(
   };
 }
 
+const memberSchema = z.object({
+  family_id: z.union([z.string(), z.number()]).nullish(),
+  attributes: z
+    .array(
+      z.object({
+        id: z.string().nullish(),
+        value_id: z.string().nullish(),
+        value_name: z.string().nullish(),
+      }),
+    )
+    .nullish(),
+});
+
+/**
+ * What ML holds for the attributes that define a family. One member answers for
+ * all: they share every PARENT_PK. The CHILD_PKs differ between members and are
+ * edited on the product, so they stay out. Null when there is nothing to read.
+ */
+async function familyAttributes(api: Reader, body: unknown) {
+  const member = memberSchema.safeParse(body).data;
+  if (member?.family_id == null || member.family_id === '') return null;
+  const family = await api.getUserProductFamilyDetail(String(member.family_id));
+  return [...groupingFromFamily(family).parentIds].map((id) => {
+    const held = member.attributes?.find((a) => a.id === id);
+    return { id, value_id: held?.value_id ?? null, value_name: held?.value_name ?? null };
+  });
+}
+
 async function listingAudit(
   db: Firestore,
   api: Reader,
@@ -275,6 +306,8 @@ async function listingAudit(
       /^MLB\d{1,24}$/.test(link.id)
     );
     let observed: MlItem | undefined;
+    let member: unknown;
+    let agrupamento: NonNullable<MlPreflightResult['anuncios']>[number]['agrupamento'];
     if (link.id) {
       const members = await familyMemberQuery(db, toOuterRef(snap.ref.path)).limit(101).get();
       if (members.size > 100) throw new ConsultaInvalida();
@@ -301,6 +334,7 @@ async function listingAudit(
           ...(checkMigration && batch.includes(link.id)
             ? ['variations', 'tags', 'title', 'family_name']
             : []),
+          ...(model === 'user-products' ? ['family_id', 'attributes'] : []),
         ]);
         for (const id of batch) {
           const entry = received.find((row) => row.code === 200 && row.body?.id === id);
@@ -320,6 +354,7 @@ async function listingAudit(
             continue;
           }
           const v = item.data;
+          member ??= entry?.body;
           if (v.category_id && v.category_id !== link.category_id)
             pendencias.push('A categoria de ' + id + ' no ML é diferente da categoria local.');
           const moderacoes = await consultarModeracoes(api, id, v.status, v.sub_status);
@@ -333,6 +368,15 @@ async function listingAudit(
             vendas: v.sold_quantity ?? null,
           });
         }
+      }
+    }
+    if (model === 'user-products' && member) {
+      try {
+        agrupamento = await familyAttributes(api, member);
+      } catch (err) {
+        // ML dropped the family: say so, and keep the rest of the audit.
+        if (!(err instanceof MercadoLivreHttpError && err.status === 404)) throw err;
+        pendencias.push('O Mercado Livre não encontrou a família deste anúncio.');
       }
     }
     const uptin =
@@ -350,6 +394,7 @@ async function listingAudit(
       pendencias,
       itens,
       ...(uptin && { uptin }),
+      ...(agrupamento && { agrupamento }),
     });
   }
   const categorias = [];

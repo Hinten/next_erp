@@ -9,7 +9,8 @@
     ".": "./src/index.ts",
     "./mercado-livre": "./src/mercadoLivreEdicao/index.ts",
     "./amazon-ficha": "./src/amazonFicha/index.ts",
-    "./mascara": "./src/mascararDadosPessoais.ts"
+    "./mascara": "./src/mascararDadosPessoais.ts",
+    "./shopee-preflight": "./src/shopeePreflight.ts"
   },
   "scripts": {
     "lint": "eslint .",

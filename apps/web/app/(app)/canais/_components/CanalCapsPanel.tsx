@@ -119,6 +119,7 @@ export const CAMPOS_CAPS: Record<CampoCaps, DescritorCampo> = {
     rotulo: 'Auditar impacto da devolução na reputação',
     ler: (c) => c.auditoriaReputacaoDevolucao,
   },
+  problemasDeAnuncio: { rotulo: 'Problemas de anúncios', ler: (c) => c.problemasDeAnuncio },
   origensConversa: { rotulo: 'Origens na caixa de entrada', ler: (c) => c.origensConversa },
 };
 
@@ -138,6 +139,7 @@ const GRUPOS: ReadonlyArray<{ readonly titulo: string; readonly campos: readonly
       'tabelaDeMedidas',
       'kitVirtual',
       'pausarAnuncio',
+      'problemasDeAnuncio',
     ],
   },
   {

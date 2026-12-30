@@ -119,6 +119,14 @@ runConfig:
 #   SHOPEE_PUBLIC_URL       this backend's public origin — used to build the
 #                           OAuth redirect_uri (must match the URI registered
 #                           in the Shopee Open Platform application)
+#   ERP_MCP_ENABLED         OPTIONAL — set 1 only when enabling the read-only MCP
+#                           preflight (/api/internal/mcp/preflight). Only active
+#                           superusers may use it (apps/functions/MCP.md)
+#   ERP_MCP_SHOPEE_URL      Exact HTTPS URL ending in /api/internal/mcp/preflight
+#                           (OIDC audience, same value as apps/functions)
+#   ERP_MCP_ML_SERVICE_ACCOUNT  Exact Google email of the dedicated MCP runtime
+#                           identity — the functions' own account, shared with
+#                           the Mercado Livre backend despite its name
 #   SHOPEE_PUSH_CALLBACK_URL  the EXACT push callback URL registered in the
 #                           Shopee Open Platform console. It goes into the HMAC
 #                           base string byte for byte — a trailing slash or a

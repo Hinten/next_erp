@@ -33,7 +33,10 @@ const {
   preverMock,
   alvosLi,
   capsFalsas,
+  servidor,
 } = vi.hoisted(() => ({
+  // Whether the SERVER holds the int_frete, asked directly when it looks missing.
+  servidor: { existe: false },
   // `null` = logged out / not built; each test sets what it needs.
   clientes: {
     freight: null as unknown,
@@ -113,7 +116,13 @@ vi.mock('@/lib/data/dereferenceOuterRef', () => ({
 }));
 vi.mock('firebase/firestore', async () => {
   const actual = await vi.importActual<typeof import('firebase/firestore')>('firebase/firestore');
-  return { ...actual, getDoc: (ref: unknown) => getDocMock(ref) };
+  return {
+    ...actual,
+    getDoc: (ref: unknown) => getDocMock(ref),
+    waitForPendingWrites: () => Promise.resolve(),
+    runTransaction: (_db: unknown, fn: (tx: unknown) => Promise<unknown>) =>
+      fn({ get: () => Promise.resolve({ exists: () => servidor.existe }) }),
+  };
 });
 // A FUTURE fetch provider (Q4-3): Magalu's caps flipped to `canFetchLabel`
 // WITHOUT the row learning its client — the shape of "flip the caps and forget
@@ -428,6 +437,23 @@ describe('EtiquetaRowAction — alcance da Shopee (#1523)', () => {
         message: 'Integração de frete não encontrada.',
       }),
     );
+    expect(emitirMock).not.toHaveBeenCalled();
+  });
+
+  it('um int_frete que o servidor tem, mas o cache danificado esconde, não é "não encontrada"', async () => {
+    servidor.existe = true;
+    getDocMock
+      .mockResolvedValueOnce(snap('if-motoboy', { tipo: INTEGRACAO_FRETE.motoboy }))
+      .mockResolvedValueOnce(snap('if-motoboy', null));
+    renderComHost(pedidoCom({ integracaoFreteOuterRef: 'documents/int_frete/if-motoboy' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Imprimir etiqueta (PDF)' }));
+    await waitFor(() =>
+      expect(showErrorMock).toHaveBeenCalledWith({
+        title: 'Etiqueta',
+        message: expect.stringContaining('O registro existe'),
+      }),
+    );
+    servidor.existe = false;
     expect(emitirMock).not.toHaveBeenCalled();
   });
 

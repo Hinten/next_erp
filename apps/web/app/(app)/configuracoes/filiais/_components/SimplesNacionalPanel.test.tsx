@@ -36,7 +36,12 @@ const getDoc = vi.hoisted(() => vi.fn());
 const getNfeConfig = vi.hoisted(() =>
   vi.fn(async (): Promise<unknown> => ({ exists: () => false })),
 );
+// What the SERVER holds, asked directly when a document looks missing.
+const servidor = vi.hoisted(() => ({ existe: false }));
 vi.mock('firebase/firestore', () => ({
+  waitForPendingWrites: () => Promise.resolve(),
+  runTransaction: (_db: unknown, fn: (tx: unknown) => Promise<unknown>) =>
+    fn({ get: () => Promise.resolve({ exists: () => servidor.existe }) }),
   // `getDoc` steers the Simples document; the NF-e settings have their own.
   getDoc: (ref: { nfe?: boolean }) => (ref.nfe ? getNfeConfig() : getDoc()),
 }));
@@ -221,6 +226,19 @@ describe('SimplesNacionalPanel — the three query states stay distinct', () => 
       expect(screen.queryByText(/apuração do mês publicada/i)).toBeNull();
       expect(screen.queryByText(/apuração incompleta/i)).toBeNull();
     });
+  });
+
+  it('a document that only this browser cannot find never offers to create one', async () => {
+    getDoc.mockResolvedValueOnce({ exists: () => false });
+    servidor.existe = true;
+    try {
+      renderPanel();
+      expect(await screen.findByText(/este navegador não consegue abri-lo/)).toBeTruthy();
+      expect(screen.queryByText(/ainda não configurado/i)).toBeNull();
+      expect(screen.queryByRole('button', { name: /criar configuração/i })).toBeNull();
+    } finally {
+      servidor.existe = false;
+    }
   });
 
   it('a DENIED read reads as a load failure, never as "not configured"', () => {

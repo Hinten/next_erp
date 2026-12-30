@@ -1,9 +1,7 @@
 import { NextResponse } from 'next/server';
 import { OAuth2Client } from 'google-auth-library';
 import { z } from 'zod';
-import { hasPerm } from '@delfrance/auth';
-import { cachedActiveSuperUser } from '@delfrance/data/admin/cargo-claims';
-import { SUPERUSER_MASK } from '@delfrance/schemas';
+import { authorizeMcpPreflight } from '@delfrance/data/admin/mcp-preflight';
 import { mlPreflightSchema } from '@delfrance/schemas/mercado-livre';
 import { createMercadoLivreApi } from '@delfrance/integrations-mercado-livre';
 import { getAdminAuth, getAdminFirestore } from '@/lib/firebase/admin';
@@ -18,40 +16,17 @@ const reject = (status: number) =>
 
 /** Internal audience, deliberately outside the ERP browser's CORS and Firebase ID-token routes. */
 export async function POST(request: Request) {
-  const audience = process.env.ERP_MCP_ML_URL;
-  const account = process.env.ERP_MCP_ML_SERVICE_ACCOUNT;
-  const bearer = request.headers.get('authorization')?.match(/^Bearer ([\w.-]{20,8192})$/)?.[1];
-  if (
-    process.env.ERP_MCP_ENABLED !== '1' ||
-    !audience ||
-    !/^https:\/\/[a-z0-9.-]+\/api\/internal\/mcp\/preflight$/.test(audience) ||
-    !account ||
-    !account.endsWith('.gserviceaccount.com') ||
-    !bearer
-  )
-    return reject(401);
-  // google-auth-library exposes no common typed token rejection. Fail closed for any refusal.
-  const identity = await verifier.verifyIdToken({ idToken: bearer, audience }).then(
-    (ticket) => ticket.getPayload(),
-    () => null,
-  );
-  if (
-    !identity ||
-    identity.aud !== audience ||
-    identity.email_verified !== true ||
-    identity.email !== account ||
-    !['accounts.google.com', 'https://accounts.google.com'].includes(identity.iss)
-  )
-    return reject(403);
-  if (Number(request.headers.get('content-length') ?? 0) > 48_000) return reject(413);
   try {
-    const input = mlPreflightSchema.parse(await request.json());
-    const db = getAdminFirestore();
-    // This route only reads, so the profile may be up to 60 seconds old.
-    if (!(await cachedActiveSuperUser(db, input.uid))) return reject(403);
-    const operator = await getAdminAuth().getUser(input.uid);
-    if (operator.disabled || !hasPerm(operator.customClaims?.permissions, SUPERUSER_MASK))
-      return reject(403);
+    const access = await authorizeMcpPreflight(request, {
+      audience: process.env.ERP_MCP_ML_URL,
+      serviceAccount: process.env.ERP_MCP_ML_SERVICE_ACCOUNT,
+      verifyIdToken: (options) => verifier.verifyIdToken(options),
+      getAdminAuth,
+      getAdminFirestore,
+      parse: (body) => mlPreflightSchema.parse(body),
+    });
+    if (access.status !== 200) return reject(access.status);
+    const { input, db } = access;
     const context = await loadMercadoLivreContext(db, input.integracaoId);
     if (!context.conta.ativo) return reject(403);
     const channel = await context.resolveChannelContext();

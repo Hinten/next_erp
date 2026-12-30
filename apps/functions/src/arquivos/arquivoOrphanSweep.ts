@@ -680,7 +680,7 @@ export async function sweepMarkedForDeletion(db: Firestore): Promise<number> {
 /**
  * Scheduled (every second night) arquivo orphan reconciliation. Three bounded passes, each
  * isolating per-item failures: the **marked** sweep first (cheapest — an indexed
- * query over what `onProdutoMediaChanged` already flagged), then the phantom-doc
+ * query over what the media step of `onProdutoChanged` already flagged), then the phantom-doc
  * sweep, then the unreferenced-arquivo backstop (owner lookups plus indexed,
  * globally shared mensagem refcounts).
  *

@@ -177,6 +177,13 @@ export interface MarketplaceCapabilities {
    * order list) is `'nao'`: it cannot attribute anything to one devolução.
    */
   readonly auditoriaReputacaoDevolucao: Suporte;
+  /**
+   * The provider says, PER LISTING, that it stopped, demoted, removed or refused
+   * it, and why, so the listing can enter `problemasAnuncio`: the "Problemas de
+   * anúncios" page and the MCP tool that filters it (`problemaAnuncio.ts`). A bare
+   * "blocked" flag with no reason is `'nao'`: it gives the operator nothing to fix.
+   */
+  readonly problemasDeAnuncio: Suporte;
   /** `OrigemConversa` values this channel writes into the unified inbox. */
   readonly origensConversa: readonly OrigemConversa[];
 }
@@ -223,6 +230,7 @@ const NAO_INVESTIGADO = {
   reclamacoes: 'desconhecido',
   auditoriaTarifasDevolucao: 'desconhecido',
   auditoriaReputacaoDevolucao: 'desconhecido',
+  problemasDeAnuncio: 'desconhecido',
   origensConversa: [],
 } as const satisfies Omit<MarketplaceCapabilities, 'channel' | 'implementado'>;
 
@@ -297,6 +305,8 @@ export const MARKETPLACE_TIPO_CAPS: Record<MarketplaceTipo, MarketplaceCapabilit
     auditoriaTarifasDevolucao: 'sim',
     // GET /post-purchase/v1/claims/{id}/affects-reputation.
     auditoriaReputacaoDevolucao: 'sim',
+    // `status`/`sub_status` + GET /moderations/last_moderation/{id}-ITM.
+    problemasDeAnuncio: 'sim',
     origensConversa: ['mlperg', 'mlped', 'mlclaims'],
   },
 
@@ -457,6 +467,8 @@ export const MARKETPLACE_TIPO_CAPS: Record<MarketplaceTipo, MarketplaceCapabilit
     // v2.account_health.get_metric_source_detail lists the order_sns counted in a
     // metric (current period only; the app needs the account_health permission).
     auditoriaReputacaoDevolucao: 'sim',
+    // v2.product.get_item_violation_info + push 16 (banned, deleted, deboosted).
+    problemasDeAnuncio: 'sim',
     origensConversa: [], // filled by step 16 only if the chat grant lands
   },
   /**
@@ -592,6 +604,8 @@ export const MARKETPLACE_TIPO_CAPS: Record<MarketplaceTipo, MarketplaceCapabilit
     // No per-order signal: ODR / return dissatisfaction are aggregate rates, and
     // A-to-z claims exist only as report columns.
     auditoriaReputacaoDevolucao: 'nao',
+    // searchListingsItems / getListingsItem `issues[]`, with `enforcements.actions`.
+    problemasDeAnuncio: 'sim',
     origensConversa: [],
   },
   [INTEGRACAO_TIPO.magalu]: {
@@ -710,6 +724,8 @@ export const MARKETPLACE_TIPO_CAPS: Record<MarketplaceTipo, MarketplaceCapabilit
     // reputation or seller metric to be counted against.
     auditoriaTarifasDevolucao: 'nao',
     auditoriaReputacaoDevolucao: 'nao',
+    // The seller's own storefront: `bloqueado` on GET /v1/produto is a bare flag.
+    problemasDeAnuncio: 'nao',
     origensConversa: [],
   },
   /**

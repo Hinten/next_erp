@@ -411,8 +411,8 @@ const SUB_STATUS_AGUARDA_VENDEDOR: ReadonlySet<string> = new Set([
 /**
  * Has Mercado Livre paused this listing until the SELLER does something?
  *
- * The gate of the `anuncioComViolacao` aviso, so it is narrow on purpose: an
- * aviso asks a person to act, and there is no dismiss button. Of the substatuses
+ * What `problemaDoLinkMl` reads as `parado`, so it is narrow on purpose: that
+ * filter lists what a person can fix today. Of the substatuses
  * tabled above, `waiting_for_patch` (edit the listing) and
  * `pending_documentation` (send documents) are the two with an answer only the
  * seller can give. `held`, `suspended*` and `picture_downloading_pending` wait on
@@ -427,6 +427,78 @@ export function moderacaoAguardaCorrecao(
 ): boolean {
   if (status !== 'under_review' || moderacaoRemoveuAnuncio(status, subStatus)) return false;
   return (subStatus ?? []).some((s) => SUB_STATUS_AGUARDA_VENDEDOR.has(s));
+}
+
+/**
+ * Is this stored `produtoMercadoLivre.id` a User-Products FAMILY id rather than
+ * an ML item id?
+ *
+ * The shapes do not overlap: a family id is ML's own numeric key
+ * (`6264141844942250`), every item id is `MLB` + digits, and a UPtin id is
+ * `MLBU` + digits. Under User Products the parent link's `id` is
+ * `familyId ?? itemIds[0]` (`publish.ts`), so the SAME field holds either shape
+ * and only its form tells them apart.
+ *
+ * ⚠️ Two endpoints, two failure modes, and both are silent in their own way.
+ * Sending an ITEM id to `GET /sites/MLB/user-products-families/{id}` answers
+ * **400** (`invalid value for id`) — noisy, recoverable. Sending a FAMILY id to
+ * `GET /items/{id}` answers **404**, which every caller in this codebase reads as
+ * "the listing is gone" and records as `closed` — on a family that means
+ * `estado 'c'`, which fails `linkHasLiveListing`, drops the conta from
+ * `produtos.integracoesComProduto` and takes the produto out of BOTH ML sweeps
+ * with nothing logged. So this predicate is a REFUSAL, not a routing hint: no
+ * caller may hand a family id to an item-level endpoint (#1142).
+ *
+ * One copy, one definition: `apps/mercado-livre` re-exports it from
+ * `core/linkRefs.ts`, and {@link anuncioDoLinkMl} reads it here.
+ */
+export function isFamilyId(id: string): boolean {
+  return /^\d+$/.test(id);
+}
+
+/** Which kind of link document: `produtoMercadoLivre` or `variacaoMercadoLivre`. */
+export type OrigemLinkMl = 'pai' | 'membro';
+
+/** Where a link document lives. For a `membro`, `produtoId` is the CHILD produto. */
+export interface DocumentoLinkMl {
+  readonly origem: OrigemLinkMl;
+  readonly produtoId: string;
+  readonly linkDocId: string;
+}
+
+/**
+ * The ML item id this link speaks for, or `null`: a draft, a legacy variation
+ * row (no `itemId`: it is not a listing), or a parent holding a FAMILY id.
+ *
+ * ⚠️ A parent also has no say about an item one of its member links holds. That
+ * takes a read, so it is the caller's to check.
+ */
+export function anuncioDoLinkMl(
+  origem: OrigemLinkMl,
+  link: Readonly<Record<string, unknown>>,
+): string | null {
+  const id = origem === 'pai' ? link.id : link.itemId;
+  return typeof id !== 'string' || id === '' || isFamilyId(id) ? null : id;
+}
+
+/**
+ * The produto whose screen has the Mercado Livre tab, and the parent link its
+ * "Reverificar" takes. A member's are its PARENT's.
+ */
+export function donoDoLinkMl(
+  documento: DocumentoLinkMl,
+  link: Readonly<Record<string, unknown>>,
+): { produtoId: string; linkDocId: string | null; sku: string | null } {
+  const sku = typeof link.sku === 'string' && link.sku !== '' ? link.sku : null;
+  if (documento.origem === 'pai') {
+    return { produtoId: documento.produtoId, linkDocId: documento.linkDocId, sku };
+  }
+  const pai = parseProdutoMercadoLivreOuterRef(link.produtoMercadoLivreOuterRef);
+  return {
+    produtoId: pai?.produtoId ?? documento.produtoId,
+    linkDocId: pai?.linkId ?? null,
+    sku,
+  };
 }
 
 /**
@@ -1053,10 +1125,7 @@ export function variacaoLinkHasListing(link: Record<string, unknown> | null | un
  * first: the readers now span `apps/mercado-livre` (Admin SDK) and `apps/web`
  * (client SDK), and a copy per deployable is exactly how `integracao.cor`
  * drifted into two incompatible encodings (#1264/#1267). `apps/mercado-livre`
- * still carries private copies in `core/linkRefs.ts`, `import.ts`,
- * `importMigration.ts` and `orderProdutoResolve.ts` — byte-identical, and
- * collapsing them onto this export stays the mechanical follow-up it was
- * already deemed at `linkRefs.ts`.
+ * re-exports it from `core/linkRefs.ts` as `parsePmlOuterRef`.
  */
 export function parseProdutoMercadoLivreOuterRef(
   ref: unknown,
