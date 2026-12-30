@@ -583,3 +583,251 @@ it('keeps the Mercado Livre check of the chart when the same approval also copie
     fotos: [{}, {}, {}],
   });
 });
+
+const JUNTAR = 'juntar_propostas';
+const cite = ({ id, revision }: Proposal) => ({ id, revision });
+type Junta = Proposal & {
+  criada: boolean;
+  conflitos: { campo: string }[];
+  juntadas: object[];
+  propostasPendentesMesmoProduto?: { id: string }[];
+};
+const juntar = async (
+  propostas: Proposal[],
+  extra: object = {},
+  requestId: string = randomUUID(),
+) =>
+  (await runTool(db, agent, JUNTAR, {
+    requestId,
+    propostas: propostas.map(cite),
+    ...extra,
+  })) as Junta;
+const guardada = async (id: string) =>
+  z
+    .object({ json: z.string(), replacedBy: z.string().optional() })
+    .transform(({ json, replacedBy }) => ({ ...(JSON.parse(json) as Proposal), replacedBy }))
+    .parse((await mcpRecords.proposals.docRef(db, {}, id).get()).data());
+
+it('merges the separate proposals of one product and applies them with one approval', async () => {
+  const c = await cenario();
+  const id = await c.familia();
+  const nova = await foto('orange');
+  const ficha = await anexo();
+  const originais = [
+    await propor('propor_alteracao_produto', {
+      produtoId: id,
+      alteracoes: { nome: 'Conjunto Festa', extraData: { marca: 'Marca Y' } },
+    }),
+    await propor('propor_alteracao_variacoes', {
+      produtoId: id,
+      variacoes: [{ produtoId: id + '-m', codFornecedor: 'F-2' }],
+    }),
+    await propor('propor_vinculo_tabela', { produtoId: id, tabMediId: c.tabMediId }),
+    await propor('organizar_fotos', {
+      owner: 'product',
+      id,
+      uploadIds: [nova.uploadId],
+      remover: [0],
+    }),
+    await propor('organizar_midia', { tipo: 'anexo', id, uploadIds: [ficha.uploadId] }),
+    await propor('propor_precos', {
+      produtoIds: [id],
+      listaId: c.listaId,
+      regra: { tipo: 'percentual', percentual: 10 },
+    }),
+  ];
+  // From the second one on, the answer tells the agent about the others.
+  expect(originais[0]).not.toHaveProperty('propostasPendentesMesmoProduto');
+  expect((originais[5] as Junta).propostasPendentesMesmoProduto?.map((p) => p.id).sort()).toEqual(
+    originais
+      .slice(0, 5)
+      .map((p) => p.id)
+      .sort(),
+  );
+  // The advice is not part of the proposal: it would turn into a false conflict later.
+  expect(await guardada(originais[5]!.id)).not.toHaveProperty('propostasPendentesMesmoProduto');
+  const { items } = z
+    .object({ items: z.array(z.object({ produtoId: z.string().nullable() })) })
+    .parse(await runTool(db, agent, 'listar_propostas', {}));
+  expect(items.filter((p) => p.produtoId === id)).toHaveLength(6);
+
+  const requestId = randomUUID();
+  const junta = await juntar(originais, { motivo: 'Tudo do mesmo pedido' }, requestId);
+  expect(junta).toMatchObject({ criada: true, status: 'review', tool: EDIT, blocked: [] });
+  expect(junta.juntadas).toHaveLength(6);
+  expect(junta).not.toHaveProperty('propostasPendentesMesmoProduto');
+  for (const o of originais)
+    expect(await guardada(o.id)).toMatchObject({
+      status: 'withdrawn',
+      revision: 2,
+      replacedBy: requestId,
+      comment: 'Juntada pelo agente na proposta ' + requestId,
+    });
+  // The same call again returns the same proposal; another call with its key does not.
+  expect(await juntar(originais, { motivo: 'Tudo do mesmo pedido' }, requestId)).toMatchObject({
+    id: requestId,
+    revision: 1,
+  });
+  await expect(juntar(originais, { motivo: 'Outro' }, requestId)).rejects.toThrow(/repetição/);
+
+  expect(await aprovar(junta)).toMatchObject({
+    status: 'applied',
+    juncao: { motivo: 'Tudo do mesmo pedido' },
+  });
+  expect(await ler(id)).toMatchObject({
+    nome: 'Conjunto Festa',
+    tabelaDeMedidasModaUid: 'documents/tabMedi/' + c.tabMediId,
+    fotos: [
+      { arquivoOuterRef: expect.stringContaining(id + '_fica') },
+      { arquivoOuterRef: 'documents/arquivos/' + id + '_' + nova.hash },
+    ],
+    anexos: [{ arquivoOuterRef: 'documents/arquivos/' + id + '_' + ficha.hash }],
+    precos: { [c.listaId]: { valor: 110 } },
+  });
+  expect(await ler(id + '-m')).toMatchObject({ codFornecedor: 'F-2' });
+});
+
+it('creates nothing while a conflict is open, then keeps the agent’s decisions for the operator', async () => {
+  const c = await cenario();
+  const id = await c.familia();
+  const nome = (nome: string) =>
+    propor('propor_alteracao_produto', { produtoId: id, alteracoes: { nome } });
+  const [a, b] = [await nome('Nome A'), await nome('Nome B')];
+  const foto0 = await propor('organizar_fotos', {
+    owner: 'product',
+    id,
+    uploadIds: [],
+    remover: [0],
+  });
+  // The gallery changed after the proposal: position 0 is another photo now.
+  await produto(id).update({ fotos: [...((await ler(id))!.fotos as object[])].reverse() });
+  const requestId = randomUUID();
+  const aberta = await juntar([a, b, foto0], {}, requestId);
+  expect(aberta.criada).toBe(false);
+  expect(aberta.conflitos.map((x) => x.campo)).toEqual(['alteracoes.nome', 'fotos']);
+  expect((await mcpRecords.proposals.docRef(db, {}, requestId).get()).exists).toBe(false);
+  for (const o of [a, b, foto0])
+    expect(await guardada(o.id)).toMatchObject({ status: 'review', revision: 1 });
+
+  const ajustes = { alteracoes: { nome: 'Nome B' }, fotos: { uploadIds: [], remover: [1] } };
+  const junta = await juntar([a, b, foto0], { ajustes }, requestId);
+  expect(junta).toMatchObject({ criada: true, status: 'review' });
+  const edited = (await review(db, operator, {
+    action: 'edit',
+    id: requestId,
+    revision: 1,
+    input: { ...junta.input, alteracoes: { nome: 'Nome C' } },
+  })) as Proposal;
+  // The operator's own edit keeps the record of where the proposal came from.
+  expect(edited.juncao?.decisoes).toEqual([
+    {
+      campo: 'alteracoes.nome',
+      opcoes: [
+        { proposta: a.id, valor: 'Nome A' },
+        { proposta: b.id, valor: 'Nome B' },
+      ],
+      escolhido: 'Nome B',
+    },
+    expect.objectContaining({ campo: 'fotos' }),
+  ]);
+  expect(await aprovar(edited)).toMatchObject({ status: 'applied' });
+  expect(await ler(id)).toMatchObject({
+    nome: 'Nome C',
+    fotos: [{ arquivoOuterRef: expect.stringContaining(id + '_fica') }],
+  });
+});
+
+it('merges with an untouched product, or with a value already saved, without a false conflict', async () => {
+  const c = await cenario();
+  const id = await c.familia();
+  const tabela = (produtoId: string) =>
+    propor('propor_vinculo_tabela', { produtoId, tabMediId: c.tabMediId });
+  const kit = await propor(EDIT, {
+    produtoId: id,
+    kit: c.kit(id),
+    variacoes: { ordem: [id + '-m', id + '-p'] },
+  });
+  const junta = await juntar([kit, await tabela(id)]);
+  expect(junta).toMatchObject({ criada: true, status: 'review' });
+  await aprovar(junta);
+  expect(await ler(id + '-m')).toMatchObject({ ordem: 0, ehKit: true });
+
+  const outro = await c.familia();
+  const nome = await propor('propor_alteracao_produto', {
+    produtoId: outro,
+    alteracoes: { nome: 'Já salvo' },
+  });
+  const nova = await propor(EDIT, {
+    produtoId: outro,
+    novasVariacoes: {
+      variacoes: ['p', 'm', 'g'].map((varianteId) => ({ grupoId: c.grupoId, varianteId })),
+    },
+    variacoes: { ordem: [outro + '-m', outro + '-p'] },
+  });
+  await produto(outro).update({ nome: 'Já salvo' });
+  const segunda = await juntar([nome, nova, await tabela(outro)]);
+  expect(segunda).toMatchObject({ criada: true, status: 'review' });
+  expect(segunda.input).not.toHaveProperty('alteracoes');
+  expect(await aprovar(segunda)).toMatchObject({ status: 'applied' });
+  expect(await ler(segunda.id + '-v3')).toMatchObject({ paiId: outro, ordem: 2 });
+  expect(await ler(outro + '-m')).toMatchObject({ ordem: 0 });
+});
+
+it('lets exactly one side win when the operator decides an original during the merge', async () => {
+  const c = await cenario();
+  for (let i = 0; i < 3; i++) {
+    const id = await c.familia();
+    const a = await propor('propor_alteracao_produto', {
+      produtoId: id,
+      alteracoes: { nome: 'Novo' },
+    });
+    const b = await propor('propor_vinculo_tabela', { produtoId: id, tabMediId: c.tabMediId });
+    const requestId = randomUUID();
+    const [junta, aprovada] = await Promise.allSettled([juntar([a, b], {}, requestId), aprovar(a)]);
+    const criada = (await mcpRecords.proposals.docRef(db, {}, requestId).get()).exists;
+    expect(criada).toBe(junta.status === 'fulfilled');
+    expect(aprovada.status).toBe(criada ? 'rejected' : 'fulfilled');
+    expect((await guardada(a.id)).status).toBe(criada ? 'withdrawn' : 'applied');
+    expect((await guardada(b.id)).status).toBe(criada ? 'withdrawn' : 'review');
+  }
+  // An original already decided, or edited since, stops the merge before it writes anything.
+  const id = await c.familia();
+  const a = await propor('propor_alteracao_produto', {
+    produtoId: id,
+    alteracoes: { nome: 'Novo' },
+  });
+  const b = await propor('propor_vinculo_tabela', { produtoId: id, tabMediId: c.tabMediId });
+  await review(db, operator, {
+    action: 'edit',
+    id: a.id,
+    revision: 1,
+    input: { ...a.input, alteracoes: { nome: 'Do operador' } },
+  });
+  await expect(juntar([a, b])).rejects.toThrow(a.id);
+  await aprovar(b);
+  await expect(juntar([{ ...a, revision: 2 }, b])).rejects.toThrow(/applied/);
+  expect(await guardada(a.id)).toMatchObject({ status: 'review', revision: 2 });
+});
+
+it('merges only the caller’s own proposals, once each', async () => {
+  const c = await cenario();
+  const id = await c.familia();
+  const a = await propor('propor_alteracao_produto', {
+    produtoId: id,
+    alteracoes: { nome: 'Novo' },
+  });
+  const b = await propor('propor_vinculo_tabela', { produtoId: id, tabMediId: c.tabMediId });
+  await expect(juntar([a, a])).rejects.toThrow(/repetida/);
+  await expect(juntar([a, b], {}, a.id)).rejects.toThrow(/requestId novo/);
+  await expect(juntar([a, b], { substitui: cite(a) })).rejects.toThrow(/sem substitui/);
+  const alheia = randomUUID();
+  await mcpRecords.proposals.docRef(db, {}, alheia).set({
+    uid: 'outra-pessoa',
+    updatedAt: Date.now(),
+    json: JSON.stringify({ ...(await guardada(b.id)), id: alheia }),
+  });
+  await expect(juntar([a, { ...b, id: alheia }])).rejects.toThrow();
+  const reading: Principal = { ...agent, grant: { ...agent.grant!, scopes: ['catalog.read'] } };
+  await expect(runTool(db, reading, JUNTAR, { propostas: [a, b].map(cite) })).rejects.toThrow();
+  expect((await guardada(a.id)).status).toBe('review');
+});

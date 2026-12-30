@@ -274,6 +274,17 @@ const perTool: Record<string, string> = {
   'propor_produto:anexos[].uploadId': 'ID do envio privado do anexo, de preparar_envios.',
   'consultar_proposta:id':
     'ID da proposta, devolvido pela ferramenta que a criou ou por listar_propostas.',
+  'juntar_propostas:propostas':
+    'As propostas a unir, todas do mesmo produto existente e ainda não decididas. Obtenha em listar_propostas ou em propostasPendentesMesmoProduto.',
+  'juntar_propostas:propostas[].id': 'ID da proposta original.',
+  'juntar_propostas:propostas[].revision':
+    'Revisão atual da proposta original. Se mudou, consulte de novo.',
+  'juntar_propostas:ajustes':
+    'O valor final de cada campo em conflito, no formato de propor_edicao_produto (sem produtoId). Vale mais que o das propostas. Um kit, uma tabela, novasVariacoes, fotos, videos e anexos são substituídos inteiros; dados do produto e das variações, por campo; preços, por lista.',
+  'juntar_propostas:descartar':
+    'Campos das propostas que não devem ser alterados, com o nome mostrado em conflitos: por exemplo alteracoes.nome, variacoes.<id>.sku, precos.<listaId>, ou uma parte inteira, como fotos.',
+  'juntar_propostas:motivo':
+    'Como você resolveu os conflitos, em uma ou duas frases, para o operador.',
   'retirar_proposta:id': 'ID da proposta a retirar. Só propostas suas ainda não decididas.',
   'retirar_proposta:revision':
     'Revisão atual da proposta, de consultar_proposta ou listar_propostas. Se mudou, consulte de novo.',
@@ -301,6 +312,8 @@ const PARTE: Record<McpEdicaoArea, string> = {
 export function fieldDoc(tool: string, path: string): string | undefined {
   const own = perTool[tool + ':' + path];
   if (own) return own;
+  if (tool === 'juntar_propostas' && path.startsWith('ajustes.'))
+    return fieldDoc('propor_edicao_produto', path.slice('ajustes.'.length));
   if (tool === 'propor_edicao_produto') {
     const [parte = '', ...resto] = path.split('.');
     const area = parte.replace('[]', '');
@@ -356,6 +369,7 @@ Uma recusa lista todos os problemas encontrados: corrija todos antes de repetir.
 - Use retirar_proposta (id, revisão atual e motivo) só para desistir de uma proposta sem criar outra.
 - Reutilize um requestId só para repetir exatamente a mesma chamada (por exemplo, depois de uma falha de rede). Com outros dados ele é recusado.
 - Se a resposta trouxer propostasPendentesMesmoSku, retire com retirar_proposta as antigas que a nova substitui.
+- Se a resposta trouxer propostasPendentesMesmoProduto, há mais de uma proposta sua para o mesmo produto: una todas com juntar_propostas, citando id e revision de cada uma.
 - Uma proposta aprovada, aplicada ou em envio não pode ser retirada, nem um conflict que surgiu depois da aprovação (o operador resolve). Para desfazer o efeito, proponha uma nova alteração.
 
 ## Produto existente
@@ -364,6 +378,9 @@ Uma recusa lista todos os problemas encontrados: corrija todos antes de repetir.
 - Cada parte aceita os mesmos campos da ferramenta que faz só aquilo (propor_alteracao_produto, propor_alteracao_variacoes, propor_variacoes, propor_kit, propor_vinculo_tabela, organizar_fotos, organizar_midia, propor_precos). Use essas ferramentas quando o pedido é só uma parte.
 - As partes são aplicadas em ordem fixa e cada uma considera as anteriores: um preço recalculado usa o custo novo, uma foto pode citar uma opção criada em novasVariacoes, e um kit criado aqui não aceita custo, peso nem medidas em alteracoes.
 - Para corrigir uma edição, envie a edição completa de novo, com substitui.
+- Já criou várias propostas para o mesmo produto? Una-as com juntar_propostas (2 a 10, com id e revision). Os dados vêm das propostas guardadas e campos diferentes são unidos sozinhos.
+- Se a resposta for criada: false, nada mudou. Para cada item de conflitos, compare as opções (proposta null é o valor atual do cadastro), decida pelo pedido do operador e pelas fontes, e repita a chamada com o valor em ajustes ou o campo em descartar. Só pergunte ao operador quando as fontes não resolverem.
+- Fotos, vídeos e anexos usam posições. Se duas propostas mexem neles, ou se a galeria mudou, confira com obter_produto e envie em ajustes o arranjo final completo: todos os uploadIds, remover, restaurar e order.
 
 ## Produto novo
 - Coloque tudo o que já sabe no primeiro propor_produto: nome, SKU (se houver; senão o ERP gera), descrição e marca (extraData), categoria, medidas, custo, listas de preço, variações, nome, SKU, GTIN e código no fornecedor de cada variação (detalhesVariacoes), a tabela de medidas (tabelaMedidas), e as fotos, vídeos e anexos (fotos, videos, anexos).
