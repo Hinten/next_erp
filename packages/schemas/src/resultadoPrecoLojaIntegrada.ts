@@ -20,6 +20,9 @@ import { idDocumentoEstoqueLiSchema } from './sincEstoqueLojaIntegrada';
  *    reads it through `POST /api/marketplace/loja-integrada/enviar-precos/resultados`.
  *  - **It expires** {@link RETENCAO_RESULTADO_PRECO_LI_DIAS} days after its last write (`shared/ttl.ts`).
  *
+ * "Atualizar preços" sends save theirs too, once each: the document is what keeps the run's count
+ * exact (`andamentoPrecoLojaIntegrada.ts`).
+ *
  * The sentence is decided by the WRITER and stored: the codes beside it are for a later reader.
  */
 export const COLECAO_RESULTADOS_PRECO_LI = 'resultadosPrecoLojaIntegrada';

@@ -130,10 +130,16 @@ const POISON = Symbol('rtc-ilegivel');
  * ⚠️ `vIBS`/`vCBS` also appear on each item's own RTC group, so they are read
  * from the `<IBSCBSTot>` slice — the same scoping hazard as `vProd`. `<ISTot>`
  * is omitted outright when there is no Imposto Seletivo, so absent is `0`.
+ *
+ * ⚠️ A Simples Nacional note (NT 2026.005) opens `<IBSCBSTot>` with neither
+ * `<gIBS>` nor `<gCBS>` — only its own `<gTribSN>`, or nothing. It has no
+ * regular-regime totals and its grand total IS `vNF`, so that is an absence too.
+ * Reading it as unreadable would drop the note from the monthly receita.
  */
 function extrairRtc(total: string): NFeTotaisRtc | null | typeof POISON {
   const ibsCbsTot = elemento(total, 'IBSCBSTot');
   if (ibsCbsTot === null) return null; // not an RTC emission — a correct absence
+  if (elemento(ibsCbsTot, 'gIBS') === null && elemento(ibsCbsTot, 'gCBS') === null) return null;
 
   const vBCIBSCBS = decimal(ibsCbsTot, 'vBCIBSCBS');
   const vIBS = decimal(ibsCbsTot, 'vIBS');
@@ -202,8 +208,8 @@ export function extrairTotaisNFe(xml: string): NFeTotais | null {
   if (tpNFbruto !== '0' && tpNFbruto !== '1') return null;
   if (!['1', '2', '3', '4', '5', '6'].includes(finNFebruto)) return null;
 
-  // Reforma Tributária (NT 2025.002). `<IBSCBSTot>` is emitted only when the
-  // filial has `emitirReformaTributaria` on, so its ABSENCE is the ordinary
+  // Reforma Tributária (NT 2025.002). These totals are emitted only when the
+  // filial has `emitirReformaTributaria` on, so their ABSENCE is the ordinary
   // case and means `null`, never zero. When it IS present the same
   // all-or-nothing rule applies.
   const rtc = extrairRtc(total);

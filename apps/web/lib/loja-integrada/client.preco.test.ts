@@ -223,6 +223,27 @@ describe('resultadosPrecos — the wire', () => {
   });
 });
 
+describe('andamentoPrecos — the wire', () => {
+  const ROTA = '/api/marketplace/loja-integrada/conta/a%2Fb/preco/atualizar/status';
+
+  it('GET …/status by the run’s id, and with NO query for the conta’s newest', async () => {
+    const { c, chamadas } = cliente(() => json(200, { atualizacao: null }));
+    expect(await c.andamentoPrecos('a/b', 'run&1')).toEqual({ atualizacao: null });
+    await c.andamentoPrecos('a/b', null);
+    expect(chamadas.map((x) => [x.init.method, x.url.slice(x.url.indexOf('/api/'))])).toEqual([
+      ['GET', `${ROTA}?execucaoId=run%261`],
+      ['GET', ROTA],
+    ]);
+  });
+
+  it('an answer off the contract is an error, never a guess', async () => {
+    const { c } = cliente(() => json(200, { atualizacao: { situacao: 'outra' } }));
+    await expect(c.andamentoPrecos('c1', null)).rejects.toBeInstanceOf(
+      LojaIntegradaClientRespostaInvalidaError,
+    );
+  });
+});
+
 describe('atualizarPrecos — the wire', () => {
   it.each([true, false])(
     '⭐ POST …/conta/[id]/preco/atualizar with EXACTLY {permitirBaixar: %s}',

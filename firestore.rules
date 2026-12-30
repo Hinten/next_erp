@@ -391,6 +391,12 @@ service cloud.firestore {
       allow delete: if isSuperUser() || p('d_fiscal', 4);
     }
 
+    match /operacao/{operacaoId}/historicoDeModificacoes/{docId} {
+      allow read: if isSuperUser() || p('d_fiscal', 1);
+      // Server-owned collection — Admin SDK only, no su bypass.
+      allow create, update, delete: if false;
+    }
+
     match /operacao/{operacaoId}/regras/{docId} {
       allow read: if isSuperUser() || p('d_regraImposto', 1);
       allow create, update: if isSuperUser() || p('d_regraImposto', 2);

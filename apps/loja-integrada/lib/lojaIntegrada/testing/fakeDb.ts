@@ -51,7 +51,8 @@
  *  - a hook BEFORE a document read ({@link FakeDb.antesDaProximaLeitura}, step 11): the one-shot
  *    window a concurrent writer lands in between a write whose reply was lost and its re-read;
  *  - the `{ __increment: n }` sentinel ({@link increment}), APPLIED on write,
- *    because `escreverAviso` writes `deps.increment(1)`;
+ *    because `escreverAviso` writes `deps.increment(1)`; the Admin SDK's OWN
+ *    `FieldValue.increment(n)` is applied alike;
  *  - the `{ __arrayUnion: [...] }` sentinel ({@link arrayUnion}), APPLIED on
  *    `update` only (step 20: the freight `mapa` registration writes
  *    `deps.arrayUnion(row)`), with the server's semantics — the same as
@@ -115,7 +116,8 @@
  *  - `create(ref, data)` and `update(ref, patch, { lastUpdateTime }?)` validate
  *    their payload when CALLED, as the SDK does (the same refusals as the
  *    single-document writes), and queue the write; so does `set(ref, data)` — with NO
- *    options only, the whole-document overwrite (the `create` refusals) — and
+ *    options, the whole-document overwrite (the `create` refusals), or with exactly
+ *    `{ merge: true }`, the single-document merge-`set` (its refusals too) — and
  *    `delete(ref)`, with no precondition only. Two writes on one path in
  *    one batch, a write after `commit` and an EMPTY commit throw: none is
  *    modelled;
@@ -255,12 +257,23 @@ export function increment(by: number): unknown {
   return { __increment: by };
 }
 
-function ehIncremento(v: unknown): v is { __increment: number } {
-  return (
-    typeof v === 'object' &&
-    v !== null &&
-    typeof (v as { __increment?: unknown }).__increment === 'number'
-  );
+/**
+ * What an increment adds — this fake's sentinel, or the Admin SDK's own `FieldValue.increment(n)`,
+ * whose transform carries it on a public `operand` — or `null` for anything else.
+ */
+function valorDoIncremento(v: unknown): number | null {
+  if (typeof v !== 'object' || v === null) return null;
+  const nosso = (v as { __increment?: unknown }).__increment;
+  if (typeof nosso === 'number') return nosso;
+  if (typeof FieldValue === 'function' && v instanceof FieldValue) {
+    const doSdk = (v as unknown as { operand?: unknown }).operand;
+    return typeof doSdk === 'number' ? doSdk : null;
+  }
+  return null;
+}
+
+function ehIncremento(v: unknown): boolean {
+  return valorDoIncremento(v) !== null;
 }
 
 /** The array-union sentinel this fake applies — pass it as `deps.arrayUnion`. */
@@ -542,6 +555,40 @@ function validarCriacao(caminho: string, data: DocData): void {
   }
 }
 
+/** Exactly `{ merge: true }`, the one `set` option modelled. */
+function ehOpcaoMerge(opcoes: unknown): boolean {
+  const chaves = typeof opcoes === 'object' && opcoes !== null ? Object.keys(opcoes) : [];
+  return (
+    chaves.length === 1 && chaves[0] === 'merge' && (opcoes as { merge: unknown }).merge === true
+  );
+}
+
+/** The refusals a merge-`set` payload meets when handed over, alone or in a batch. */
+function validarMerge(caminho: string, data: DocData): void {
+  recusarIndefinido(data, caminho);
+  for (const [chave, valor] of Object.entries(data)) {
+    if (chave.includes('.')) {
+      throw new Error(`FakeDb: chave com ponto em set merge ('${chave}') não é modelada`);
+    }
+    // A merge-set UPSERTS: on a removed document it would resurrect it. Nothing in
+    // this app unions through one, so refuse rather than model it.
+    if (ehUniao(valor)) {
+      throw new Error(`FakeDb: arrayUnion em set merge ('${chave}') não é modelado`);
+    }
+    // A merge-set deep-merges maps field by field; `aplicar` replaces the
+    // top-level key. Refuse rather than diverge. A `Date` (a TTL stamp) is a leaf.
+    if (
+      typeof valor === 'object' &&
+      valor !== null &&
+      !Array.isArray(valor) &&
+      !(valor instanceof Date) &&
+      !ehIncremento(valor)
+    ) {
+      throw new Error(`FakeDb: mapa aninhado em set merge ('${chave}') não é modelado`);
+    }
+  }
+}
+
 /** The refusals an `update` patch and its precondition meet when handed over. */
 function validarAtualizacao(caminho: string, patch: DocData, precondicao?: PrecondicaoFake): void {
   recusarIndefinido(patch, caminho);
@@ -597,6 +644,8 @@ type EscritaDoLote =
     }
   /** `set(ref, data)` with NO options: the whole document replaced, created when absent. */
   | { readonly verbo: 'set'; readonly caminho: string; readonly dados: DocData }
+  /** `set(ref, data, { merge: true })`: the flat fields upserted, the others kept. */
+  | { readonly verbo: 'merge'; readonly caminho: string; readonly dados: DocData }
   /** `delete(ref)` with no precondition: idempotent, like the single-document one. */
   | { readonly verbo: 'delete'; readonly caminho: string };
 
@@ -797,9 +846,10 @@ export class FakeDb {
     const saida: DocData = structuredClone(anterior ?? {});
     for (const [chave, valor] of Object.entries(patch)) {
       const uniao = elementosDaUniao(valor);
-      if (ehIncremento(valor)) {
+      const soma = valorDoIncremento(valor);
+      if (soma !== null) {
         const atual = saida[chave];
-        saida[chave] = (typeof atual === 'number' ? atual : 0) + valor.__increment;
+        saida[chave] = (typeof atual === 'number' ? atual : 0) + soma;
       } else if (uniao !== null) {
         saida[chave] = unir(saida[chave], uniao);
       } else {
@@ -896,39 +946,13 @@ export class FakeDb {
             return { writeTime };
           })();
         }
-        const chaves =
-          typeof opcoes === 'object' && opcoes !== null ? Object.keys(opcoes as object) : [];
-        const ehMerge =
-          chaves.length === 1 &&
-          chaves[0] === 'merge' &&
-          (opcoes as { merge: unknown }).merge === true;
-        if (!ehMerge) {
+        if (!ehOpcaoMerge(opcoes)) {
           throw new Error(
             'FakeDb: set() com estas opções não é modelado — só set(data), a sobrescrita ' +
               'inteira, e set(…, { merge: true }), o mark do pipeline compartilhado',
           );
         }
-        recusarIndefinido(data, caminho);
-        for (const [chave, valor] of Object.entries(data)) {
-          if (chave.includes('.')) {
-            throw new Error(`FakeDb: chave com ponto em set merge ('${chave}') não é modelada`);
-          }
-          // A merge-set UPSERTS: on a removed document it would resurrect it. Nothing in
-          // this app unions through one, so refuse rather than model it.
-          if (ehUniao(valor)) {
-            throw new Error(`FakeDb: arrayUnion em set merge ('${chave}') não é modelado`);
-          }
-          // A merge-set deep-merges maps field by field; `aplicar` replaces the
-          // top-level key. Refuse rather than diverge.
-          if (
-            typeof valor === 'object' &&
-            valor !== null &&
-            !Array.isArray(valor) &&
-            !ehIncremento(valor)
-          ) {
-            throw new Error(`FakeDb: mapa aninhado em set merge ('${chave}') não é modelado`);
-          }
-        }
+        validarMerge(caminho, data);
         return (async () => {
           await this.antesDeEscrever(caminho);
           const atual = this.store.get(caminho);
@@ -1060,12 +1084,18 @@ export class FakeDb {
         return lote;
       },
       set: (ref: unknown, data: DocData, opcoes?: unknown) => {
-        if (opcoes !== undefined) {
-          throw new Error(
-            'FakeDb: set() num lote só é modelado sem opções (a sobrescrita inteira)',
-          );
-        }
         const caminho = caminhoDoRef(ref);
+        if (opcoes !== undefined) {
+          if (!ehOpcaoMerge(opcoes)) {
+            throw new Error(
+              'FakeDb: set() num lote só é modelado sem opções (a sobrescrita inteira) ou com { merge: true }',
+            );
+          }
+          validarMerge(caminho, data);
+          // Kept as given: a clone would strip the SDK's increment of its class.
+          enfileirar({ verbo: 'merge', caminho, dados: { ...data } });
+          return lote;
+        }
         validarCriacao(caminho, data);
         enfileirar({ verbo: 'set', caminho, dados: structuredClone(data) });
         return lote;
@@ -1091,7 +1121,7 @@ export class FakeDb {
             const recusa = recusaDeAtualizacao(atual, e.precondicao);
             if (recusa !== null) throw recusa;
           }
-          // A `set` and a `delete` carry no precondition: each lands whatever is stored.
+          // A `set` (merge or not) and a `delete` carry no precondition: each lands whatever is stored.
         }
         // All of them, under ONE commit stamp.
         this.lotes += 1;
@@ -1107,7 +1137,7 @@ export class FakeDb {
             this.guardar(e.caminho, structuredClone(e.dados), noLote.writeTime);
             continue;
           }
-          this.registrar(e.verbo, e.caminho, e.dados, noLote);
+          this.registrar(e.verbo === 'merge' ? 'set' : e.verbo, e.caminho, e.dados, noLote);
           const anterior = e.verbo === 'create' ? undefined : this.store.get(e.caminho)?.data;
           const dados =
             e.verbo === 'create' ? structuredClone(e.dados) : this.aplicar(anterior, e.dados);

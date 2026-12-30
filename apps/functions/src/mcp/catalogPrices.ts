@@ -36,9 +36,9 @@ import {
   type MapaDimensoes,
 } from './catalogBase';
 import { loadComponents, componentInfo, validateStoredRecipes } from './catalogKit';
-import { McpError, type ToolContext } from './types';
+import { McpError, type Projetado, type ToolContext } from './types';
 
-const pricing = z.strictObject({
+export const pricing = z.strictObject({
   produtoIds: z.array(catalogId).min(1).max(50),
   listaId: catalogId,
   regra: z.discriminatedUnion('tipo', [
@@ -221,6 +221,7 @@ function prices(proposal: boolean) {
       const confirmations: string[] = [];
       const warnings: string[] = [];
       const writes: { id: string; precos: Produto['precos'] }[] = [];
+      const projeta: Projetado[] = [];
       const alteracoes = families.map(({ parent, children }) => {
         // An incomplete kit blocks its own row, never the other products of the batch.
         const incompleto = composicaoFaltandoNaFamilia({ parent, children });
@@ -288,6 +289,10 @@ function prices(proposal: boolean) {
             );
           const precos = { ...data.precos, [listaId]: { valor: next } };
           writes.push({ id, precos });
+          // The ERP copies the table to the variations after the save (`onProdutoChanged`),
+          // so a second list in the same edit must read them as already copied.
+          for (const row of propagates ? [parent, ...children] : [parent])
+            projeta.push({ id: row.id, data: { precos } });
         }
         if (!propagates) warnings.push(id + ' mantém os preços independentes das variações.');
         return {
@@ -339,6 +344,7 @@ function prices(proposal: boolean) {
                     produtoCollection.parseMerge({ precos: write.precos, ultimaModificacao: now }),
                   );
               },
+              projeta,
             }),
       };
     },

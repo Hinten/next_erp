@@ -4,6 +4,8 @@
 > the Amazon orders still to ship), [`pedidos-a-despachar.README.md`](pedidos-a-despachar.README.md);
 > `conta:autorizacao-manual` (connects a conta with a self-authorized refresh token, for a
 > PRIVATE app), [`conta-autorizacao-manual.README.md`](conta-autorizacao-manual.README.md);
+> `notificacoes:assinar` (W5: the SQS destination and the order-notification subscription
+> of a conta), [`notificacoes-assinar.README.md`](notificacoes-assinar.README.md);
 > `vinculos:reparar-asin` (re-points link docs whose stored ASIN Amazon no longer shows),
 > [`vinculos-reparar-asin.README.md`](vinculos-reparar-asin.README.md);
 > and `vinculos:apagar-sem-listing` (deletes link docs whose listing no longer exists on Amazon),

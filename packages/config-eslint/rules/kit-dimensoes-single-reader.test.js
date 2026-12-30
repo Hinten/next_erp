@@ -234,6 +234,8 @@ const INVENTARIO = {
     'E — THE pedido view, shared by the LI order importer’s default Volume (lerMedidasDoPedidoAdmin over CarregadorDimensoes) and the web Frete tab / etiqueta (fetchMedidasDoPedido / loadMedidasDoPedido over the client loader): kit entries from medidasEfetivasParaMapa with paiId:null; refused kits and non-kit variations leaning on one go to recusas (no Volume), a boxless kit to kitsSemCaixa (standard box + warning); reads a non-kit’s stored values only for the pedido parent rule',
   'apps/functions/src/mcp/catalog.ts':
     'E — propor_produto / propor_alteracao_produto previews show dimensoesDaPrevia’s computed values; also the field validators (W) and the CAMPOS_DIMENSOES_KIT refusal of a weight/box edit on a kit (catalogPort’s kit-scope allowlist omits the five too)',
+  'apps/functions/src/mcp/catalogEdit.ts':
+    'E — propor_edicao_produto previews the whole family through dimensoesDaPrevia; also W: herdados copies the proposed weight/box onto the variations the same proposal creates (propor_variacoes refuses a kit)',
   'apps/functions/src/mcp/catalogVariants.ts':
     'E — dimensoesDaPrevia (over dimensoesNaTransacao) feeds the variation previews; also W: planVariants copies the parent’s stored five onto new variations (a kit child’s copy is never read: every reader computes)',
 

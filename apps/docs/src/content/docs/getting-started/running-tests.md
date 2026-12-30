@@ -138,18 +138,31 @@ afterwards — there is no shared persistent test account.
 The `emulator` project needs the Firebase Emulator Suite (JDK 21+ and
 `firebase-tools`), never a real project: `firebase.e2e.json` serves
 `apps/functions` from source. Build both apps in emulator mode, then let
-`emulators:exec` hand the emulator hosts to Playwright. `e2e-emulator.yml` is
-the reference for the exact build env:
+`emulators:exec` hand the emulator hosts to Playwright. `e2e-reusable.yml` is
+the reference for the exact build env (CI splits this project over five jobs:
+`theme-readability` alone, and four `--shard=i/4` shards for the rest; locally
+one run is enough):
 
 ```bash
 pnpm --filter @delfrance/functions build
 # NEXT_PUBLIC_USE_FIREBASE_EMULATOR=true plus the demo-erp config from
-# e2e-emulator.yml's "Build web (emulator mode)" step:
+# e2e-reusable.yml's "Configure the Firebase emulators" step:
 pnpm --filter @delfrance/web exec next build
 firebase emulators:exec --config firebase.e2e.json --project demo-erp \
   --only auth,firestore,storage,functions \
   "PLAYWRIGHT_WEB_CMD='pnpm exec next start --port 3000' pnpm --filter @delfrance/web exec playwright test --project=emulator"
 ```
+
+The emulator delivers Firestore triggers **one at a time**, in commit order, for
+the whole suite, and the first event of each function also waits for that
+function's worker to start (3 to 10 seconds on a CI runner). A spec that polls
+for what a trigger wrote is therefore waiting behind every write made before
+its own, by any worker. Keep fixtures in triggered collections (`pedidos`,
+`produtos`, …) small. A spec that needs hundreds of documents there and does
+not assert on trigger output writes them to its own emulator database, as
+`product-sales.emulator.e2e.spec.ts` does: the triggers are bound to `default`,
+so those writes fire none, while the rules and the Enterprise edition still
+apply.
 
 ### Troubleshooting
 

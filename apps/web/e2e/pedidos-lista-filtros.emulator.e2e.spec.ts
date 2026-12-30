@@ -500,4 +500,37 @@ test.describe.serial('Pedidos e2e — filtros da lista (Canal + Cliente anônimo
       await deselectRowByText(page, fixtures.clienteId);
     }
   });
+
+  test("the cliente card opens that cliente's orders in a new tab", async ({ page, context }) => {
+    const other = await seedPedidoFiltroFixtures(`${prefix}-card`);
+    await openList(page);
+    const originalUrl = page.url();
+    const nome = page
+      .getByRole('row', { name: new RegExp(fixtures.comClienteCanalA) })
+      .getByRole('link', { name: fixtures.clienteId, exact: true });
+    const verPedidos = page.getByRole('link', { name: 'Ver pedidos do cliente' });
+    // Re-hover on every attempt: a list refresh can close the card.
+    await expect(async () => {
+      await page.mouse.move(0, 0);
+      await nome.hover();
+      await expect(verPedidos).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 30_000 });
+    await expect(page.getByRole('link', { name: 'Editar cliente' })).toHaveAttribute(
+      'href',
+      `/clientes/${fixtures.clienteId}`,
+    );
+
+    const newTab = context.waitForEvent('page');
+    await verPedidos.click();
+    const list = await newTab;
+    await expect(list).toHaveURL((url) => url.pathname === '/pedidos');
+    await expect(activeFilterChip(list, `Cliente: ${fixtures.clienteId}`)).toBeVisible();
+    await expectRowVisible(list, fixtures.comClienteCanalA);
+    await expectRowVisible(list, fixtures.comClienteCanalB);
+    for (const id of [fixtures.anonimoCanalA, other.comClienteCanalA, fixtures.entradaComCliente]) {
+      await expectRowHidden(list, id);
+    }
+    await list.close();
+    await expect(page).toHaveURL(originalUrl);
+  });
 });

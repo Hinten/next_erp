@@ -831,6 +831,20 @@
       ]
     },
     {
+      "collectionGroup": "atualizacoesPrecoLojaIntegrada",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "contaId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "pedidoEmMs",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "importacoesLojaIntegrada",
       "queryScope": "COLLECTION",
       "fields": [
@@ -4324,6 +4338,18 @@
     },
     {
       "collectionGroup": "resultadosPrecoLojaIntegrada",
+      "fieldPath": "expiraEm",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "atualizacoesPrecoLojaIntegrada",
+      "fieldPath": "expiraEm",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "contagensEnvioPrecoLojaIntegrada",
       "fieldPath": "expiraEm",
       "ttl": true,
       "indexes": []

@@ -169,6 +169,7 @@ vi.mock('next/navigation', () => ({
 }));
 
 import { ClienteCell, FreteCell, ImpCell, IntegracaoCell, NFCell, VlrCell } from './PedidoCells';
+import type { Direcao } from './direcao';
 import type { IntegracaoLookup } from './integracaoLookup';
 import { PedidoRowReadsContext, clienteQueryKey } from './rowReadPrefetch';
 import { NFE_LISTENER_UNSEEN_MS, __resetLatestNfeMemo } from './useLatestNfe';
@@ -960,7 +961,9 @@ describe('ClienteCell — static cached read', () => {
 
   it('renders "Anônimo" when the pedido has no cliente ref', () => {
     dereferenceMock.mockReturnValue(null);
-    wrap(<ClienteCell pedido={{ clientePedidoOuterRef: null } as unknown as Pedido} />);
+    wrap(
+      <ClienteCell direcao="saida" pedido={{ clientePedidoOuterRef: null } as unknown as Pedido} />,
+    );
     expect(screen.getByText('Anônimo')).toBeTruthy();
     expect(screen.queryByText('Cliente não reconhecido')).toBeNull();
   });
@@ -977,6 +980,7 @@ describe('ClienteCell — static cached read', () => {
     };
     wrap(
       <ClienteCell
+        direcao="saida"
         pedido={{ clientePedidoOuterRef: { path: 'clientes/abc' } } as unknown as Pedido}
       />,
     );
@@ -998,6 +1002,7 @@ describe('ClienteCell — static cached read', () => {
     queryState.current = { data: { nome: 'Acme Ltda' }, isLoading: false };
     wrap(
       <ClienteCell
+        direcao="saida"
         pedido={{ clientePedidoOuterRef: 'documents/fornecedores/abc' } as unknown as Pedido}
       />,
     );
@@ -1015,7 +1020,10 @@ describe('ClienteCell — static cached read', () => {
     useQueryCalls.mockClear();
     dereferenceMock.mockReturnValue(null);
     wrap(
-      <ClienteCell pedido={{ clientePedidoOuterRef: { path: 'clientes' } } as unknown as Pedido} />,
+      <ClienteCell
+        direcao="saida"
+        pedido={{ clientePedidoOuterRef: { path: 'clientes' } } as unknown as Pedido}
+      />,
     );
     expect(screen.getByText('Cliente não reconhecido')).toBeTruthy();
     expect(screen.queryByText('Anônimo')).toBeNull();
@@ -1032,6 +1040,7 @@ describe('ClienteCell — static cached read', () => {
     queryState.current = { data: null, isLoading: true };
     const { container } = wrap(
       <ClienteCell
+        direcao="saida"
         pedido={{ clientePedidoOuterRef: { path: 'clientes/abc' } } as unknown as Pedido}
       />,
     );
@@ -1051,6 +1060,7 @@ describe('ClienteCell — static cached read', () => {
     queryState.current = { data, isLoading: false, isError };
     wrap(
       <ClienteCell
+        direcao="saida"
         pedido={{ clientePedidoOuterRef: 'documents/clientes/abc' } as unknown as Pedido}
       />,
     );
@@ -1068,6 +1078,7 @@ describe('ClienteCell — static cached read', () => {
     queryState.current = { data: { nome }, isLoading: false };
     wrap(
       <ClienteCell
+        direcao="saida"
         pedido={{ clientePedidoOuterRef: 'documents/clientes/abc' } as unknown as Pedido}
       />,
     );
@@ -1084,7 +1095,10 @@ describe('ClienteCell — static cached read', () => {
     });
     queryState.current = { data: { nome: 'Old name' }, isLoading: false };
     wrap(
-      <ClienteCell pedido={{ clientePedidoOuterRef: 'a/b/clientes/abc' } as unknown as Pedido} />,
+      <ClienteCell
+        direcao="saida"
+        pedido={{ clientePedidoOuterRef: 'a/b/clientes/abc' } as unknown as Pedido}
+      />,
     );
     expect(screen.getByText('Cliente não reconhecido')).toBeTruthy();
     expect(screen.queryByRole('link')).toBeNull();
@@ -1098,11 +1112,117 @@ describe('ClienteCell — static cached read', () => {
     });
     queryState.current = { data: undefined, isLoading: false };
     const { container } = wrap(
-      <ClienteCell pedido={{ clientePedidoOuterRef: 'clientes/abc' } as unknown as Pedido} />,
+      <ClienteCell
+        direcao="saida"
+        pedido={{ clientePedidoOuterRef: 'clientes/abc' } as unknown as Pedido}
+      />,
     );
     expect(container.querySelector('[class*="Skeleton"]')).toBeTruthy();
     expect(screen.queryByText('Cadastro não encontrado')).toBeNull();
     expect(screen.queryByRole('link')).toBeNull();
+  });
+
+  describe('HoverCard — document and links', () => {
+    const PEDIDO = { clientePedidoOuterRef: 'documents/clientes/abc' } as unknown as Pedido;
+    let writeText: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+      writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText },
+        configurable: true,
+        writable: true,
+      });
+      dereferenceMock.mockReturnValue({
+        id: 'abc',
+        path: 'clientes/abc',
+        parent: { id: 'clientes' },
+      });
+    });
+
+    /** Hover the name; resolves with the open card. */
+    async function openCard(direcao: Direcao = 'saida', onRowClick?: () => void) {
+      wrap(
+        <div onClick={onRowClick}>
+          <ClienteCell pedido={PEDIDO} direcao={direcao} />
+        </div>,
+      );
+      expect(screen.queryByRole('dialog')).toBeNull();
+      fireEvent.mouseEnter(screen.getByRole('link'));
+      return within(await screen.findByRole('dialog'));
+    }
+
+    it.each([
+      ['a CPF', '52998224725', '0', 'Pessoa Física:', '529.982.247-25', '52998224725'],
+      // Legacy clientes may still be stored with punctuation.
+      [
+        'a punctuated CPF',
+        '529.982.247-25',
+        '0',
+        'Pessoa Física:',
+        '529.982.247-25',
+        '52998224725',
+      ],
+      // ⚠️ The near-miss: a digits-only strip would copy a DIFFERENT, invalid CNPJ.
+      [
+        'an alphanumeric CNPJ',
+        '12ABC34501DE35',
+        '1',
+        'Pessoa Jurídica:',
+        '12.ABC.345/01DE-35',
+        '12ABC34501DE35',
+      ],
+      ['no tipo', '52998224725', null, 'CPF/CNPJ:', '529.982.247-25', '52998224725'],
+    ])(
+      'shows %s formatted and copies it without punctuation',
+      async (_case, cpf_cnpj, tipo, rotulo, formatado, copiado) => {
+        queryState.current = { data: { nome: 'Maria', cpf_cnpj, tipo }, isLoading: false };
+        const card = await openCard();
+        expect(card.getByText(rotulo)).toBeTruthy();
+        expect(card.getByText(formatado)).toBeTruthy();
+        fireEvent.click(card.getByRole('button', { name: 'Copiar CPF/CNPJ' }));
+        expect(writeText).toHaveBeenCalledWith(copiado);
+      },
+    );
+
+    it.each([null, ''])('document %j offers nothing to copy and keeps both links', async (doc) => {
+      queryState.current = {
+        data: { nome: 'Maria', cpf_cnpj: doc, tipo: '0' },
+        isLoading: false,
+      };
+      const card = await openCard();
+      expect(card.queryByRole('button', { name: 'Copiar CPF/CNPJ' })).toBeNull();
+      expect(card.getAllByRole('link')).toHaveLength(2);
+    });
+
+    it.each([
+      ['saida', '/pedidos', 'Ver pedidos do cliente'],
+      ['entrada', '/pedidos/entradas', 'Ver devoluções do cliente'],
+    ] as const)('%s links to the cadastro and to its own list', async (direcao, path, label) => {
+      queryState.current = { data: { nome: 'Maria' }, isLoading: false };
+      const card = await openCard(direcao);
+      const editar = card.getByRole('link', { name: 'Editar cliente' });
+      expect(editar.getAttribute('href')).toBe('/clientes/abc');
+      expect(editar.getAttribute('target')).toBeNull();
+      const pedidos = card.getByRole('link', { name: label });
+      const url = new URL(pedidos.getAttribute('href')!, 'https://erp.test');
+      expect(url.pathname).toBe(path);
+      expect(url.searchParams.get('clientePedidoOuterRef')).toBe('eq:documents/clientes/abc');
+      // Same tab would change the address and filter nothing.
+      expect(pedidos.getAttribute('target')).toBe('_blank');
+    });
+
+    it('a click inside the card does not open the pedido', async () => {
+      queryState.current = {
+        data: { nome: 'Maria', cpf_cnpj: '52998224725', tipo: '0' },
+        isLoading: false,
+      };
+      const openOrder = vi.fn();
+      const card = await openCard('saida', openOrder);
+      fireEvent.click(card.getByRole('button', { name: 'Copiar CPF/CNPJ' }));
+      fireEvent.click(card.getByText('529.982.247-25'));
+      expect(openOrder).not.toHaveBeenCalled();
+    });
   });
 });
 

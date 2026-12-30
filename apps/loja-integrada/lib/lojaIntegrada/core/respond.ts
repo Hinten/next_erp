@@ -585,9 +585,9 @@ export function respostaPrecoDrenando(ateMs: number): NextResponse {
   return respostaLi(
     409,
     CODIGO_ERRO_LI.precoDrenando,
-    `Ainda há envios de preço da Loja Integrada na fila, até por volta de ${quando} (horário de ` +
-      'Brasília). Nada foi enfileirado: peça de novo depois disso, ou envie produtos específicos ' +
-      'pela tela de produtos.',
+    'Ainda há envios de preço na fila, desta ou de outra conta da Loja Integrada, até por volta ' +
+      `de ${quando} (horário de Brasília). Nada foi enfileirado: peça de novo depois disso, ou ` +
+      'envie produtos específicos pela tela de produtos.',
   );
 }
 

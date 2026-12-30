@@ -8,9 +8,9 @@
  * The package hands each call to an observer as a `ChamadaAmazon`, which
  * carries the raw query, the credential ref and the full response text. This
  * file is the ONLY place in the app that names that type or builds an
- * observer: the package's hook is wired at exactly four sites (the LWA
- * refresh and the SP-API client in `contexto.ts`, the code exchange in
- * `conectar.ts`, and the write engine's one client builder in `escrita.ts`,
+ * observer: the package's hook is wired at exactly five sites (the LWA
+ * refresh, the grantless exchange (W5) and the SP-API client in `contexto.ts`,
+ * the code exchange in `conectar.ts`, and the write engine's one client builder in `escrita.ts`,
  * which builds the LWA write client and, since step 15, every restricted
  * client — each with its own observer), each with
  * `criarObservadorAmazon(…)` as its whole value, and
@@ -69,7 +69,7 @@ import type {
   ResultadoChamadaAmazon,
 } from '@delfrance/integrations-amazon-sp-api';
 
-import { REF_CONSENTIMENTO, versaoDaRef } from './formatoDaRef';
+import { REF_CONSENTIMENTO, REF_SEM_CONCESSAO, versaoDaRef } from './formatoDaRef';
 import { idDeContaValido } from './idConta';
 import {
   type FormaCorpoAmazon,
@@ -139,7 +139,8 @@ export interface LoggerAmazon {
  * of the definitions motivo set, `chamadas-desligadas` on a stale answer, or,
  * on `falhou`, the failure's class (`Firestore/<code>`, a class name or
  * `<outro>`); never the search text, the schema's link, a checksum or a
- * label).
+ * label) or the daily return codes (one line per conta: counts and closed
+ * tokens only, never an order id, a tracking code or an RMA).
  */
 export type EventoAmazon =
   | 'chamada'
@@ -158,7 +159,8 @@ export type EventoAmazon =
   | 'feed'
   | 'ancora'
   | 'vinculo'
-  | 'definicao';
+  | 'definicao'
+  | 'devolucao';
 
 /** What a NON-call line is about: `chamada` is written by the observer alone. */
 export type EventoAvulsoAmazon = Exclude<EventoAmazon, 'chamada'>;
@@ -181,6 +183,7 @@ const EVENTOS_AVULSOS: Readonly<Record<EventoAvulsoAmazon, true>> = {
   ancora: true,
   vinculo: true,
   definicao: true,
+  devolucao: true,
 };
 
 /** The body excerpt's cap, in UTF-8 bytes, applied AFTER the regex layer. */
@@ -223,13 +226,18 @@ export type EnvelopeEventoAmazon = Partial<Omit<OpcoesObservadorAmazon, 'logger'
  * How the call authenticated, never which credential: an SP-API call with the
  * LWA access token (`lwa-acesso`) or with a Restricted Data Token (`rdt`, step
  * 15: {@link OPERACOES_COM_TOKEN_RESTRITO_AMAZON}), or an LWA exchange of a
- * refresh token (`lwa-refresh`) or of a consent code (`lwa-codigo`).
+ * refresh token (`lwa-refresh`), of a consent code (`lwa-codigo`) or of the
+ * app's own pair for a grantless token (`lwa-sem-concessao`, the W5 script's
+ * notifications setup). A grantless SP-API call says `lwa-acesso`: it is sent
+ * with an LWA access token, and its ref carries no version, so it has no
+ * excerpt either.
  */
 export type CredencialDaLinhaAmazon =
   | 'lwa-acesso'
   | 'rdt'
   | 'lwa-refresh'
   | 'lwa-codigo'
+  | 'lwa-sem-concessao'
   | typeof INVALIDO;
 
 /**
@@ -449,6 +457,7 @@ function credencialDaLinha(
   }
   if (destino !== 'lwa') return INVALIDO;
   if (ref === REF_CONSENTIMENTO) return 'lwa-codigo';
+  if (ref === REF_SEM_CONCESSAO) return 'lwa-sem-concessao';
   return versaoDaRef(ref) === null ? INVALIDO : 'lwa-refresh';
 }
 
@@ -567,7 +576,7 @@ function escrever(logger: LoggerAmazon, severidade: SeveridadeAmazon) {
 }
 
 /**
- * The observer handed to the package's hook at the four call sites: one line
+ * The observer handed to the package's hook at the five call sites: one line
  * per call, through `o.logger`, with the method named by the severity and the
  * message `[amazon] <operacao>: <status|sem-resposta> (<resultado>)`. No `catch`:
  * total by construction (module header).

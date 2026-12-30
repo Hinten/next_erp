@@ -21,7 +21,7 @@ import { ChartCoverage, proposalSizeChart } from './ChartCoverage';
 import { KitRecipes } from './KitRecipes';
 import { hasOptions, namedValue, useGrupos } from './variationNames';
 
-const fields: Record<string, string> = {
+export const fields: Record<string, string> = {
   nome: 'Nome',
   sku: 'SKU',
   gtin: 'GTIN',
@@ -92,9 +92,16 @@ const fields: Record<string, string> = {
   novos: 'Arquivos novos',
   ordemAntes: 'Ordem atual',
   ordemDepois: 'Ordem proposta',
+  dimensoesDoKit: 'Peso e medidas pelos componentes',
+  filhoUnicoId: 'Unidade de venda',
+  coteudoAdulto: 'Conteúdo adulto',
+  condicao: 'Condição',
+  youtube: 'YouTube',
+  itensNoKit: 'Itens no kit',
+  categoriaId: 'Categoria',
 };
 
-function mediaLabels(list: unknown) {
+export function mediaLabels(list: unknown) {
   return Array.isArray(list)
     ? list
         .filter(object)
@@ -114,7 +121,7 @@ function value(v: unknown) {
   );
 }
 
-function Diff({ before, after }: { before: unknown; after: unknown }) {
+export function Diff({ before, after }: { before: unknown; after: unknown }) {
   const { grupos } = useGrupos(hasOptions(before, after));
   const a = object(before) ? before : before == null ? {} : { valor: before };
   const b = object(after) ? after : after == null ? {} : { valor: after };
@@ -221,7 +228,7 @@ function ProductName({ row }: { row: Record<string, unknown> }) {
   );
 }
 
-function Prices({ rows }: { rows: Record<string, unknown>[] }) {
+export function Prices({ rows }: { rows: Record<string, unknown>[] }) {
   return (
     <Table.ScrollContainer minWidth={575}>
       <Table striped withTableBorder>

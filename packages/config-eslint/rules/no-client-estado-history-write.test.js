@@ -275,6 +275,18 @@ ruleTester.run('no-client-estado-history-write', rule, {
       errors: [{ messageId: 'serverOwned' }],
     },
     {
+      name: 'the admin operação modification-history handle is guarded too',
+      filename: '/repo/apps/nfe/lib/nfe/orchestrator/desvincular.ts',
+      code: `await historicoModificacaoOperacaoCollection.docRef(db, { operacaoId }, id).set(entry);`,
+      errors: [serverOwnedError('historicoDeModificacoes')],
+    },
+    {
+      name: 'set() on the client operação modification-history handle',
+      filename: APP_FILE,
+      code: `await historicoModificacoesOperacaoCollection.set(db, { operacaoId }, id, entry);`,
+      errors: [serverOwnedError('historicoDeModificacoes')],
+    },
+    {
       name: 'a write op targeting the modification history',
       filename: APP_FILE,
       code: `const op = { type: 'set', path: \`produtos/\${id}/historicoDeModificacoes/\${eventId}\` };`,

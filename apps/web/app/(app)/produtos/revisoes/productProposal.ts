@@ -4,6 +4,8 @@ import {
   MCP_PRODUTO_CAMPOS_DO_KIT,
   MCP_PRODUTO_CAMPOS_EXTRA,
   MCP_PRODUTO_CAMPOS_MERCHANT,
+  MCP_EDICAO_AREAS,
+  ehMembroUnicoImplicito,
   googleMerchantDataSchema,
   idFromRefOrNull,
   produtoExtraDataSchema,
@@ -12,13 +14,17 @@ import type { Proposal } from '@/lib/erp-mcp/console';
 import { object, price, shown } from './presentation';
 
 /**
- * The catalog review shows these two proposals in the product editor (the other
+ * The catalog review shows these proposals in the product editor (the other
  * tools keep their specialised views). Everything here is pure: it maps the
  * server's preview onto the editor's form value, lists what changed for the
  * markers, and turns the operator's edits back into a tool input that the
  * console `edit` action re-validates.
  */
-export const PRODUCT_TOOLS = ['propor_produto', 'propor_alteracao_produto'] as const;
+export const PRODUCT_TOOLS = [
+  'propor_produto',
+  'propor_alteracao_produto',
+  'propor_edicao_produto',
+] as const;
 export type ProductTool = (typeof PRODUCT_TOOLS)[number];
 type Bag = Record<string, unknown>;
 
@@ -36,6 +42,13 @@ const STRUCTURAL: Record<string, string> = {
   tabelaMedidas: 'tabelaDeMedidasModaUid',
 };
 
+/** One real variation, before (`null` when the proposal creates it) and after approval. */
+export interface VariationRow {
+  id: string;
+  before: Bag | null;
+  after: Bag;
+}
+
 export interface ProductProposal {
   tool: ProductTool;
   produtoId: string;
@@ -45,6 +58,8 @@ export interface ProductProposal {
   after: Bag;
   /** A kit's composition determines its cost and dimensions. */
   kit: boolean;
+  /** The variations the preview lists, without the hidden member of a simple produto. */
+  children: VariationRow[];
 }
 
 export interface Change {
@@ -56,6 +71,8 @@ export interface Change {
   after: unknown;
   /** The ERP's default weight or box, used because the proposal gave none. */
   padrao?: true;
+  /** Replaces the old value in the tooltip, for a change that sits in the variations. */
+  hint?: string;
 }
 
 /**
@@ -82,6 +99,44 @@ export function sameValue(a: unknown, b: unknown): boolean {
   return false;
 }
 
+/** The top-level fields of a previewed produto that differ. Key order never counts. */
+export function changedKeys(before: Bag, after: Bag): string[] {
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(
+    (key) => !sameValue(before[key] ?? null, after[key] ?? null),
+  );
+}
+
+function variationRows(produtoId: string, parent: Bag, variacoes: unknown): VariationRow[] {
+  const rows = (Array.isArray(variacoes) ? variacoes.filter(object) : []).flatMap((row) =>
+    typeof row.produtoId === 'string' && object(row.depois)
+      ? [{ id: row.produtoId, before: object(row.antes) ? row.antes : null, after: row.depois }]
+      : [],
+  );
+  const identity = (data: Bag) => {
+    const text = (key: string) => (typeof data[key] === 'string' ? data[key] : null);
+    const list = (key: string) => {
+      const value = data[key];
+      return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : null;
+    };
+    return {
+      nome: text('nome'),
+      sku: text('sku'),
+      filhoUnicoId: text('filhoUnicoId'),
+      variacoesUid: list('variacoesUid'),
+      grupoDeVariacoesUid: list('grupoDeVariacoesUid'),
+      ordem: typeof data.ordem === 'number' ? data.ordem : null,
+    };
+  };
+  return rows.filter(
+    ({ id, after }) =>
+      !ehMembroUnicoImplicito(
+        { ...identity(parent), id: produtoId },
+        { ...identity(after), id, paiId: produtoId },
+        rows.length,
+      ),
+  );
+}
+
 export function isProductTool(tool: string): tool is ProductTool {
   return (PRODUCT_TOOLS as readonly string[]).includes(tool);
 }
@@ -89,7 +144,7 @@ export function isProductTool(tool: string): tool is ProductTool {
 /** The proposal as the editor reads it, or `null` to fall back to the diff view. */
 export function productProposal(p: Proposal): ProductProposal | null {
   if (!isProductTool(p.tool)) return null;
-  const { antes, depois, produtoId } = p.preview;
+  const { antes, depois, produtoId, variacoes } = p.preview;
   if (!object(depois) || typeof depois.nome !== 'string' || typeof produtoId !== 'string')
     return null;
   if (antes != null && !object(antes)) return null;
@@ -100,6 +155,7 @@ export function productProposal(p: Proposal): ProductProposal | null {
     before: antes ?? null,
     after: depois,
     kit: depois.ehKit === true || componentes.length > 0,
+    children: variationRows(produtoId, depois, variacoes),
   };
 }
 
@@ -135,7 +191,40 @@ const EMPTY_MERCHANT: Bag = googleMerchantDataSchema.parse({});
 
 /** What the proposal changes, field by field, for the markers. */
 export function changes(view: ProductProposal, input: Bag): Change[] {
-  return view.before ? editChanges(view.before, view.after) : newChanges(view, input);
+  return view.before
+    ? withVariations(view, editChanges(view.before, view.after))
+    : newChanges(view, input);
+}
+
+/**
+ * A change that sits only in the variations still marks the tab that shows it:
+ * the recipes on the kit tab, everything else on the variations tab.
+ */
+function withVariations(view: ProductProposal, out: Change[]): Change[] {
+  const add = (formKey: string, count: number, one: string, many: string) => {
+    if (count && !out.some((c) => c.formKey === formKey))
+      out.push({
+        formKey,
+        path: formKey,
+        before: null,
+        after: null,
+        hint: (count === 1 ? one : count + ' ' + many) + ': veja os valores atuais abaixo',
+      });
+  };
+  const keys = view.children.map((c) => (c.before ? changedKeys(c.before, c.after) : null));
+  add(
+    'variacoesUid',
+    keys.filter((k) => !k || k.some((key) => key !== 'componentes')).length,
+    '1 variação alterada',
+    'variações alteradas',
+  );
+  add(
+    'componentesKit',
+    keys.filter((k) => k?.includes('componentes')).length,
+    '1 composição alterada',
+    'composições alteradas',
+  );
+  return out;
 }
 
 function editChanges(before: Bag, after: Bag): Change[] {
@@ -249,11 +338,13 @@ export function marks(
     out.fields.add(c.formKey);
     out.counts.set(c.formKey, (out.counts.get(c.formKey) ?? 0) + 1);
     const shownBefore = name?.(c.formKey, c.before) ?? describe(c.path, c.before);
-    const hint = c.padrao
-      ? 'Valor padrão do ERP: confira com o produto real'
-      : view.before
-        ? 'Valor atual: ' + shownBefore
-        : 'Proposto pela IA';
+    const hint =
+      c.hint ??
+      (c.padrao
+        ? 'Valor padrão do ERP: confira com o produto real'
+        : view.before
+          ? 'Valor atual: ' + shownBefore
+          : 'Proposto pela IA');
     if (c.formKey === 'extraData') {
       out.extraMarks.add(c.path);
       out.extraHints.set(c.path, hint);
@@ -276,7 +367,7 @@ export function marks(
 export function nextInput(view: ProductProposal, input: Bag, initial: Bag, values: Bag): Bag {
   const next: Bag = structuredClone(input);
   const patch: Bag =
-    view.tool === 'propor_alteracao_produto'
+    view.tool !== 'propor_produto'
       ? object(next.alteracoes)
         ? next.alteracoes
         : (next.alteracoes = {})
@@ -324,6 +415,8 @@ export function nextInput(view: ProductProposal, input: Bag, initial: Bag, value
   else if (object(extra.googleMerchantData)) delete extra.googleMerchantData;
   if (Object.keys(extra).length) patch.extraData = extra;
   else delete patch.extraData;
+  // Fields are one part of a complete edit: without any, the part leaves the proposal.
+  if (view.tool === 'propor_edicao_produto' && !Object.keys(patch).length) delete next.alteracoes;
   return next;
 }
 
@@ -337,11 +430,13 @@ export function otherInputKeys(view: ProductProposal, input: Bag): string[] {
     // per-variation data, shown in the variations table.
     ...(view.tool === 'propor_produto' ? ['fotos', 'videos', 'anexos', 'detalhesVariacoes'] : []),
   ]);
-  const source =
-    view.tool === 'propor_alteracao_produto' && object(input.alteracoes) ? input.alteracoes : input;
-  const top =
-    view.tool === 'propor_alteracao_produto'
-      ? Object.keys(input).filter((k) => k !== 'produtoId' && k !== 'alteracoes')
-      : [];
+  const edit = view.tool !== 'propor_produto';
+  const source = edit ? (object(input.alteracoes) ? input.alteracoes : {}) : input;
+  // `EditSummary` lists every part of a complete edit.
+  const shownParts: readonly string[] =
+    view.tool === 'propor_edicao_produto' ? MCP_EDICAO_AREAS : ['alteracoes'];
+  const top = edit
+    ? Object.keys(input).filter((k) => k !== 'produtoId' && !shownParts.includes(k))
+    : [];
   return [...top, ...Object.keys(source).filter((k) => !known.has(k))];
 }

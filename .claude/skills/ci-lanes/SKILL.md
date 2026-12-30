@@ -52,7 +52,7 @@ Everything here exists because of these. None is obvious, all three bite.
 | --- | --- | --- |
 | e2e-cadastros | `E2E gate (cadastros)` | `web`, `functions` |
 | e2e-vendas | `E2E gate (vendas)` | `web`, `functions` |
-| e2e-emulator | `E2E gate (emulator)` | `web`, `functions` |
+| e2e-emulator | `E2E gate (emulator)` | `web`, `functions`, `whatsapp-app`, `migrations` |
 | ci-nfe | `CI gate (nfe)` | `nfe-app`, `integrations-nfe` |
 | ci-freight | `CI gate (freight)` | `melhor-envio-app`, `integrations-freight-br` |
 | ci-mercado-livre | `CI gate (mercado-livre)` | `mercado-livre-app` |
@@ -642,6 +642,81 @@ passthrough args to EVERY matched package, so that shards `@delfrance/schemas`,
 signal. Use `pnpm --filter <pkg> exec vitest run --shard=i/N`, which targets one
 workspace and exits 1 on an unknown package name (unlike `turbo run`, so the
 `--dry=json` guard the other lanes need has no equivalent hazard here).
+
+### Sharding an e2e lane: `e2e-vendas` in two, `e2e-emulator` in four plus a carve-out — measured
+
+Both lanes call `e2e-reusable.yml` once per shard (`shard: i/N`, `run_slot`,
+`slug`, `emulator: true`), each job with its own Emulator Suite, build and
+`next start`. Assertion 5d in `ci-lane-gates.test.js` covers any lane that
+declares a `shard:`: numerators exactly 1..N, identical `projects:`, distinct
+`run_slot` and `slug`, every shard certified by the gate.
+
+`e2e-emulator` was ONE job until 2026-12-29 and the slowest check on every PR.
+Over 8 runs that day:
+
+| | one job |
+| --- | --- |
+| suite job wall | 13.4–22.4 min |
+| Playwright step (264 tests, 4 workers) | 10.7–18.8 min |
+| everything else (container, install, two builds, WhatsApp vitest) | ~3 min |
+| other lanes on the same PR | `CI test` 9.5 min, cadastros 9 min, vendas 7 min |
+
+⚠️ **The runner was already saturated**: total test time (2248–3634 s) divided
+by 4 workers equals the step's wall clock, so a worker bump buys nothing and
+only more runners help. Four was SIMULATED at ~6–9 min; the first real run
+(`52583602002`, one sample) took 10 min 44 s from first job start to gate end,
+with the shard jobs at 4.3 / 4.2 / 6.3 / 9.9 min. That is level with the other
+lanes, not under them, because shard 4 is the long pole (next paragraph). A
+fifth was simulated at ~30 s more. The WhatsApp Firestore suite moved to its
+own job (`WhatsApp Firestore suite (emulator)`, 1.3 min) at the same time.
+
+⚠️ **`--shard` balances by test COUNT, not duration**, and the tail of the
+alphabet is heavy here: `theme-readability.emulator` is 4 tests and 20–25 % of
+all test time. On that first run it was 612 s of shard 4's 1367 s, and three
+serial specs beside it retried (`produto-preco`, `produto-revert`,
+`pedidos-pagamento-reconcile`). So the last shard is the slowest by design, and
+it sets the lane's wall clock: shortening the lane further means moving that
+spec out of the tail, not adding one more shard.
+
+**So that spec has a job of its own: a `grep` carve-out.** `emulator-theme`
+passes `grep: theme-readability.emulator.e2e.spec.ts` and the four shards pass
+the IDENTICAL value as `grep_invert` (both are engine inputs, handed to
+Playwright's flags of the same name; `--grep-invert` applies BEFORE `--shard`).
+Measured on the next run (`52588372256`, one sample):
+
+| job | tests | job wall |
+| --- | --- | --- |
+| `emulator-1..4 / e2e` | 73 / 72 / 61 / 54 | 3.4 / 4.3 / 4.0 / 4.3 min |
+| `emulator-theme / e2e` | 4 | 4.1 min |
+| `WhatsApp Firestore suite (emulator)` | 54 | 1.5 min |
+| **lane, first job start to gate end** | **264** | **4 min 40 s** |
+
+⚠️ **The same pattern on both sides is what makes it a partition**, whatever
+the regex matches: every test either matches it or does not. Two patterns, or a
+sibling job that excludes something no job runs, is a spec that runs NOWHERE
+with every job green. Assertion 5e pins it: one pattern, exactly one `grep` job
+(with no `shard:`), every other job of the same `projects:` carrying that
+`grep_invert`, the pattern naming a spec that exists, and the engine wiring each
+input to its own flag (crossed, the carve-out job runs everything BUT its spec).
+
+⚠️ **The pattern matches the file PATH** (Playwright greps
+"<project> <file> <describe…> <title>"), so renaming the spec means changing
+the pattern in the same PR. Until an older branch merges that, its carve-out job
+fails with "No tests found" — red, never a silent pass. ⚠️ `--list` exits 0 on
+no match; only a real run fails, so do not use `--list` as the proof.
+
+⚠️ The three specs that retried did so again in the carved shard 4, so the theme
+spec was not what made them flaky. Their retries are still the lane's variance.
+
+⚠️ **Never split an e2e lane by adding a Playwright project.** The workflow YAML
+comes from the merge ref and `playwright.config.ts` from the PR head, so a
+`--project=` name newer than a branch fails with "Project(s) not found" on every
+older PR until `main` is merged in. `--project=<existing>` with `--shard=i/N`
+and `--grep` are CLI flags any head understands. Same skew as the scope script above.
+
+⚠️ **A caller that only delegates builds nothing itself**, so it is not a row in
+`functions-region-supplied.test.js`'s `KNOWN_BUILDERS` and has no `container:`
+for the image-pin assertion; the engine carries both.
 
 ### ⚠️ `turbo run <task>` has TWO ways to exit 0 having run nothing — and so does `pnpm`
 

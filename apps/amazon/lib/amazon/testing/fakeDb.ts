@@ -33,6 +33,8 @@
  *  - every write resolves `{ writeTime }`;
  *  - the `{ __increment: n }` sentinel ({@link increment}), APPLIED on write,
  *    because `escreverAviso` writes `deps.increment(1)`;
+ *  - the `{ __arrayUnion: [...] }` sentinel ({@link uniao}), APPLIED on `update`: each
+ *    value not already in the stored array is appended;
  *  - (step 5) `getAll(...refs)` — every snapshot of ONE call shares one
  *    `readTime` and carries its `updateTime`, as the server's consistent
  *    multi-document read does; a ref that is not this fake's throws;
@@ -313,6 +315,19 @@ export function grpc(code: number, message: string): Error {
 /** The increment sentinel this fake applies — pass it as `deps.increment`. */
 export function increment(by: number): unknown {
   return { __increment: by };
+}
+
+/** The array-union sentinel this fake applies on `update`. */
+export function uniao(...valores: string[]): unknown {
+  return { __arrayUnion: valores };
+}
+
+function ehUniao(v: unknown): v is { __arrayUnion: string[] } {
+  return (
+    typeof v === 'object' &&
+    v !== null &&
+    Array.isArray((v as { __arrayUnion?: unknown }).__arrayUnion)
+  );
 }
 
 /**
@@ -1013,6 +1028,14 @@ export class FakeDb {
       if (ehIncremento(valor)) {
         const atual = saida[chave];
         saida[chave] = (typeof atual === 'number' ? atual : 0) + valor.__increment;
+      } else if (ehUniao(valor)) {
+        const atual: unknown = saida[chave];
+        saida[chave] = [
+          ...new Set([
+            ...(Array.isArray(atual) ? (atual as unknown[]) : []),
+            ...valor.__arrayUnion,
+          ]),
+        ];
       } else {
         saida[chave] = clonar(valor);
       }

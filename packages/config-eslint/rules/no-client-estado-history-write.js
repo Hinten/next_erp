@@ -3,8 +3,8 @@
 //
 // Three trails are guarded (see `OWNED_TRAILS`): the two pedido estado trails
 // below, plus the unified field-level `historicoDeModificacoes`, which exists
-// under BOTH `produtos/{id}` and `pedidos/{id}` under one leaf name and is
-// written by the modification-history trigger family. The rule NAME still says
+// under `produtos/{id}`, `pedidos/{id}` and `operacao/{id}` under one leaf name
+// and is written by the modification-history trigger family. The rule NAME still says
 // `estado` because renaming it would churn every eslint config that references
 // it; the table is the source of truth, not the name.
 //
@@ -67,10 +67,11 @@ export const OWNED_TRAILS = [
     owner: 'onPedidoEstadoChanged',
   },
   {
-    // The unified field-level history, on BOTH roots — produto
-    // (`onProdutoChanged` + the two subdoc triggers) and pedido
-    // (`onPedidoEstadoChanged` + `onPagamentoChanged` + `onIncidenteChanged`).
-    // One leaf name, so one row covers both; the owner is named generically
+    // The unified field-level history, on every root — produto
+    // (`onProdutoChanged` + the two subdoc triggers), pedido
+    // (`onPedidoEstadoChanged` + `onPagamentoChanged` + `onIncidenteChanged`) and
+    // operação (`onOperacaoChanged` + `onRegraImpostoChanged`).
+    // One leaf name, so one row covers them all; the owner is named generically
     // because which trigger writes a given row depends on the root.
     subcollection: 'historicoDeModificacoes',
     handles: [
@@ -78,6 +79,8 @@ export const OWNED_TRAILS = [
       'historicoModificacoesCollection',
       'historicoModificacaoPedidoCollection',
       'historicoModificacoesPedidoCollection',
+      'historicoModificacaoOperacaoCollection',
+      'historicoModificacoesOperacaoCollection',
     ],
     owner: 'the modification-history trigger family',
   },
@@ -142,7 +145,7 @@ const rule = {
     docs: {
       description:
         'Never write a server-owned audit trail (pedidos/{id}/historicoEstadoPedido, ' +
-        'pedidos/{id}/historicoFtIni, {produtos|pedidos}/{id}/historicoDeModificacoes) ' +
+        'pedidos/{id}/historicoFtIni, {produtos|pedidos|operacao}/{id}/historicoDeModificacoes) ' +
         'from application code — a Cloud Function trigger owns each one.',
     },
     schema: [],

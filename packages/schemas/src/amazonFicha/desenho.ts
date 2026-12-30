@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PEDEM_MAIS_ITENS, lugaresDoErroAmazon } from './alvos';
 import {
   type CalculadosFichaAmazon,
   type CalculoAmazon,
@@ -6,6 +7,7 @@ import {
   valorCalculadoAmazon,
 } from './calculados';
 import {
+  cabeNoControleAmazon,
   chavesDesconhecidasAmazon,
   ehNossoAmazon,
   parteDoCampoAmazon,
@@ -26,7 +28,7 @@ import {
   SECAO_OUTROS,
   idDoCampoAmazon,
 } from './projecao';
-import type { CaminhoFichaAmazon, ErroFichaAmazon } from './regras';
+import { type CaminhoFichaAmazon, type ErroFichaAmazon, REGRA_FICHA_AMAZON } from './regras';
 import type { AtributoIlegivelAmazon, ValoresFichaAmazon } from './valoresDaFicha';
 
 /**
@@ -144,6 +146,11 @@ export interface AtributoDesenhadoAmazon {
   readonly ilegivel: AtributoIlegivelAmazon | null;
   /** Something is stored under this computed name. It is not shown nor sent: offer to discard it. */
   readonly sobra: boolean;
+  /**
+   * Nothing in the value drawn here. A value only in another language is not nothing. Of a computed
+   * one: the caller did not give its value, which may still be sent.
+   */
+  readonly vazio: boolean;
   readonly recolhido: boolean;
   /** Never empty. */
   readonly pecas: readonly PecaFichaAmazon[];
@@ -177,34 +184,27 @@ interface Apontados {
   readonly lugares: ReadonlySet<string>;
   /** The keys a `required` misses. */
   readonly faltando: ReadonlySet<string>;
+  /** The lists that need one more item. */
+  readonly pedemMais: ReadonlySet<string>;
 }
 
 function lerErros(erros: readonly ErroFichaAmazon[]): Apontados {
   const atributos = new Set<string>();
   const lugares = new Set<string>();
   const faltando = new Set<string>();
-  const apontar = (caminho: CaminhoFichaAmazon): void => {
-    for (let ate = caminho.length; ate > 0; ate -= 1) {
-      lugares.add(idDoCampoAmazon(caminho.slice(0, ate)));
-    }
-  };
+  const pedemMais = new Set<string>();
   for (const erro of erros) {
-    const { caminho, parametros } = erro;
+    if (PEDEM_MAIS_ITENS.has(erro.regra)) pedemMais.add(idDoCampoAmazon(erro.caminho));
     erro.atributos.forEach((atributo) => atributos.add(atributo));
-    apontar(caminho);
-    if (typeof parametros.faltando === 'string') {
-      const falta = [...caminho, parametros.faltando];
-      apontar(falta);
-      faltando.add(idDoCampoAmazon(falta));
-    }
-    // "Fill in one of these": each of them is a place to go.
-    if (Array.isArray(parametros.alternativas)) {
-      for (const chave of (parametros.alternativas as readonly string[][]).flat()) {
-        apontar([...caminho, chave]);
+    for (const lugar of lugaresDoErroAmazon(erro)) {
+      atributos.add(String(lugar[0]));
+      for (let ate = lugar.length; ate > 0; ate -= 1) {
+        lugares.add(idDoCampoAmazon(lugar.slice(0, ate)));
       }
+      if (erro.regra === REGRA_FICHA_AMAZON.required) faltando.add(idDoCampoAmazon(lugar));
     }
   }
-  return { atributos, lugares, faltando };
+  return { atributos, lugares, faltando, pedemMais };
 }
 
 /* ------------------------------------- one field ------------------------------------ */
@@ -299,7 +299,7 @@ function semDescricao(chave: string, motivo: MotivoJsonFichaAmazon): NoFolhaAmaz
 }
 
 /** Only some `required` knows this name. */
-function ehSemEsquema(no: NoFichaAmazon | undefined): boolean {
+export function ehSemEsquemaAmazon(no: NoFichaAmazon | undefined): boolean {
   const controle = no?.tipo === 'folha' ? no.controle : null;
   return controle?.tipo === 'json' && controle.motivo === M.semEsquema;
 }
@@ -310,11 +310,20 @@ function todosRecolhidos(pecas: readonly PecaFichaAmazon[]): boolean {
   return camposDoDesenhoAmazon(pecas).every((dele) => dele.recolhido);
 }
 
+/** Is every field that is open one a person cannot type in? */
+function semOndeDigitar(pecas: readonly PecaFichaAmazon[]): boolean {
+  return camposDoDesenhoAmazon(pecas).every(
+    ({ recolhido, situacao }) => recolhido || situacao === S.travado || situacao === S.indisponivel,
+  );
+}
+
 function desenhar(traco: Traco, no: NoFichaAmazon, onde: Onde): readonly PecaFichaAmazon[] {
   const pecas = desenharComo(traco, no, onde);
-  const pedido = onde.exigido || traco.apontados.lugares.has(idDoCampoAmazon(onde.caminho));
-  // Asked for, or wrong, and Amazon hides everything in it: open, or there is nowhere to answer.
-  const abrir = traco.recolher && pedido && todosRecolhidos(pecas);
+  const falta = onde.exigido && vazioFichaAmazon(no, onde.valor);
+  const pedido = falta || traco.apontados.lugares.has(idDoCampoAmazon(onde.caminho));
+  // Asked for, or wrong, and Amazon hides everything a person can type in: open, or there is nowhere
+  // to answer.
+  const abrir = traco.recolher && pedido && semOndeDigitar(pecas);
   return abrir ? desenharComo({ ...traco, recolher: false }, no, onde) : pecas;
 }
 
@@ -332,7 +341,7 @@ function desenharComo(traco: Traco, no: NoFichaAmazon, onde: Onde): readonly Pec
 function desenharGrupo(traco: Traco, no: NoGrupoAmazon, onde: Onde): readonly PecaFichaAmazon[] {
   const { valor, caminho } = onde;
   const temValor = !vazioFichaAmazon(no, valor);
-  const descritos = no.campos.filter((filho) => !ehSemEsquema(filho));
+  const descritos = no.campos.filter((filho) => !ehSemEsquemaAmazon(filho));
   const exigido = (filho: NoFichaAmazon): boolean => {
     if (traco.apontados.faltando.has(idDoCampoAmazon([...caminho, filho.chave ?? '']))) return true;
     if (filho.exigidoPeloPai) return temValor || onde.exigido;
@@ -341,8 +350,8 @@ function desenharGrupo(traco: Traco, no: NoGrupoAmazon, onde: Onde): readonly Pe
   };
 
   const pecas: PecaFichaAmazon[] = [];
-  const parte = parteDoCampoAmazon(no, valor);
-  if (no.controle && numeroCabe(parte)) {
+  if (no.controle && cabeNoControleAmazon(valor)) {
+    const parte = parteDoCampoAmazon(no, valor);
     const algum = onde.exigido || no.campos.some(exigido);
     pecas.push(campo(traco, no, no.controle, { ...onde, valor: parte, exigido: algum }));
   } else {
@@ -371,18 +380,13 @@ function desenharGrupo(traco: Traco, no: NoGrupoAmazon, onde: Onde): readonly Pe
   return pecas;
 }
 
-/** Can the one control show this number? Else the number and the unit are two fields. */
-function numeroCabe(parte: unknown): boolean {
-  const numero = lerPropria(parte, 'value');
-  return ausente(numero) || typeof numero === 'number';
-}
-
 function desenharLista(traco: Traco, no: NoListaAmazon, onde: Onde): ListaDesenhadaAmazon {
   const { caminho } = onde;
   const itens: readonly unknown[] = Array.isArray(onde.valor) ? onde.valor : [];
   const mantidas: { readonly caminho: CaminhoFichaAmazon; readonly valor: unknown }[] = [];
   const linhas: LinhaDesenhadaAmazon[] = [];
   const vazia = vazioFichaAmazon(no, onde.valor);
+  const pedeMais = traco.apontados.pedemMais.has(idDoCampoAmazon(caminho));
   const comValor = itens.findIndex(
     (item) => ehNossoAmazon(no.item, item) && !vazioFichaAmazon(no.item, item),
   );
@@ -390,11 +394,13 @@ function desenharLista(traco: Traco, no: NoListaAmazon, onde: Onde): ListaDesenh
     const aqui = [...caminho, indice];
     // A required list needs one value: in the row that has it, or in the first when none has.
     const exigido = onde.exigido && (vazia ? linhas.length === 0 : indice === comValor);
-    linhas.push({
-      caminho: aqui,
-      nova,
-      pecas: desenhar(traco, no.item, { valor, caminho: aqui, exigido }),
-    });
+    const daLinha = { valor, caminho: aqui, exigido };
+    let pecas = desenhar(traco, no.item, daLinha);
+    // One more item goes in a blank row, so that row is open too.
+    if (pedeMais && vazioFichaAmazon(no.item, valor) && semOndeDigitar(pecas)) {
+      pecas = desenhar({ ...traco, recolher: false }, no.item, daLinha);
+    }
+    linhas.push({ caminho: aqui, nova, pecas });
   };
   let ultima: unknown;
   itens.forEach((item, i) => {
@@ -460,11 +466,17 @@ function valoresAoVivo(no: NoFichaAmazon, valor: unknown): Traco['aoVivo'] {
     );
   };
   let restam: string[] | null = null;
+  /** A field can be drawn twice, the second time to open what is folded: the answer is the same. */
+  const ditas = new Map<string, boolean>();
   return (caminho, dele) => {
+    const id = idDoCampoAmazon(caminho);
+    const dita = ditas.get(id);
+    if (dita !== undefined) return dita;
     // Most attributes never lock, so most never pay for this.
     restam ??= listar();
     const achado = restam.indexOf(textoDe(caminho, dele));
     if (achado >= 0) restam.splice(achado, 1);
+    ditas.set(id, achado >= 0);
     return achado >= 0;
   };
 }
@@ -492,6 +504,7 @@ export function desenharFichaAmazon(
         : valorCalculadoAmazon(calculados, atributo);
     const guardado = guardados.has(atributo);
     const sobra = calculo !== null && guardado;
+    const vazio = vazioFichaAmazon(no, valor);
     const semProblema = !apontados.atributos.has(atributo) && !comProblema.has(atributo);
     const semNo = guardado ? S.removido : S.indisponivel;
 
@@ -513,16 +526,19 @@ export function desenharFichaAmazon(
       obrigatorio === null &&
       ilegivel === null &&
       !sobra &&
-      vazioFichaAmazon(no, valor);
+      vazio;
     // Open, with every field folded, it would be a title with nothing under it.
     if (!recolhido && fechado) pecas = pecasDele(false);
     const { titulo, ajuda } = no;
-    return { atributo, titulo, ajuda, calculo, obrigatorio, ilegivel, sobra, recolhido, pecas };
+    return {
+      ...{ atributo, titulo, ajuda, calculo, obrigatorio, ilegivel },
+      ...{ sobra, vazio, recolhido, pecas },
+    };
   };
 
   /** A name only some `required` knows says nothing while nobody asks for it. */
   const aparece = (atributo: string): boolean => {
-    const semEsquema = ehSemEsquema(projecao.atributos.get(atributo));
+    const semEsquema = ehSemEsquemaAmazon(projecao.atributos.get(atributo));
     return !semEsquema || citados.has(atributo) || comProblema.has(atributo);
   };
 

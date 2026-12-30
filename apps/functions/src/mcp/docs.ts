@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
-import { medidasPadraoOmitidas } from '@delfrance/schemas';
+import { medidasPadraoOmitidas, type McpEdicaoArea } from '@delfrance/schemas';
 import type { Tool } from './types';
 
 /**
@@ -172,6 +172,35 @@ const perTool: Record<string, string> = {
     'Índice da guia dentro das guias da conta. Exige integracaoId. Omita para conferir todas as guias.',
   'propor_alteracao_produto:alteracoes':
     'Somente os campos a mudar no produto pai. Campos ausentes ficam como estão.',
+  'propor_edicao_produto:produtoId': 'ID do produto pai, de buscar_produtos ou obter_produto.',
+  'propor_edicao_produto:alteracoes':
+    'Campos a mudar no produto pai, como em propor_alteracao_produto. Só os que mudam.',
+  'propor_edicao_produto:variacoes':
+    'Nome, SKU, GTIN e código no fornecedor de variações existentes, e a ordem delas, como em propor_alteracao_variacoes.',
+  'propor_edicao_produto:variacoes.ordem':
+    'IDs de todas as variações que já existem, na nova ordem. As criadas em novasVariacoes entram no fim, na ordem das opções.',
+  'propor_edicao_produto:novasVariacoes':
+    'Combinações a criar, como em propor_variacoes: liste também todas as opções já existentes. As novas nascem com o nome, o peso e as medidas que esta mesma proposta deixa no pai. Não vale para um produto que já é kit.',
+  'propor_edicao_produto:kit':
+    'Composição completa do kit, como em propor_kit, com uma receita por variação, inclusive as criadas em novasVariacoes.',
+  'propor_edicao_produto:kit.variacoes[].produtoId':
+    'ID de uma variação que já existe. Para uma variação criada em novasVariacoes, use opcoes.',
+  'propor_edicao_produto:kit.variacoes[].opcoes':
+    'A variação criada em novasVariacoes nesta mesma proposta, pelas opções que a formam: uma de cada grupo.',
+  'propor_edicao_produto:kit.variacoes[].opcoes[].grupoId':
+    'ID do grupo da opção, como em novasVariacoes.',
+  'propor_edicao_produto:kit.variacoes[].opcoes[].varianteId':
+    'ID da opção dentro do grupo, como em novasVariacoes.',
+  'propor_edicao_produto:tabelaMedidas':
+    'Tabela de medidas a associar, como em propor_vinculo_tabela. Precisa cobrir também as variações criadas em novasVariacoes.',
+  'propor_edicao_produto:fotos':
+    'Fotos a incluir, tirar, ordenar ou restaurar, como em organizar_fotos. Envie o arranjo final de uma vez.',
+  'propor_edicao_produto:videos':
+    'Vídeos a incluir, remover ou ordenar, como em organizar_midia. Remover exclui o arquivo e exige confirmação do operador.',
+  'propor_edicao_produto:anexos':
+    'Anexos a incluir, remover ou ordenar, como em organizar_midia. Remover exclui o arquivo e exige confirmação do operador.',
+  'propor_edicao_produto:precos':
+    'Aumentos de preço deste produto, um item por lista. Cada lista aparece uma única vez.',
   'propor_alteracao_variacoes:variacoes':
     'Variações a editar, uma por item, identificadas pelo ID (obter_produto em variacoes[].produtoId). Envie só os campos que mudam.',
   'propor_alteracao_variacoes:variacoes[].produtoId': 'ID da variação (produto filho).',
@@ -253,6 +282,17 @@ const perTool: Record<string, string> = {
   'propor_produto:anexos[].uploadId': 'ID do envio privado do anexo, de preparar_envios.',
   'consultar_proposta:id':
     'ID da proposta, devolvido pela ferramenta que a criou ou por listar_propostas.',
+  'juntar_propostas:propostas':
+    'As propostas a unir, todas do mesmo produto existente e ainda não decididas. Obtenha em listar_propostas ou em propostasPendentesMesmoProduto.',
+  'juntar_propostas:propostas[].id': 'ID da proposta original.',
+  'juntar_propostas:propostas[].revision':
+    'Revisão atual da proposta original. Se mudou, consulte de novo.',
+  'juntar_propostas:ajustes':
+    'O valor final de cada campo em conflito, no formato de propor_edicao_produto (sem produtoId). Vale mais que o das propostas. Um kit, uma tabela, novasVariacoes, fotos, videos e anexos são substituídos inteiros; dados do produto e das variações, por campo; preços, por lista.',
+  'juntar_propostas:descartar':
+    'Campos das propostas que não devem ser alterados, com o nome mostrado em conflitos: por exemplo alteracoes.nome, variacoes.<id>.sku, precos.<listaId>, ou uma parte inteira, como fotos.',
+  'juntar_propostas:motivo':
+    'Como você resolveu os conflitos, em uma ou duas frases, para o operador.',
   'retirar_proposta:id': 'ID da proposta a retirar. Só propostas suas ainda não decididas.',
   'retirar_proposta:revision':
     'Revisão atual da proposta, de consultar_proposta ou listar_propostas. Se mudou, consulte de novo.',
@@ -263,10 +303,31 @@ const perTool: Record<string, string> = {
 const object = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** Each part of `propor_edicao_produto` takes the input of one tool, so it reads that tool's docs. */
+const PARTE: Record<McpEdicaoArea, string> = {
+  novasVariacoes: 'propor_variacoes',
+  kit: 'propor_kit',
+  variacoes: 'propor_alteracao_variacoes',
+  alteracoes: 'propor_alteracao_produto',
+  tabelaMedidas: 'propor_vinculo_tabela',
+  fotos: 'organizar_fotos',
+  videos: 'organizar_midia',
+  anexos: 'organizar_midia',
+  precos: 'propor_precos',
+};
+
 /** The description for one input path of a tool, or undefined. */
-export function fieldDoc(tool: string, path: string) {
+export function fieldDoc(tool: string, path: string): string | undefined {
   const own = perTool[tool + ':' + path];
   if (own) return own;
+  if (tool === 'juntar_propostas' && path.startsWith('ajustes.'))
+    return fieldDoc('propor_edicao_produto', path.slice('ajustes.'.length));
+  if (tool === 'propor_edicao_produto') {
+    const [parte = '', ...resto] = path.split('.');
+    const area = parte.replace('[]', '');
+    if (resto.length && Object.hasOwn(PARTE, area))
+      return fieldDoc(PARTE[area as McpEdicaoArea], area === 'alteracoes' ? path : resto.join('.'));
+  }
   const plain = tool === 'propor_alteracao_produto' ? path.replace(/^alteracoes\./, '') : path;
   return Object.hasOwn(shared, plain) ? shared[plain] : undefined;
 }
@@ -316,7 +377,19 @@ Uma recusa lista todos os problemas encontrados: corrija todos antes de repetir.
 - Use retirar_proposta (id, revisão atual e motivo) só para desistir de uma proposta sem criar outra.
 - Reutilize um requestId só para repetir exatamente a mesma chamada (por exemplo, depois de uma falha de rede). Com outros dados ele é recusado.
 - Se a resposta trouxer propostasPendentesMesmoSku, retire com retirar_proposta as antigas que a nova substitui.
+- Se a resposta trouxer propostasPendentesMesmoProduto, há mais de uma proposta sua para o mesmo produto: una todas com juntar_propostas, citando id e revision de cada uma.
 - Uma proposta aprovada, aplicada ou em envio não pode ser retirada, nem um conflict que surgiu depois da aprovação (o operador resolve). Para desfazer o efeito, proponha uma nova alteração.
+
+## Produto existente
+- Se o pedido muda mais de uma parte do mesmo produto, faça um único propor_edicao_produto com todas elas: alteracoes (dados do pai), variacoes, novasVariacoes, kit, tabelaMedidas, fotos, videos, anexos e precos. O operador revisa e aprova uma vez, e tudo é aplicado junto.
+- Não crie uma proposta para cada parte: cada aprovação muda o cadastro, e as outras propostas do mesmo produto passam a conflict.
+- Cada parte aceita os mesmos campos da ferramenta que faz só aquilo (propor_alteracao_produto, propor_alteracao_variacoes, propor_variacoes, propor_kit, propor_vinculo_tabela, organizar_fotos, organizar_midia, propor_precos). Use essas ferramentas quando o pedido é só uma parte.
+- As partes são aplicadas em ordem fixa e cada uma considera as anteriores: um preço recalculado usa o custo novo, uma foto pode citar uma opção criada em novasVariacoes, e um kit criado aqui não aceita custo, peso nem medidas em alteracoes.
+- Para transformar um produto em kit com variações, envie novasVariacoes e kit juntos: em kit.variacoes, cite as variações novas pelas opções (opcoes) e as existentes pelo produtoId.
+- Para corrigir uma edição, envie a edição completa de novo, com substitui.
+- Já criou várias propostas para o mesmo produto? Una-as com juntar_propostas (2 a 10, com id e revision). Os dados vêm das propostas guardadas e campos diferentes são unidos sozinhos.
+- Se a resposta for criada: false, nada mudou. Para cada item de conflitos, compare as opções (proposta null é o valor atual do cadastro), decida pelo pedido do operador e pelas fontes, e repita a chamada com o valor em ajustes ou o campo em descartar. Só pergunte ao operador quando as fontes não resolverem.
+- Fotos, vídeos e anexos usam posições. Se duas propostas mexem neles, ou se a galeria mudou, confira com obter_produto e envie em ajustes o arranjo final completo: todos os uploadIds, remover, restaurar e order.
 
 ## Produto novo
 - Coloque tudo o que já sabe no primeiro propor_produto: nome, SKU (se houver; senão o ERP gera), descrição e marca (extraData), categoria, medidas, custo, listas de preço, variações, nome, SKU, GTIN e código no fornecedor de cada variação (detalhesVariacoes), a tabela de medidas (tabelaMedidas), e as fotos, vídeos e anexos (fotos, videos, anexos).
