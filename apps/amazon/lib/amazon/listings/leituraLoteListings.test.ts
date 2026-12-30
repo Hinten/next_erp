@@ -571,6 +571,21 @@ describe('★ the caller’s own map (`decididos`): what was read before a failu
     expect([...decididos.keys()]).toEqual(skus.slice(0, 20));
   });
 
+  it('★ a failure leaves out even a SKU no call can carry; NEAR-MISS: a whole read decides it', async () => {
+    const semChamada = 'Z,/9';
+    const c = cenario();
+    const [a] = varios(c, 1) as [string];
+    c.omitidos.add(a);
+    c.falhas.set(a, 429);
+    const decididos = mapa();
+    await expect(c.ler([a, semChamada], { decididos })).rejects.toBeInstanceOf(AmazonThrottleError);
+    expect(decididos.size).toBe(0);
+    c.falhas.clear();
+    expect(doSku(completa(await c.ler([a, semChamada])), semChamada)).toEqual({
+      tipo: 'sem-caminho',
+    });
+  });
+
   it('a read cut by its deadline answers that very map too', async () => {
     const c = cenario();
     const decididos = mapa();
