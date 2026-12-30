@@ -80,6 +80,21 @@ export const processShopeePriceSync = onTaskDispatched(
     // either name breaks one of the two legs invisibly.
     ...tasksInvokerOptions(),
     secrets: ['SHOPEE_PARTNER_ID', 'SHOPEE_PARTNER_KEY'],
+    // 1/3 vCPU instead of the gen2 default of one. Cloud Run bills the CPU it
+    // ALLOCATES while a request runs, and a dispatch mostly waits — on Shopee,
+    // on Firestore and on the sender's own pacing. In the 2026-12-29 full send
+    // this function used 12–17 % of one vCPU (p50–p99) and billed 1,115
+    // vCPU-seconds. Fractional CPU requires `concurrency: 1`, which costs
+    // nothing here: the queue below already dispatches one task at a time.
+    //
+    // ⚠️ `gcf_gen1` DERIVES the CPU from the memory: 1/3 at 512 MiB, 1/6 at
+    // 256. 1/6 is BELOW what the job used, so `memory` is pinned here beside it
+    // and does not follow the codebase default (`options.ts`, #2194): lowering
+    // that default must not halve this function's CPU without anyone deciding
+    // it. Measurements: `functions/DEPLOY.md`, "Fractional CPU".
+    cpu: 'gcf_gen1',
+    concurrency: 1,
+    memory: '512MiB',
     // ⚠️ 300 — the mass import's number, and NOT the 540 of Mercado Livre's
     // price queue. The drain is sized to it rather than the other way round:
     // `itensPorDespachoPreco()` listings (default 10; one of more than 50
