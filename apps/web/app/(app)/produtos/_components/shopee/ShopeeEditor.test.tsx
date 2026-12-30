@@ -1519,7 +1519,6 @@ function reverificado(extra: Partial<RespostaReverificarShopee> = {}): RespostaR
     violacoes: [],
     violacoesLidas: true,
     modelos: null,
-    avisoResolvido: false,
     avisoReceitaKit: null,
     ...extra,
   };

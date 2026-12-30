@@ -4,10 +4,10 @@
  * `{ integracaoId, produtoId, linkDocId? }`. Requires `PERM.integracao.write`.
  *
  * It is the manual twin of the violation push: the same read-back, the same
- * violation pull, the same child-model sync, the same aviso resolution — so an
+ * violation pull, the same child-model sync — so an
  * operator who never received a delivery (a lost push, a subscription that was
  * off) can still bring the ERP's reading up to date, and one who fixed the
- * listing at Seller Centre can close the aviso from here.
+ * listing at Seller Centre can close its row in `problemasAnuncio` from here.
  *
  * ## ⚠️ Both 4xx bodies are built in THIS file, not by an error class
  *
@@ -28,8 +28,7 @@
  * ask about yet · everything else through `shopeeErrorResponse`.
  *
  * ⚠️ A listing Shopee no longer has is NOT an error here — it comes back 200
- * with the `removido` verdict, which is what lets the link be marked and the
- * aviso closed.
+ * with the `removido` verdict, which is what lets the link be marked.
  */
 import { NextResponse } from 'next/server';
 import { FieldValue } from 'firebase-admin/firestore';
@@ -64,7 +63,7 @@ export async function POST(req: Request): Promise<NextResponse> {
   const { integracaoId, produtoId, linkDocId } = corpo.valor;
 
   // ONE clock read, handed down: the read-back stamp, the violation-reading
-  // stamp and any aviso this run closes all carry the same instant.
+  // stamp and any recipe aviso this run closes all carry the same instant.
   const nowMs = Date.now();
 
   try {
@@ -131,7 +130,8 @@ export async function POST(req: Request): Promise<NextResponse> {
               atualizados: res.modelos.atualizados,
               ausentes: res.modelos.ausentes,
             },
-      avisoResolvido: res.avisoResolvido,
+      // Constant: tabs still on an older web version REQUIRE the key.
+      avisoResolvido: false,
       avisoReceitaKit: res.avisoReceitaKit,
       chamadasShopee: res.chamadasShopee,
     });

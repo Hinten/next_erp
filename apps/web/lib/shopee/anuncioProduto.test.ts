@@ -588,7 +588,6 @@ describe('resumoDaReverificacaoShopee', () => {
     violacoes: [],
     violacoesLidas: true,
     modelos: null,
-    avisoResolvido: false,
     avisoReceitaKit: null,
     ...extra,
   });

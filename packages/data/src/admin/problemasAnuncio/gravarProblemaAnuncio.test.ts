@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Firestore } from 'firebase-admin/firestore';
 import {
   EFEITO_PROBLEMA_ANUNCIO,
+  SITUACAO_PROBLEMA_ANUNCIO,
   assinaturaDoProblema,
   idProblemaAnuncio,
   type ConteudoProblemaAnuncio,
@@ -103,6 +104,17 @@ describe('gravarProblemaAnuncio', () => {
     });
     expect(await observar(db, problema(), 2_000)).toBe('inalterado');
     expect(estado.escritas).toBe(1);
+  });
+
+  it('losing a link closes only the row that link owns', async () => {
+    const { db, linha } = fakeDb();
+    await observar(db, problema(), 1_000);
+    const antigo = { ...DONO, linkDocId: 'link-0' };
+    expect(await observar(db, { tipo: 'desvinculado' }, 2_000, antigo)).toBe('inalterado');
+    const outroProduto = { ...DONO, produtoId: 'p0' };
+    expect(await observar(db, { tipo: 'desvinculado' }, 2_000, outroProduto)).toBe('inalterado');
+    expect(linha()?.situacao).toBe(SITUACAO_PROBLEMA_ANUNCIO.aberto);
+    expect(await observar(db, { tipo: 'desvinculado' }, 3_000)).toBe('resolvido');
   });
 
   it('a changed problem updates the row without moving detectadoEm', async () => {

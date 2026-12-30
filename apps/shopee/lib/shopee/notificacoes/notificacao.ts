@@ -542,7 +542,7 @@ export function dedupKeyOf(p: ShopeeNotificationPayload): string | null {
  * | `ack`   | nothing | recognised, and there is genuinely nothing to do |
  * | `pedido`| a pedido | the order import (step 5) — code 3, the only one |
  * | `frete` | one pedido | the shipment merge (step 7) — codes 4, 30 and 47 |
- * | `anuncio`| one link doc + maybe an aviso | the violation / scheduled-publish handlers (step 11) — codes 16 and 27 |
+ * | `anuncio`| one link doc | the violation / scheduled-publish handlers (step 11) — codes 16 and 27 |
  * | `devolucao`| one incidente + maybe an aviso | the return import (step 17) — code 29 |
  * | `parado`| one doc | data-bearing, and no built step handles it (24/25 have no owning step at all) |
  *
@@ -843,8 +843,6 @@ export type ShopeeProcessOutcome =
       estadoAnuncio: EstadoAnuncioShopee;
       /** A COUNT, never a body — the violation rows this delivery recorded. */
       violacoes: number;
-      /** A TRANSITION: `true` only when a row was OPEN and this delivery closed it. */
-      avisoResolvido: boolean;
       detail: string;
     }
   /**
@@ -1809,8 +1807,7 @@ export async function processNotificationPayload(
         nowMs,
         diagnostico: alvo.diagnostico,
         // ⚠️ The ENVELOPE's clock, ALREADY milliseconds (`parseNotificationBody`
-        // converts once), passed VERBATIM — `null` included. The handler is what
-        // decides to OMIT the aviso key rather than reset a watermark with it.
+        // converts once), passed VERBATIM — `null` included. Logged only.
         carimboMs: payload.timestamp,
         detalhesDoPush: {
           status: detalhesDeStatus(dados),
@@ -1861,7 +1858,6 @@ export async function processNotificationPayload(
       produtoId: resultado.produtoId,
       estadoAnuncio: resultado.estadoAnuncio,
       violacoes: resultado.violacoes,
-      avisoResolvido: resultado.avisoResolvido,
       detail: resultado.detail,
     };
   }

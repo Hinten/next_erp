@@ -65,8 +65,8 @@ The families are the seam, not a filing convention.
 - **The lifecycle** — `pausarAnuncio.ts` (pause / re-list over a selection) and
   `reverificarAnuncio.ts` (what the listing really is, right now).
 - **The push arm and the surfaces** — `pushAnuncio.ts` (the codes-16/27
-  handlers), `avisoAnuncio.ts` (the `anuncioComViolacao` producer and its
-  resolver), `corpoPublicacao.ts` (the three routes' body readers),
+  handlers), `problemaDoAnuncio.ts` (the listing's `problemasAnuncio` row, called
+  by the link trigger), `corpoPublicacao.ts` (the three routes' body readers),
   `publicarShopee.ts` (step 19, PR 7: the ONE entry point the publish route and
   the CLI call — the dispatcher, then step 11's `publicarAnuncioShopee` or the
   kit arms, plus `ensaiarPublicacaoShopee`, the dry run's half, so the dry run
@@ -2563,9 +2563,7 @@ the receiver route's own bundle, and a test bans it.
 The handler re-reads `get_item_base_info` and **never writes a status from the
 push body** — the body is a POINTER. Call budget: code 16 spends 2 calls (1 with
 no link, 1 when the listing is gone), code 27 spends 1. `violacao` WINS over
-`deboost` when a delivery carries both, because the motivo picks the operator's
-REMEDY and labelling a takedown "rebaixamento na busca" sends them to the wrong
-screen. An unmapped shop **DEFERS** (C25) with the shared unprefixed
+`deboost` when a delivery carries both: the listing is dead, not demoted. An unmapped shop **DEFERS** (C25) with the shared unprefixed
 `sem-conta` template — never an ack, because acking a delivery for a shop we
 cannot resolve discards it; `ignorado-sem-vinculo` PARKS, naming the item.
 
@@ -2577,13 +2575,9 @@ Firestore and every log line — and returns `{ violacoes, descartadas }` so the
 discard count cannot be recovered wrongly later. `fix_deadline_time` and
 `update_time` come out in MILLISECONDS, already floored at 2020-01-01.
 
-The aviso `anuncioComViolacao` has ONE producer and FOUR resolvers (the code-16
-handler, the re-verify, the publish read-back, and the `removido` arm), all
-computing the same key through `chaveAnuncioComViolacao`. `params` never carries
-`violation_reason` or `suggestion` — both are in `redact.ts`'s denylist, with
-`violation_type` and `fail_error` the safe fields — and `params.prazo` is
-OMITTED because the deadline rides the microsecond FIELD instead. The resolver
-answers a TRANSITION, which is what an `avisoResolvido` counter counts.
+None of these paths writes an aviso. They store what they read on the link, and
+`problemaDoAnuncio.ts` turns that into the listing's `problemasAnuncio` row from
+the link trigger, so a new writer needs no call of its own.
 
 ⚠️ **O4 (probe-measured).** `get_item_violation_info`'s live SUCCESS body has
 **no `error` key** at all, so a strict envelope parse failed the whole call

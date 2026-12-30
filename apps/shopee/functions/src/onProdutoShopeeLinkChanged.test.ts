@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ESTADO_ANUNCIO_SHOPEE } from '@delfrance/schemas';
+import {
+  CANAL_PROBLEMA_ANUNCIO,
+  EFEITO_PROBLEMA_ANUNCIO,
+  ESTADO_ANUNCIO_SHOPEE,
+  SITUACAO_PROBLEMA_ANUNCIO,
+  idProblemaAnuncio,
+} from '@delfrance/schemas';
 
 import { FakeDb, asDb } from '../../lib/shopee/testing/fakeDb';
 
@@ -226,6 +232,77 @@ describe('onProdutoShopeeLinkChanged', () => {
     expect(admin.getDb).not.toHaveBeenCalled();
     expect(core.adicionarConta).not.toHaveBeenCalled();
     expect(core.removerContaSeOrfa).not.toHaveBeenCalled();
+  });
+
+  describe('a linha em problemasAnuncio', () => {
+    const LINK_PATH = `produtos/${PRODUTO}/prodshopee/${LINK}`;
+    const linha = (itemId = ITEM_ID) =>
+      db.store[
+        `problemasAnuncio/${idProblemaAnuncio({
+          canal: CANAL_PROBLEMA_ANUNCIO.shopee,
+          contaId: CONTA,
+          anuncioId: String(itemId),
+        })}`
+      ]?.data;
+    const banido = (over: Record<string, unknown> = {}) =>
+      link({
+        estadoAnuncio: ESTADO_ANUNCIO_SHOPEE.banido,
+        violations: [{ kind: 'status', violation_type: 'Spam' }],
+        ...over,
+      });
+    async function escrever(
+      antes: Record<string, unknown> | null,
+      depois: Record<string, unknown> | null,
+    ) {
+      if (depois === null) delete db.store[LINK_PATH];
+      else db.seed(LINK_PATH, depois);
+      await run(antes, depois);
+    }
+
+    it('banido abre a linha do item; em revisão a mantém; de volta ao ar a resolve', async () => {
+      await escrever(link(), banido());
+      expect(linha()).toMatchObject({
+        situacao: SITUACAO_PROBLEMA_ANUNCIO.aberto,
+        efeito: EFEITO_PROBLEMA_ANUNCIO.parado,
+        codigos: ['Spam'],
+        produtoId: PRODUTO,
+        linkDocId: LINK,
+      });
+
+      const emRevisao = link({ estadoAnuncio: ESTADO_ANUNCIO_SHOPEE.emRevisao });
+      await escrever(banido(), emRevisao);
+      expect(linha()).toMatchObject({
+        situacao: SITUACAO_PROBLEMA_ANUNCIO.aberto,
+        emAnalise: true,
+      });
+
+      await escrever(emRevisao, link());
+      expect(linha()?.situacao).toBe(SITUACAO_PROBLEMA_ANUNCIO.resolvido);
+    });
+
+    it('um vínculo apagado resolve a linha', async () => {
+      await escrever(null, banido());
+      await escrever(banido(), null);
+      expect(linha()?.situacao).toBe(SITUACAO_PROBLEMA_ANUNCIO.resolvido);
+    });
+
+    it('um anúncio recriado com outro item_id é outra linha', async () => {
+      await escrever(null, banido());
+      await escrever(banido(), link({ item_id: ITEM_ID + 1 }));
+      expect(linha()?.situacao).toBe(SITUACAO_PROBLEMA_ANUNCIO.resolvido);
+      expect(linha(ITEM_ID + 1)).toBeUndefined();
+    });
+
+    it('um evento atrasado de um anúncio já recuperado não abre nada', async () => {
+      db.seed(LINK_PATH, link());
+      await run(link(), banido());
+      expect(linha()).toBeUndefined();
+    });
+
+    it('uma reescrita do mesmo problema NÃO chama getDb', async () => {
+      await run(banido(), banido({ ultimaModificacao: 1_757_000_000_000 }));
+      expect(admin.getDb).not.toHaveBeenCalled();
+    });
   });
 
   it('um evento sem data nenhuma é um no-op silencioso', async () => {

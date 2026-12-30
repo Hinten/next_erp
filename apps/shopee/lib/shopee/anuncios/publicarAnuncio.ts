@@ -169,7 +169,6 @@ import { lerMarcasCached, type ShopeeTaxonomiaCtx } from '../taxonomia/cache';
 import { ehFolha } from '../taxonomia/categorias';
 import { projetarAtributos, type AtributosProjetados } from '../taxonomia/dto';
 import { lerLimitesDeItem, type LimitesDeItemLidos } from '../taxonomia/limites';
-import { MOTIVO_RESOLUCAO_ANUNCIO, resolverAvisoDeAnuncio } from './avisoAnuncio';
 import {
   ESPERA_APOS_ADD_ITEM_MS,
   FRASE_TAX_INFO_INCOMPLETO,
@@ -448,8 +447,6 @@ export interface ResultadoPublicacao {
   readonly taxInfoOmitido: MotivoTaxInfoOmitido | null;
   /** Which re-list door worked; `null` when the dance was not planned. */
   readonly relistagem: OrdemDeRelistagem | null;
-  /** `true` only when a violation aviso was OPEN and this publish closed it. */
-  readonly avisoResolvido: boolean;
   /** `false` when the read-back could not find the listing (eventual consistency). */
   readonly leituraDeVolta: boolean;
   /** The size chart this publish sent, and what the read-back echoed (step 18). */
@@ -2190,11 +2187,10 @@ export async function aplicarPublicacao(
     const leitura = await lerDeVolta(deps, itemId);
     chamadasShopee += leitura.chamadas;
 
-    /* ---- (11) write-back #2 + the aviso resolver. ----------------------- */
+    /* ---- (11) write-back #2. ----------------------- */
     let estadoAnuncio: EstadoAnuncioShopee | null = null;
     let itemStatus: string | null = null;
     let deboost = false;
-    let avisoResolvido = false;
     if (leitura.item !== null) {
       itemStatus = itemStatusDe(leitura.item);
       const fold = estadoDoAnuncio(
@@ -2216,23 +2212,6 @@ export async function aplicarPublicacao(
         deboost: fold.deboost,
         revisao: plano.revisaoDeEdicaoErp ?? null,
       });
-
-      // ⚠️ The publisher makes no `get_item_violation_info` call, so "no
-      // violations" is the STORED reading — the strongest signal it holds. The
-      // resolver answers a TRANSITION, so a produto with no open aviso simply
-      // answers `false`.
-      const normalizado =
-        itemStatus === SHOPEE_ITEM_STATUS.normal &&
-        !fold.deboost &&
-        violacoesArmazenadas(armazenado) === 0;
-      avisoResolvido = normalizado
-        ? await resolverAvisoDeAnuncio(
-            deps.db,
-            { integracaoId: deps.integracaoId, produtoId },
-            MOTIVO_RESOLUCAO_ANUNCIO.normalizado,
-            { nowMs: deps.nowMs },
-          )
-        : false;
     }
 
     const resultado: ResultadoPublicacao = {
@@ -2250,7 +2229,6 @@ export async function aplicarPublicacao(
       falhasDeFoto: plano.falhasDeFoto,
       taxInfoOmitido,
       relistagem: relistagem?.porta ?? null,
-      avisoResolvido,
       leituraDeVolta: leitura.item !== null,
       tabelaDeMedidas: tabelaDeMedidasDaPublicacao(plano.item.tabelaDeMedidas, leitura.item),
       chamadasShopee,
@@ -2408,12 +2386,11 @@ async function conferirAntesDeEscrever(
  *
  * ⚠️ One `get`, and it is not the one `preparar` paid for: `ContextoPublicacao`
  * carries the link PROJECTION (§2.8's frozen shape), which deliberately holds
- * only the fields the ITEM mapper reads. Three write-time decisions need the
+ * only the fields the ITEM mapper reads. Two write-time decisions need the
  * document itself and none of them can be derived from that projection:
  * `publicadoEm` and `dataCadastro` are "first time only" (and `publicadoEm` may
  * legitimately be absent on a link step 9 IMPORTED, which is an update with no
- * first publish of ours), and the violation count decides whether the aviso
- * resolver runs. Reading it here rather than in `preparar` also makes those
+ * first publish of ours). Reading it here rather than in `preparar` also makes those
  * decisions from the freshest reading there is.
  *
  * `{}` when there is no link yet — every "first time" test then answers true.
@@ -2426,19 +2403,6 @@ async function lerLinkArmazenado(
   if (linkDocId === null) return {};
   const snap = await produtoShopeeLinkCollection.docRef(db, { produtoId }, linkDocId).get();
   return snap.exists ? ((snap.data() ?? {}) as Record<string, unknown>) : {};
-}
-
-/**
- * How many violation rows the STORED link carries.
- *
- * ⚠️ The publisher makes no `get_item_violation_info` call (it is not in its
- * ownership row), so the stored list is the strongest evidence it holds. An
- * unreadable value counts as ZERO rows rather than blocking the resolver: the
- * resolver answers a TRANSITION, so at worst it closes a row a re-verify would
- * have closed anyway.
- */
-function violacoesArmazenadas(raw: Record<string, unknown>): number {
-  return Array.isArray(raw.violations) ? raw.violations.length : 0;
 }
 
 /**
@@ -2697,7 +2661,6 @@ function registrarPublicacao(deps: PublicarAnuncioDeps, r: ResultadoPublicacao):
       fotoLidaDeVolta: r.tabelaDeMedidas.fotoLidaDeVolta,
     },
     temAviso: r.avisoShopee !== null,
-    avisoResolvido: r.avisoResolvido,
     chamadasShopee: r.chamadasShopee,
   });
 }
