@@ -16,6 +16,7 @@ import { see } from './mlCommon';
 import { localChartLink } from './mlCharts';
 import { prepareUptin, uptinReceipt } from './mlUptin';
 import { catalogTools } from './catalog';
+import { editOwner, promoteEdit, proporEdicaoProduto } from './catalogEdit';
 import { newProductUploads, promoteNewProduct } from './catalogMedia';
 import { contextTools } from './context';
 import { docsTools } from './docs';
@@ -163,6 +164,7 @@ const queryTools: Record<string, Tool> = {
 export const tools: Record<string, Tool> = {
   ...docsTools,
   ...catalogTools,
+  propor_edicao_produto: proporEdicaoProduto,
   ...marketplaceTools,
   ...photoTools,
   ...mediaTools,
@@ -189,6 +191,7 @@ const ownInput = (input: Record<string, unknown>): [unknown, unknown] => [
 const promoters: Record<string, Promoter> = {
   organizar_fotos: { run: (db, actor, input) => promote(db, actor, input), owner: ownInput },
   organizar_midia: { run: (db, actor, input) => promoteMedia(db, actor, input), owner: ownInput },
+  propor_edicao_produto: { run: promoteEdit, owner: editOwner },
   propor_produto: {
     run: promoteNewProduct,
     owner: (input, key) =>
@@ -213,15 +216,21 @@ export function canRun(actor: Principal, tool: Tool) {
     (actor.mask & tool.permissions) === tool.permissions
   );
 }
-/** The bits one call needs: naming an account also requires reading integrations. */
+/** The bits one call needs: an account, or a part of a complete edit, may ask for more. */
 function needed(tool: Tool, input: Record<string, unknown>) {
-  return tool.permissions | (input.integracaoId ? (tool.accountPermissions ?? 0n) : 0n);
+  return (
+    tool.permissions |
+    (input.integracaoId ? (tool.accountPermissions ?? 0n) : 0n) |
+    (tool.inputPermissions?.(input) ?? 0n)
+  );
 }
 function requireAccount(bits: bigint, tool: Tool, input: Record<string, unknown>) {
   const required = needed(tool, input);
   if ((bits & required) !== required)
     throw new McpError(
-      'É necessário acesso de leitura a integrações para usar integracaoId. Omita-o para usar só os dados do ERP.',
+      input.integracaoId
+        ? 'É necessário acesso de leitura a integrações para usar integracaoId. Omita-o para usar só os dados do ERP.'
+        : 'É necessário acesso de leitura a integrações (preços e contas) e de escrita a arquivos (fotos, vídeos e anexos) para estas partes da edição.',
     );
 }
 export function boundedJson(value: unknown, limit = 400_000): string {
@@ -731,7 +740,16 @@ export async function review(
       const row = unpack((await tx.get(ref(db, key))).data(), actor, bits);
       pending(row, command.revision);
       const result = await tool.run(
-        { db, tx, uid: actor.uid, bits, id: key, now: row.createdAt, applying: false },
+        {
+          db,
+          tx,
+          uid: actor.uid,
+          bits,
+          id: key,
+          now: row.createdAt,
+          applying: false,
+          remote: external,
+        },
         row.input,
       );
       if (!unchanged(row, result)) throw new McpError('Arquivos alterados. Revise a proposta.');
