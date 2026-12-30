@@ -1,10 +1,9 @@
 /**
  * What Amazon has NOW for 1 to {@link MAX_SKUS_ANUNCIOS_AO_VIVO_AMAZON} SKUs of one conta (master
  * plan step 11): the wire contract of `POST /api/marketplace/amazon/anuncios-ao-vivo`, from
- * `apps/amazon` to the listing editor of `apps/web`. The route comes in the next PR, and it has no
- * web caller yet. The body is {@link corpoAnunciosAoVivoAmazonSchema}, the 200
- * {@link respostaAnunciosAoVivoAmazonSchema}, a coded error {@link erroAnunciosAoVivoAmazonSchema}.
- * Not a collection.
+ * `apps/amazon` to the listing editor of `apps/web`. It has no web caller yet. The body is
+ * {@link corpoAnunciosAoVivoAmazonSchema}, the 200 {@link respostaAnunciosAoVivoAmazonSchema}, a
+ * coded error {@link erroAnunciosAoVivoAmazonSchema}. Not a collection.
  *
  * ## Read `estado` first: what an empty value means
  *

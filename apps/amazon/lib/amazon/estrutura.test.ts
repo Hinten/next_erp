@@ -199,9 +199,10 @@
  *    values), or the ONE listings caller; only the outcome write-back makes a
  *    Firestore write ({@link ESCRITORES_EM_LISTINGS}); the App Hosting
  *    forbidden list {@link MODULOS_DE_LISTINGS_FORA_DO_APP_HOSTING} is derived
- *    from the I/O roster (the manual selection read and the producer core stay
- *    reachable, and the manual push guards scan the read as part of that
- *    push), and the union walk reaches none of it; and the `publicado` guard
+ *    from the I/O roster (the manual selection read, the producer core and,
+ *    since step 11, the batched live read stay reachable, and the manual push
+ *    guards scan the selection read as part of that push), and the union walk
+ *    reaches none of it; and the `publicado` guard
  *    of `estoque/` scans `listings/` too (the `integracoesComProduto` one, since
  *    step 9b, the whole app).
  *  - (step 13, PRs 13-c, 13-d) `preco/` reaches nothing of `estoque/`, and every
@@ -257,8 +258,8 @@
  *    Product Type Definitions helpers (the pre-signed schema link never leaves
  *    it); the stored-schema handle is named by {@link ESCRITOR_DAS_DEFINICOES}
  *    alone; the editor switch is named by the valves' module and read by the
- *    service's authorization alone; and both triggers' forbidden lists refuse
- *    `definicoes/`.
+ *    service's authorization and, since step 11, by the live read's body alone;
+ *    and both triggers' forbidden lists refuse `definicoes/`.
  *  - (step 10, PR 10-c2) the listing editor's two read routes are thin, ask
  *    for BOTH permission bits in one call before the body, and bind ONE body
  *    ({@link CORPO_DAS_ROTAS_DE_DEFINICAO}), imported by those two routes
@@ -266,6 +267,12 @@
  *    the editor through `autorizarPeloEditor` alone (never the switch's name or
  *    reader, never the read switch), keeps ONE module-scope read cache and
  *    never copies a kept answer; the union walk above reaches both routes.
+ *  - (step 11, PR 11-e2) `anunciosAoVivo/` is Next-free, reads no process
+ *    environment, never imports the `@/` alias, writes no document and names no
+ *    listing patch; its route is thin, asks for BOTH bits in one call, and is
+ *    the ONE importer of {@link CORPO_AO_VIVO}, which on the App Hosting walk is
+ *    the ONE caller of the batched live read (one read at a time, by its turn);
+ *    the triggers' forbidden lists refuse the folder.
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, posix, relative, sep } from 'node:path';
@@ -1147,12 +1154,14 @@ const MODULOS_DE_ESTOQUE_FORA_DO_APP_HOSTING = [
 /**
  * (step 13, PR 13-b) The listings flows' shared WIRING, none of which an App
  * Hosting entry needs: the per-SKU link reader, the batched link reader, the
- * walk, the batched live read, the outcome write-back and the task rungs. A
- * route that reaches them reads a flow's links or Amazon, or writes an outcome,
- * outside its task or its run. Two stay allowed: the manual selection read
- * (`listings/selecaoManual.ts`: it only reads, for a route that only enqueues)
- * and the producer core (`listings/produtorListing.ts`: the stock producer a
- * route enqueues through binds it). A test derives this list from the I/O
+ * walk, the outcome write-back and the task rungs. A route that reaches them
+ * reads a flow's links, or writes an outcome, outside its task or its run.
+ * Three stay allowed: the manual selection read (`listings/selecaoManual.ts`:
+ * it only reads, for a route that only enqueues), the producer core
+ * (`listings/produtorListing.ts`: the stock producer a route enqueues through
+ * binds it) and, since step 11, the batched live read
+ * (`listings/leituraLoteListings.ts`: the editor's live read, whose body is its
+ * ONE caller on this walk). A test derives this list from the I/O
  * roster {@link E_S_EM_LISTINGS}, so a new I/O module of `listings/` reds until
  * it is listed here.
  */
@@ -1160,7 +1169,6 @@ const MODULOS_DE_LISTINGS_FORA_DO_APP_HOSTING = [
   'lib/amazon/listings/resolverVinculo.ts',
   'lib/amazon/listings/avaliacaoLoteVinculos.ts',
   'lib/amazon/listings/varreduraVinculos.ts',
-  'lib/amazon/listings/leituraLoteListings.ts',
   'lib/amazon/listings/envioListingFirestore.ts',
   'lib/amazon/listings/escritaListing.ts',
 ];
@@ -1353,7 +1361,7 @@ const ehDoPacoteSpApi = (espec: string) =>
 const PROIBIDOS_NO_GATILHO = [
   /^lib\/amazon\/core\/(?:contexto|contas|valvulas|estacionamento|credentialStore|renovacaoUnica|agente|contaCache)\.ts$/,
   /^lib\/amazon\/env\.ts$/,
-  /^lib\/amazon\/(?:notificacoes|pedidos|conta|definicoes)\//,
+  /^lib\/amazon\/(?:notificacoes|pedidos|conta|definicoes|anunciosAoVivo)\//,
   /^lib\/firebase\//,
   /^functions\/src\/(?:depsLeitura|agendador|filaLeitura|pollPedidos|options)\.ts$/,
 ];
@@ -1507,7 +1515,7 @@ const ENTRADAS_DO_GATILHO_NFE = [
 const PROIBIDOS_NO_GATILHO_NFE = [
   /^lib\/amazon\/core\/(?:contexto|contas|valvulas|estacionamento|credentialStore|renovacaoUnica|agente|contaCache|escrita)\.ts$/,
   /^lib\/amazon\/env\.ts$/,
-  /^lib\/amazon\/(?:notificacoes|conta|definicoes)\//,
+  /^lib\/amazon\/(?:notificacoes|conta|definicoes|anunciosAoVivo)\//,
   /^lib\/firebase\//,
   /^lib\/amazon\/pedidos\/(?!orderIds\.ts$)/,
   /^lib\/amazon\/nfe\/(?:processarNfe|entregaAmazon|carimboFreteNfe|conteudoNfe|decisaoNfe|statusNfe|gatesPedidoNfe)\.ts$/,
@@ -2863,9 +2871,17 @@ describe('the step-5 seam guards (5-e)', () => {
       // NF-e producer it enqueues through; and, since step 9 (PR 9-a), the two link
       // routes, their body, the ONE listings caller (its two reads) and the shared
       // children seek; and, since step 10 (PR 10-c2), the listing editor's two read
-      // routes, their body, the definitions service and its ONE client.
+      // routes, their body, the definitions service and its ONE client; and, since step 11
+      // (PR 11-e2), the editor's live read: its route, its body and turn, the strict body
+      // reader and the batched live read.
       expect(fecho.arquivos).toEqual(
         expect.arrayContaining([
+          ROTA_AO_VIVO,
+          CORPO_AO_VIVO,
+          'lib/amazon/anunciosAoVivo/vezAoVivo.ts',
+          'lib/amazon/core/corpoEstrito.ts',
+          'lib/amazon/listings/anuncioAoVivo.ts',
+          'lib/amazon/listings/leituraLoteListings.ts',
           'app/api/marketplace/amazon/definicao-produto/route.ts',
           'app/api/marketplace/amazon/enviar-nfe/route.ts',
           'app/api/marketplace/amazon/tipos-de-produto/route.ts',
@@ -3972,7 +3988,7 @@ describe('the step-15 label route guards (15-d)', () => {
   );
 
   it(
-    '★ on the union walk, the context is called only by the intake pipeline, the link routes’ body and the definitions service, and the scheduling run by no file',
+    '★ on the union walk, the context is called only by the intake pipeline, the link routes’ body, the definitions service and the live read’s body, and the scheduling run by no file',
     { timeout: 30_000 },
     () => {
       const uniao = fechoDeImportacoes(
@@ -3991,8 +4007,10 @@ describe('the step-15 label route guards (15-d)', () => {
       // reads and never a write client (the walk's write-client scan above). The
       // definitions service (step 10, PR 10-c2: on the walk through the editor's two read
       // routes and their body, which names no context itself) reads a product type's
-      // definition or searches the types, reads only as well.
+      // definition or searches the types, reads only as well. So does the live read's body
+      // (step 11, PR 11-e2).
       expect(chamam('loadAmazonContext')).toEqual([
+        CORPO_AO_VIVO,
         'lib/amazon/core/contexto.ts',
         'lib/amazon/definicoes/obterDefinicao.ts',
         'lib/amazon/notificacoes/notificacao.ts',
@@ -5099,11 +5117,17 @@ const ESCRITORES_EM_LISTINGS: Readonly<Record<string, number>> = {
 
 /**
  * (step 13, PR 13-b) The I/O modules of `listings/` an App Hosting entry may
- * reach: the manual selection read (read-only, for a route that only enqueues)
- * and the producer core (it reads nothing; the stock producer the App Hosting
- * root binds is its binding).
+ * reach: the manual selection read (read-only, for a route that only enqueues),
+ * the producer core (it reads nothing; the stock producer the App Hosting
+ * root binds is its binding) and, since step 11 (PR 11-e2), the batched live
+ * read (it reads Amazon's listings and nothing else; its one caller there is
+ * {@link CORPO_AO_VIVO}, pinned below).
  */
-const LISTINGS_NO_APP_HOSTING = ['listings/selecaoManual.ts', 'listings/produtorListing.ts'];
+const LISTINGS_NO_APP_HOSTING = [
+  'listings/selecaoManual.ts',
+  'listings/produtorListing.ts',
+  'listings/leituraLoteListings.ts',
+];
 
 /**
  * (step 13, PR 13-b) The I/O half of `listings/`: each module that is neither
@@ -5358,14 +5382,14 @@ describe('the step-12 patch path guards (12-e1)', () => {
     ).not.toBeNull();
   });
 
-  it('★ (13-b) the App Hosting list holds EVERY I/O module of listings/ but the manual selection read and the producer core — derived from E_S_EM_LISTINGS, never from itself', () => {
+  it('★ (13-b) the App Hosting list holds EVERY I/O module of listings/ but the three it may reach — derived from E_S_EM_LISTINGS, never from itself', () => {
     // E_S_EM_LISTINGS is held to the folder by the partition pin above (a module
     // missing from it must pass the PURE allow-list, which no I/O module does),
     // so an entry dropped from the App Hosting list reds HERE, even while no
-    // route reaches it yet. Two stay reachable on purpose: the manual
-    // selection read, which only READS, for a route that only enqueues; and
-    // the producer core, which the stock producer a route enqueues through
-    // binds.
+    // route reaches it yet. Three stay reachable on purpose: the manual
+    // selection read, which only READS, for a route that only enqueues; the
+    // producer core, which the stock producer a route enqueues through
+    // binds; and the batched live read, for the editor's live read route.
     expect(Object.keys(E_S_EM_LISTINGS)).toEqual(expect.arrayContaining(LISTINGS_NO_APP_HOSTING));
     const esperado = Object.keys(E_S_EM_LISTINGS)
       .filter((arquivo) => !LISTINGS_NO_APP_HOSTING.includes(arquivo))
@@ -5374,7 +5398,7 @@ describe('the step-12 patch path guards (12-e1)', () => {
     expect(esperado).toContain('lib/amazon/listings/resolverVinculo.ts');
     expect(esperado).toEqual(
       expect.arrayContaining([
-        'lib/amazon/listings/leituraLoteListings.ts',
+        'lib/amazon/listings/varreduraVinculos.ts',
         'lib/amazon/listings/envioListingFirestore.ts',
         'lib/amazon/listings/escritaListing.ts',
       ]),
@@ -5386,7 +5410,7 @@ describe('the step-12 patch path guards (12-e1)', () => {
   });
 
   it(
-    '★ (13-b) the App Hosting union walk reaches NOTHING of the shared listings wiring, and the manual selection read and the producer core; the stock functions roots DO reach every one of that wiring',
+    '★ (13-b) the App Hosting union walk reaches NOTHING of the shared listings wiring but the three modules it may; the stock functions roots DO reach every one of that wiring',
     { timeout: 30_000 },
     () => {
       const fecho = fechoDeImportacoes(
@@ -5411,7 +5435,7 @@ describe('the step-12 patch path guards (12-e1)', () => {
     },
   );
 
-  it('★ (13-b) a route importing any shared listings wiring is refused by the walk; NEAR-MISS: one importing the manual selection read, the producer core or the pure watermark passes', () => {
+  it('★ (13-b) a route importing any shared listings wiring is refused by the walk; NEAR-MISS: one importing the manual selection read, the producer core, the batched live read or the pure watermark passes', () => {
     const ROTA = 'app/api/marketplace/amazon/teste-listings/route.ts';
     const comRota =
       (alvo: string): LeitorDeFonte =>
@@ -5433,6 +5457,7 @@ describe('the step-12 patch path guards (12-e1)', () => {
     );
     expect(caminhar('selecaoManual')).toEqual([]);
     expect(caminhar('produtorListing')).toEqual([]);
+    expect(caminhar('leituraLoteListings')).toEqual([]);
     expect(caminhar('envioListing')).toEqual([]);
   });
 
@@ -8798,7 +8823,7 @@ describe('the step-10 product type definitions guards (10-c1)', () => {
 
   // An app-wide parse: CI headroom, not a budget.
   it(
-    '★ the editor switch is read in ONE place: its name by the valves’ module alone, its reader by the authorization alone',
+    '★ the editor switch is read in ONE place per route family: its name by the valves’ module alone, its reader by the definitions’ authorization and the live read’s body alone',
     { timeout: 30_000 },
     () => {
       const fontes = fontesDoChamadorDeSearchOrders();
@@ -8811,6 +8836,7 @@ describe('the step-10 product type definitions guards (10-c1)', () => {
         'lib/amazon/core/valvulas.ts',
       ]);
       expect(nomeiam(/\blerEditorDeAnunciosAmazon\b/)).toEqual([
+        CORPO_AO_VIVO,
         'lib/amazon/core/valvulas.ts',
         'lib/amazon/definicoes/obterDefinicao.ts',
       ]);
@@ -8955,6 +8981,118 @@ describe('the step-10 definition routes guards (10-c2)', () => {
         esperado[rota],
       ]);
       expect(semComentarios(texto), rota).not.toMatch(/createReadCache|autorizarPeloEditor/);
+    }
+  });
+});
+
+/* --------------------- step 11 (PR 11-e2): the listing editor's live read --------------------- */
+
+/** The live read's route, relative to the APP root. */
+const ROTA_AO_VIVO = 'app/api/marketplace/amazon/anuncios-ao-vivo/route.ts';
+/** Its ONE body: the strict body, the editor switch, the turn, the context, the batched read. */
+const CORPO_AO_VIVO = 'lib/amazon/anunciosAoVivo/corpoAnunciosAoVivo.ts';
+
+/** A listing patch, by any of its names here, in the package, or by the write engine's entries. */
+const ESCRITA_NO_ANUNCIO =
+  /\b(?:enviarDisponibilidade|enviarOferta|patchDisponibilidade|patchOferta|patchListingsItem|executar(?:Lote)?Escrita)\w*/g;
+
+describe('the step-11 live listing read guards (11-e2)', () => {
+  const pasta = arquivosTs(join(RAIZ_LIB, 'anunciosAoVivo')).filter((p) => !ehTeste(p));
+
+  it('★ anunciosAoVivo/ is Next-free, reads no process environment, never imports the @/ alias, writes no document and names no listing patch', () => {
+    expect(pasta.map(rel).sort()).toEqual([
+      'anunciosAoVivo/corpoAnunciosAoVivo.ts',
+      'anunciosAoVivo/vezAoVivo.ts',
+    ]);
+    for (const arquivo of pasta) {
+      const texto = readFileSync(arquivo, 'utf8');
+      expect(texto, rel(arquivo)).not.toMatch(/process\s*\.\s*env/);
+      for (const espec of especificadores(texto)) {
+        expect(espec, rel(arquivo)).not.toMatch(/^(?:next(?:\/|$)|@\/)/);
+      }
+      expect(semComentarios(texto).match(ESCRITA_FIRESTORE_EM_FEEDS) ?? [], rel(arquivo)).toEqual(
+        [],
+      );
+      // Comments included: a patch named here is one step from being called.
+      expect(texto.match(ESCRITA_NO_ANUNCIO) ?? [], rel(arquivo)).toEqual([]);
+    }
+    // Anti-vacuity: the scan sees the two patches in the one listings caller; NEAR-MISS: not
+    // its reads.
+    const chamador = lerDoApp(CHAMADOR_DOS_LISTINGS) ?? '';
+    expect(chamador.match(ESCRITA_NO_ANUNCIO)).toEqual(
+      expect.arrayContaining(['enviarDisponibilidadeNaAmazon', 'enviarOfertaNaAmazon']),
+    );
+    expect('buscarListingsNaAmazon lerListingNaAmazon'.match(ESCRITA_NO_ANUNCIO)).toBeNull();
+  });
+
+  // An app-wide parse: CI headroom, not a budget.
+  it(
+    '★ across lib, app, functions and scripts, the body is imported by exactly its route, and the turn by the body alone',
+    { timeout: 30_000 },
+    () => {
+      const fontes = fontesDeTodoOApp().map((p) => [relApp(p), readFileSync(p, 'utf8')] as const);
+      const importadoresDe = (alvo: string) =>
+        fontes
+          .filter(([arquivo, texto]) => importaModulo(arquivo, texto, alvo.replace(/\.ts$/, '')))
+          .map(([arquivo]) => arquivo)
+          .sort();
+      expect(importadoresDe(CORPO_AO_VIVO)).toEqual([ROTA_AO_VIVO]);
+      expect(importadoresDe('lib/amazon/anunciosAoVivo/vezAoVivo.ts')).toEqual([CORPO_AO_VIVO]);
+    },
+  );
+
+  it('★ the route is thin and asks for BOTH bits in ONE call, before its body', () => {
+    const texto = lerDoApp(ROTA_AO_VIVO) ?? '';
+    expect(
+      especificadores(texto).filter((e) => e.includes('/lib/amazon/') && !e.includes('/core/')),
+    ).toEqual(['@/lib/amazon/anunciosAoVivo/corpoAnunciosAoVivo']);
+    expect(nomesImportadosDe(texto, '@/lib/amazon/anunciosAoVivo/corpoAnunciosAoVivo')).toEqual([
+      'responderAnunciosAoVivoAmazon',
+    ]);
+    const codigo = semComentarios(texto);
+    // The same two bits as the definition routes', by the same pattern (its near-misses are there).
+    expect(codigo.match(AMBOS_OS_BITS_DA_DEFINICAO) ?? []).toHaveLength(1);
+    expect(codigo.match(/\bverifyCaller\(/g) ?? []).toHaveLength(1);
+    const chamadaDoCorpo = codigo.search(/\bresponderAnunciosAoVivoAmazon\(/);
+    expect(chamadaDoCorpo).toBeGreaterThan(-1);
+    expect(codigo.search(AMBOS_OS_BITS_DA_DEFINICAO)).toBeLessThan(chamadaDoCorpo);
+  });
+
+  it(
+    '★ on the App Hosting walks the batched live read is named by the live read’s body alone, which calls it once: another caller would read beside it, with no turn',
+    { timeout: 30_000 },
+    () => {
+      // The NAME, so an import under another name or the function passed as a value counts too.
+      const nome = /\blerListingsEmLoteAmazon\b/;
+      const nomeiam = (entradas: readonly string[]) =>
+        fechoDeImportacoes([...entradas], lerDoApp, resolverAliasDoApp(lerDoApp)).arquivos.filter(
+          (a) => nome.test(semComentarios(lerDoApp(a) ?? '')),
+        );
+      expect(nome.test('import { lerListingsEmLoteAmazon as ler } from "x";')).toBe(true);
+      // The second one is the declaration.
+      expect(nomeiam(entradasDaUniaoDoAppHosting())).toEqual([
+        CORPO_AO_VIVO,
+        'lib/amazon/listings/leituraLoteListings.ts',
+      ]);
+      expect(nomeiam([ARQUIVO_ROTA_ETIQUETA])).toEqual([]);
+      const corpo = semComentarios(lerDoApp(CORPO_AO_VIVO) ?? '');
+      expect(corpo.match(/\blerListingsEmLoteAmazon\s*\(/g) ?? []).toHaveLength(1);
+      expect(corpo.match(/\bcomVezAoVivo\s*\(/g) ?? []).toHaveLength(1);
+    },
+  );
+
+  it('★ the three triggers’ forbidden lists refuse every module of anunciosAoVivo/', () => {
+    for (const arquivo of pasta.map((p) => `lib/amazon/${rel(p)}`)) {
+      for (const lista of [
+        PROIBIDOS_NO_GATILHO,
+        PROIBIDOS_NO_GATILHO_NFE,
+        PROIBIDOS_NO_GATILHO_ANCORA,
+      ]) {
+        expect(
+          lista.some((re) => re.test(arquivo)),
+          arquivo,
+        ).toBe(true);
+      }
     }
   });
 });
