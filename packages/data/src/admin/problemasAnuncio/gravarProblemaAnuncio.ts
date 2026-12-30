@@ -1,10 +1,12 @@
 import type { Firestore } from 'firebase-admin/firestore';
 import {
+  RESULTADO_ACAO_PROBLEMA_ANUNCIO,
   SITUACAO_PROBLEMA_ANUNCIO,
   assinaturaDoProblema,
   idProblemaAnuncio,
   type AlvoProblemaAnuncio,
   type ProblemaAnuncio,
+  type ResultadoAcaoProblemaAnuncio,
 } from '@delfrance/schemas';
 import { problemaAnuncioCollection } from '../collections/problemaAnuncioCollection';
 import { produtoCollection } from '../collections/produtoCollection';
@@ -98,15 +100,6 @@ export type AcaoSobreProblemaAnuncio =
     }
   | { readonly tipo: 'reabrir' };
 
-export type ResultadoAcaoProblemaAnuncio =
-  | 'aplicado'
-  /** Already in the requested state. */
-  | 'sem-mudanca'
-  /** The problem is no longer the one on the operator's screen. */
-  | 'mudou'
-  | 'resolvido'
-  | 'inexistente';
-
 /**
  * Ignore a row, or undo that. Rule 7 tier 3 as well as tier 1: the row is hidden
  * only while it still holds the problem the operator read, otherwise they are
@@ -121,14 +114,19 @@ export async function aplicarAcaoNoProblemaAnuncio(
   const ref = problemaAnuncioCollection.docRef(db, {}, id);
   for (let tentativa = 0; tentativa < MAX_TENTATIVAS; tentativa += 1) {
     const snap = await ref.get();
-    if (!snap.exists) return 'inexistente';
+    if (!snap.exists) return RESULTADO_ACAO_PROBLEMA_ANUNCIO.inexistente;
     const atual = problemaAnuncioCollection.parseRead(snap.data(), `problemasAnuncio/${id}`);
-    if (atual.situacao === SITUACAO_PROBLEMA_ANUNCIO.resolvido) return 'resolvido';
+    if (atual.situacao === SITUACAO_PROBLEMA_ANUNCIO.resolvido) {
+      return RESULTADO_ACAO_PROBLEMA_ANUNCIO.resolvido;
+    }
 
     let campos: Partial<ProblemaAnuncio>;
     if (acao.tipo === 'ignorar') {
-      if (atual.situacao === SITUACAO_PROBLEMA_ANUNCIO.ignorado) return 'sem-mudanca';
-      if (assinaturaDoProblema(atual) !== acao.assinatura) return 'mudou';
+      if (atual.situacao === SITUACAO_PROBLEMA_ANUNCIO.ignorado) {
+        return RESULTADO_ACAO_PROBLEMA_ANUNCIO.semMudanca;
+      }
+      if (assinaturaDoProblema(atual) !== acao.assinatura)
+        return RESULTADO_ACAO_PROBLEMA_ANUNCIO.mudou;
       campos = {
         situacao: SITUACAO_PROBLEMA_ANUNCIO.ignorado,
         ignorado: {
@@ -139,7 +137,9 @@ export async function aplicarAcaoNoProblemaAnuncio(
         },
       };
     } else {
-      if (atual.situacao === SITUACAO_PROBLEMA_ANUNCIO.aberto) return 'sem-mudanca';
+      if (atual.situacao === SITUACAO_PROBLEMA_ANUNCIO.aberto) {
+        return RESULTADO_ACAO_PROBLEMA_ANUNCIO.semMudanca;
+      }
       campos = { situacao: SITUACAO_PROBLEMA_ANUNCIO.aberto, ignorado: null };
     }
 
@@ -151,7 +151,7 @@ export async function aplicarAcaoNoProblemaAnuncio(
         }) as Record<string, unknown>,
         { lastUpdateTime: snap.updateTime },
       );
-      return 'aplicado';
+      return RESULTADO_ACAO_PROBLEMA_ANUNCIO.aplicado;
     } catch (err) {
       if (!isFailedPrecondition(err) && !isNotFound(err)) throw err;
     }
