@@ -24,15 +24,19 @@ import {
   produtoObjectViewSchema,
 } from '../_components/produtoFields';
 import { KitRecipes } from './KitRecipes';
+import { fields as labels } from './Preview';
 import { object, price, shown } from './presentation';
 import { useGrupos } from './variationNames';
 import {
+  changedKeys,
   changes,
+  describe,
   editableField,
   formValues,
   marks,
   nextInput,
   type ProductProposal,
+  type VariationRow,
 } from './productProposal';
 
 /** The edit screen's tabs that hold something a product proposal can carry. */
@@ -154,7 +158,7 @@ export function ProductProposalEditor({
       renderInput: () => (
         <Stack gap="md">
           <ParentSelection after={view.after} />
-          <ProposalVariations rows={p.preview.variacoes} />
+          <ProposalVariations rows={view.children} />
         </Stack>
       ),
     };
@@ -237,9 +241,11 @@ function ParentSelection({ after }: { after: Record<string, unknown> }) {
   );
 }
 
-function ProposalVariations({ rows }: { rows: unknown }) {
-  const list = Array.isArray(rows) ? rows.filter(object) : [];
-  if (!list.length)
+/** Shown in their own columns, with the old value under the new one. */
+const VARIATION_COLUMNS = ['nome', 'sku', 'gtin', 'codFornecedor'] as const;
+
+function ProposalVariations({ rows }: { rows: VariationRow[] }) {
+  if (!rows.length)
     return (
       <Text size="sm" c="dimmed">
         A proposta não cria nem altera variações.
@@ -258,20 +264,27 @@ function ProposalVariations({ rows }: { rows: unknown }) {
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
-          {list.map((row, i) => {
-            const after = object(row.depois) ? row.depois : {};
-            const prior = object(row.antes) ? row.antes : null;
-            const changed = prior
-              ? Object.keys(after).filter((k) => shown(after[k]) !== shown(prior[k]))
-              : [];
+          {rows.map(({ id, before, after }) => {
+            const changed = before ? changedKeys(before, after) : [];
+            // The kit tab compares the recipes, with the component names.
+            const others = changed.filter(
+              (key) =>
+                key !== 'componentes' && !(VARIATION_COLUMNS as readonly string[]).includes(key),
+            );
             return (
-              <Table.Tr key={i}>
-                <Table.Td>{shown(after.nome)}</Table.Td>
-                <Table.Td>{shown(after.sku)}</Table.Td>
-                <Table.Td>{shown(after.gtin)}</Table.Td>
-                <Table.Td>{shown(after.codFornecedor)}</Table.Td>
+              <Table.Tr key={id}>
+                {VARIATION_COLUMNS.map((key) => (
+                  <Table.Td key={key}>
+                    {shown(after[key])}
+                    {before && changed.includes(key) && (
+                      <Text size="xs" c="dimmed">
+                        Atual: {shown(before[key])}
+                      </Text>
+                    )}
+                  </Table.Td>
+                ))}
                 <Table.Td>
-                  {!prior ? (
+                  {!before ? (
                     <Badge size="sm" color="violet" variant="light">
                       Nova
                     </Badge>
@@ -284,6 +297,13 @@ function ProposalVariations({ rows }: { rows: unknown }) {
                       Sem mudança
                     </Text>
                   )}
+                  {before &&
+                    others.map((key) => (
+                      <Text key={key} size="xs" c="dimmed">
+                        {Object.hasOwn(labels, key) ? labels[key] : key}:{' '}
+                        {describe(key, before[key])} → {describe(key, after[key])}
+                      </Text>
+                    ))}
                 </Table.Td>
               </Table.Tr>
             );
