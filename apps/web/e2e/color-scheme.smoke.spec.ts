@@ -109,9 +109,19 @@ test.describe('Color scheme preference', () => {
     await page.evaluate((key) => localStorage.setItem(key, 'dark'), COLOR_SCHEME_STORAGE_KEY);
     await page.reload();
     await expectScheme(page, 'dark');
-    await page.locator('header').getByRole('button').last().click();
+    // The account button is named after the signed-in e-mail; no other header button is.
+    await page
+      .locator('header')
+      .getByRole('button', { name: /\S+@\S+$/ })
+      .click();
+    // A sign-out reaches /login twice: a client-side redirect as soon as the
+    // session ends, then a full page load once the local data is removed. Only
+    // the second fires `load`; until it has, the document is about to be replaced.
+    const loginLoaded = page.waitForEvent('load');
     await page.getByRole('menuitem', { name: 'Sair', exact: true }).click();
+    await loginLoaded;
     await expect(page).toHaveURL(/\/login$/);
+    await expect(page.getByLabel('E-mail')).toBeVisible();
     await expectScheme(page, 'dark');
     expect(await savedScheme(page)).toBe('dark');
     await page.reload();

@@ -173,6 +173,11 @@ test.describe.serial('Produtos kit e2e — Gerar Variações (per-variation grid
     const familyIds = [seed.kitId, seed.varKitPId, seed.varKitMId];
     await page.goto(`/produtos/${seed.kitId}/editar`);
     await page.getByRole('tab', { name: 'Kit' }).click();
+    // A kit save is refused until the variations' saved recipes are read; the
+    // grid keeps this button disabled until then, so wait for it before saving.
+    await expect(page.getByRole('button', { name: 'Gerar Variações' })).toBeEnabled({
+      timeout: 15_000,
+    });
     await page.getByRole('switch', { name: 'É kit virtual', exact: true }).click();
     await saveAndConfirm();
     for (const id of familyIds) {
