@@ -266,6 +266,7 @@ const CARTAO: RespostaAnuncioLi = {
   skuIncerto: null,
   ficha: { categorias: [1, 2], marca: 3, destaque: false, usado: null, descricao: 'Texto.' },
   fichaEm: 1_000,
+  fichaEnviadaEm: 1_000,
   url: 'https://loja.invalid/produto',
   atualizadoEm: 2_000,
   vinculos: [{ produtoId: 'prod-pai', tipo: 'vinculado', idLi: 500, removido: false }],
@@ -303,6 +304,12 @@ describe('anuncio — the card', () => {
     const err = await falhaDe(json(200, semUm));
     expect(err).toBeInstanceOf(LojaIntegradaClientRespostaInvalidaError);
     expect((err as HttpError).campos).toEqual(['primeiraTerminada']);
+  });
+
+  it('a backend older than the stamp of the last sent card ⇒ the card still reads, with none', async () => {
+    const { fichaEnviadaEm: _fora, ...antigo } = CARTAO;
+    const { c } = cliente(() => json(200, antigo));
+    expect(await c.anuncio('conta-1', 'prod-pai')).toEqual({ ...CARTAO, fichaEnviadaEm: null });
   });
 
   it('a 404 without the envelope has NO code; NEAR-MISS a product that is gone has its own', async () => {

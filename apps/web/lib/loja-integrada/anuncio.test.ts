@@ -749,6 +749,7 @@ describe('after a click', () => {
       ...antes,
       ficha,
       fichaEm: 2_000,
+      fichaEnviadaEm: 2_000,
       emAndamento: true,
       estado: executando,
       acao: enviar,

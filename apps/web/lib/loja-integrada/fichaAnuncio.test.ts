@@ -221,15 +221,43 @@ describe('rascunhoVivoLi: what the card has outrun is dropped', () => {
 });
 
 describe('digitadaENaoEnviadaLi', () => {
-  it.each<[string, number | null, number | null, boolean]>([
-    ['nobody saved the card', null, null, false],
-    ['nobody saved it, and a Pausar ran', null, 1_000, false],
-    ['saved, and no job ever ran', 1_000, null, true],
-    ['saved after the last job', 2_000, 1_000, true],
-    ['the start of the Enviar that took it', 1_000, 1_000, false],
-    ['the Enviar that took it went on', 1_000, 2_000, false],
-  ])('%s', (_caso, fichaEm, atualizadoEm, esperado) => {
-    expect(digitadaENaoEnviadaLi(cartao({ fichaEm, atualizadoEm }))).toBe(esperado);
+  it.each<[string, Partial<RespostaAnuncioLi>, boolean]>([
+    ['nobody saved the card', {}, false],
+    ['nobody saved it, and a Pausar ran', { atualizadoEm: 1_000 }, false],
+    ['saved, and no job ever ran', { fichaEm: 1_000 }, true],
+    [
+      'saved after the last Enviar',
+      { fichaEm: 2_000, fichaEnviadaEm: 1_000, atualizadoEm: 1_500 },
+      true,
+    ],
+    [
+      '⚠️ saved after the last Enviar, and a Pausar ran since: still not sent',
+      { fichaEm: 2_000, fichaEnviadaEm: 1_000, atualizadoEm: 3_000 },
+      true,
+    ],
+    ['saved, never sent, and a Pausar ran since', { fichaEm: 1_000, atualizadoEm: 3_000 }, true],
+    [
+      'saved after the last Enviar, by a server whose clock is behind',
+      { fichaEm: 900, fichaEnviadaEm: 1_000, atualizadoEm: 1_500 },
+      true,
+    ],
+    [
+      'the start of the Enviar that took it',
+      { fichaEm: 1_000, fichaEnviadaEm: 1_000, atualizadoEm: 1_000 },
+      false,
+    ],
+    [
+      'the Enviar that took it went on, or a Pausar ran since',
+      { fichaEm: 1_000, fichaEnviadaEm: 1_000, atualizadoEm: 2_000 },
+      false,
+    ],
+    [
+      'an unlink kept a card nobody saved, after an Enviar',
+      { fichaEnviadaEm: 1_000, atualizadoEm: 1_500 },
+      false,
+    ],
+  ])('%s', (_caso, card, esperado) => {
+    expect(digitadaENaoEnviadaLi(cartao(card))).toBe(esperado);
   });
 });
 
@@ -321,6 +349,7 @@ describe('aposEnviarIncertoLi', () => {
   const antes = cartao({
     ficha: GUARDADA,
     fichaEm: 1_000,
+    fichaEnviadaEm: 1_000,
     estado: concluido,
     acao: enviar,
     atualizadoEm: 1_500,
@@ -333,16 +362,22 @@ describe('aposEnviarIncertoLi', () => {
     'Atualizar para ver a situação.';
 
   const salva = { ...antes, ficha: ENVIADA, fichaEm: 2_000 };
+  const levada = { ...salva, fichaEnviadaEm: 2_000 };
   it.each<[string, RespostaAnuncioLi | null, string | null]>([
-    ['it runs', { ...salva, emAndamento: true, estado: executando, atualizadoEm: 2_000 }, null],
-    ['it ended meanwhile', { ...salva, atualizadoEm: 3_000 }, null],
-    ['the card was saved, and no job moved', salva, NAO_COMECOU],
+    ['it runs', { ...levada, emAndamento: true, estado: executando, atualizadoEm: 2_000 }, null],
+    ['it ended meanwhile', { ...levada, atualizadoEm: 3_000 }, null],
+    ['the card was saved, and no Enviar took it', salva, NAO_COMECOU],
     ['no trace of the click', { ...antes }, NAO_SE_SABE],
     ['another person’s save', { ...salva, ficha: { ...GUARDADA, marca: 7 } }, NAO_SE_SABE],
     ['the same values as before, and no save', { ...antes, ficha: ENVIADA }, NAO_SE_SABE],
     [
-      'saved, and a Pausar went on from there: whether an Enviar ran is not known',
+      'the card was saved, no Enviar took it, and a Pausar ran since',
       { ...salva, acao: pausar, atualizadoEm: 3_000 },
+      NAO_COMECOU,
+    ],
+    [
+      'NEAR-MISS: the Enviar took the card, and a Pausar took its place',
+      { ...levada, acao: pausar, atualizadoEm: 3_000 },
       NAO_SE_SABE,
     ],
     ['the card could not be read', null, NAO_SE_SABE],
