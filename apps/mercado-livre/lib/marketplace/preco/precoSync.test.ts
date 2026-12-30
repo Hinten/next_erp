@@ -1220,7 +1220,7 @@ describe('processPriceSyncJob — credential + infra failures', () => {
     expect(job.erro).toMatch(/reconecte/);
   });
 
-  it('rethrows a 5xx below the attempt cap — the prior item is already checkpointed', async () => {
+  it('rethrows a 5xx below the attempt cap — the prior item is checkpointed on the way out', async () => {
     const db = new FakeDb();
     seedJob(db, 'job16', { planejamentoConcluido: true, fila: [draft('OK'), draft('CRASH')] });
     const api = makeApi({ OK: mlItem('OK') });
@@ -1934,7 +1934,7 @@ describe('processPriceSyncJob — the durable per-item report', () => {
 
 // Every checkpoint rewrites two documents that grow with the run, and Firestore
 // bills each at its full size — so the COUNT of commits is the cost under test.
-describe('processPriceSyncJob — gate (9): skips share a checkpoint, a landed send never waits', () => {
+describe('processPriceSyncJob — gate (9): one dispatch, one checkpoint', () => {
   /** Already at the target price ⇒ gate 2 skips it. */
   const igual = (id: string) => mlItem(id, { price: 50, base_price: 50 });
   const linhas = (db: FakeDb, jobId: string): DocData[] =>
@@ -1979,35 +1979,81 @@ describe('processPriceSyncJob — gate (9): skips share a checkpoint, a landed s
     expect(db.commits).toBe(1);
   });
 
-  it('NEAR MISS: three landed sends commit three times — a crash may replay only one', async () => {
+  it('⭐ three landed sends commit ONCE, with all three recorded', async () => {
     const db = new FakeDb();
     seedJob(db, 'g9c', { fila: [draft('A'), draft('B'), draft('C')], planejamentoConcluido: true });
     const api = makeApi({ A: mlItem('A'), B: mlItem('B'), C: mlItem('C') });
 
     await rodar(db, api, 'g9c');
 
-    expect(db.docs(JOBS_PATH).get('g9c')).toMatchObject({ enviados: 3 });
-    expect(db.commits).toBe(3);
+    expect(db.docs(JOBS_PATH).get('g9c')).toMatchObject({
+      enviados: 3,
+      fila: [],
+      filaRestante: 0,
+      relatorioLinhas: 3,
+    });
+    expect(motivos(db, 'g9c')).toEqual(['enviado', 'enviado', 'enviado']);
+    expect(db.commits).toBe(1);
   });
 
-  it('NEAR MISS: a FAILURE commits at once too — it stamped the listing', async () => {
+  it('a FAILURE shares the dispatch commit too — the listing stamp is its own write', async () => {
     const db = new FakeDb();
     seedJob(db, 'g9d', { fila: [draft('SUMIU'), draft('B')], planejamentoConcluido: true });
     // `SUMIU` answers 404 ⇒ `falha`; `B` is a skip.
     await rodar(db, makeApi({ B: igual('B') }), 'g9d');
 
-    expect(db.docs(JOBS_PATH).get('g9d')).toMatchObject({ falhas: 1, pulados: 1 });
-    expect(db.commits).toBe(2);
+    expect(db.docs(JOBS_PATH).get('g9d')).toMatchObject({ falhas: 1, pulados: 1, fila: [] });
+    expect(db.commits).toBe(1);
   });
 
-  it('a send carries the skips before it, in order; the skip after it lands at the end', async () => {
+  it('a mixed dispatch commits once and keeps the rows in fila order', async () => {
     const db = new FakeDb();
     seedJob(db, 'g9e', { fila: [draft('A'), draft('B'), draft('C')], planejamentoConcluido: true });
 
     await rodar(db, makeApi({ A: igual('A'), B: mlItem('B'), C: igual('C') }), 'g9e');
 
-    expect(db.commits).toBe(2);
+    expect(db.commits).toBe(1);
     expect(motivos(db, 'g9e')).toEqual(['PRECO_ANTIGO_IGUAL', 'enviado', 'PRECO_ANTIGO_IGUAL']);
+  });
+
+  it('⚠️ an instance that dies before the commit replays the dispatch: landed prices read as already equal', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'g9j', { fila: [draft('A'), draft('B'), draft('C')], planejamentoConcluido: true });
+    // The store keeps what each PUT wrote, as Mercado Livre does.
+    const loja: Record<string, DocData> = { A: mlItem('A'), B: mlItem('B'), C: mlItem('C') };
+    const api = makeApi(loja);
+    api.updateItem.mockImplementation(async (id: string, body: Record<string, unknown>) => {
+      loja[id] = { ...loja[id]!, price: body.price, base_price: body.price };
+      return loja[id]!;
+    });
+
+    // Run 1: all three prices land, then the checkpoint never commits.
+    const batchReal = db.batch.bind(db);
+    db.batch = () =>
+      ({
+        set() {
+          return this;
+        },
+        commit: async () => {
+          throw new Error('instância morta');
+        },
+      }) as unknown as ReturnType<FakeDb['batch']>;
+    await expect(rodar(db, api, 'g9j')).rejects.toThrow('instância morta');
+    expect(api.updateItem).toHaveBeenCalledTimes(3);
+    expect(db.docs(JOBS_PATH).get('g9j')).toMatchObject({ enviados: 0 });
+    expect(db.docs(JOBS_PATH).get('g9j')!.fila).toHaveLength(3);
+
+    // Run 2 (the retry): nothing is sent twice, and the rows say "already equal".
+    db.batch = batchReal;
+    await rodar(db, api, 'g9j', 1);
+
+    expect(api.updateItem).toHaveBeenCalledTimes(3);
+    expect(db.docs(JOBS_PATH).get('g9j')).toMatchObject({ enviados: 0, pulados: 3, fila: [] });
+    expect(motivos(db, 'g9j')).toEqual([
+      'PRECO_ANTIGO_IGUAL',
+      'PRECO_ANTIGO_IGUAL',
+      'PRECO_ANTIGO_IGUAL',
+    ]);
   });
 
   it('⚠️ a rethrown 5xx records the skips before it — the retry starts at the item that threw', async () => {
@@ -2074,7 +2120,7 @@ describe('processPriceSyncJob — gate (9): skips share a checkpoint, a landed s
         },
       }) as unknown as ReturnType<FakeDb['batch']>;
 
-    // A skip, then the send whose own checkpoint is the one that fails.
+    // A skip and a send: the one checkpoint they share is the one that fails.
     await expect(rodar(db, makeApi({ A: igual('A'), B: mlItem('B') }), 'g9i')).rejects.toThrow(
       'commit falhou',
     );
