@@ -22,6 +22,11 @@ function criarBanco(inicial: Record<string, Doc>) {
   const docs = new Map(Object.entries(inicial));
   const selecoes: string[][] = [];
   const leituras: string[] = [];
+  /** One entry per `getAll`: the paths it read and the field mask it asked for. */
+  const lotesLidos: { paths: string[]; mascara: string[] | null }[] = [];
+  /** One entry per committed `batch`: the paths it updated. */
+  const lotesGravados: string[][] = [];
+  const falhas: { aoGravarLote: Error | null } = { aoGravarLote: null };
   const occ = new OccEngine({
     applyWrite: (kind, path, data) => {
       const atual = docs.get(path);
@@ -85,9 +90,52 @@ function criarBanco(inicial: Record<string, Doc>) {
         ),
     }),
     runTransaction: <T>(fn: (tx: OccTransaction) => Promise<T>) => occ.runTransaction(fn),
+    // `getAll(...refs, { fieldMask })`, as the media step calls it.
+    getAll: async (...args: unknown[]) => {
+      const refs = args.filter(
+        (a): a is { path: string } => typeof (a as { path?: unknown }).path === 'string',
+      );
+      const opcoes = args.find((a) => Array.isArray((a as { fieldMask?: unknown }).fieldMask)) as
+        | { fieldMask: string[] }
+        | undefined;
+      const mascara = opcoes?.fieldMask ?? null;
+      lotesLidos.push({ paths: refs.map((r) => r.path), mascara });
+      return refs.map((r) => {
+        const d = docs.get(r.path);
+        return {
+          ...snap(r.path),
+          data: () =>
+            d && mascara
+              ? Object.fromEntries(mascara.filter((c) => c in d).map((c) => [c, d[c]]))
+              : d,
+        };
+      });
+    },
+    batch: () => {
+      const ops: [string, Doc][] = [];
+      return {
+        update: (alvo: { path: string }, data: Doc) => void ops.push([alvo.path, data]),
+        commit: async () => {
+          if (falhas.aoGravarLote) throw falhas.aoGravarLote;
+          for (const [path, data] of ops) docs.set(path, { ...docs.get(path), ...data });
+          lotesGravados.push(ops.map(([path]) => path));
+        },
+      };
+    },
   };
   const historico = () => [...docs.keys()].filter((p) => p.includes('/historicoDeModificacoes/'));
-  return { db, docs, occ, selecoes, leituras, historico, escrever };
+  return {
+    db,
+    docs,
+    occ,
+    selecoes,
+    leituras,
+    lotesLidos,
+    lotesGravados,
+    falhas,
+    historico,
+    escrever,
+  };
 }
 
 const preco = (valor: number) => ({ tabela: { valor } });
@@ -263,5 +311,114 @@ describe('onProdutoChanged — a late kit repoint', () => {
     usar({ 'produtos/pai': ponteiro(null), 'produtos/k1': kit('a') });
     await entregar('e1', ponteiro('a'), ponteiro('b'));
     expect(banco.docs.get('produtos/k1')?.componentesKitKeys).toEqual(['a']);
+  });
+});
+
+describe('onProdutoChanged — the media step', () => {
+  const foto = (id: string) => ({ arquivoOuterRef: `arquivos/${id}` });
+  const arquivo = (markedForDeletionAt: number | null = null): Doc => ({
+    filepath: 'produtos/pai/originals',
+    markedForDeletionAt,
+  });
+  const comFotos = (...ids: string[]): Doc => ({ ...PAI, precos: preco(20), fotos: ids.map(foto) });
+  const marca = (id: string) => banco.docs.get(`arquivos/${id}`)?.markedForDeletionAt;
+  const MASCARA = ['fotos', 'videos', 'anexos'];
+
+  it('a price-only event reads no media and no arquivo', async () => {
+    usar({ ...familia(20, 10, { fotos: [foto('a')] }), 'arquivos/a': arquivo() });
+    await entregar(
+      'e1',
+      { ...PAI, precos: preco(10), fotos: [foto('a')] },
+      { ...PAI, precos: preco(20), fotos: [foto('a')] },
+    );
+    expect(precosDosFilhos()).toEqual([preco(20), preco(20)]);
+    expect(banco.lotesLidos).toEqual([]);
+    expect(banco.lotesGravados).toEqual([]);
+  });
+
+  it('a create reads no media either — only an UPDATE can remove one', async () => {
+    usar({ 'produtos/pai': comFotos('a'), 'arquivos/a': arquivo(1) });
+    await onProdutoChanged.run({
+      id: 'e1',
+      time: new Date().toISOString(),
+      params: { produtoId: 'pai' },
+      data: { before: { data: () => undefined }, after: { data: () => comFotos('a') } },
+    } as never);
+    expect(banco.lotesLidos).toEqual([]);
+    expect(marca('a')).toBe(1);
+  });
+
+  it('a removed photo is marked, after reading only the media arrays of the stored produto', async () => {
+    usar({ 'produtos/pai': comFotos('a'), 'arquivos/a': arquivo(), 'arquivos/b': arquivo() });
+    await entregar('e1', comFotos('a', 'b'), comFotos('a'));
+    expect(typeof marca('b')).toBe('number');
+    expect(marca('a')).toBeNull();
+    expect(banco.lotesLidos[0]).toEqual({ paths: ['produtos/pai'], mascara: MASCARA });
+    expect(banco.lotesGravados).toEqual([['arquivos/b']]);
+  });
+
+  it('the same removal delivered twice keeps the first mark', async () => {
+    usar({ 'produtos/pai': comFotos('a'), 'arquivos/b': arquivo() });
+    await entregar('e1', comFotos('a', 'b'), comFotos('a'));
+    const primeira = marca('b');
+    await entregar('e1', comFotos('a', 'b'), comFotos('a'));
+    expect(marca('b')).toBe(primeira);
+    expect(banco.lotesGravados).toHaveLength(1);
+  });
+
+  it('a re-added photo is unmarked', async () => {
+    usar({ 'produtos/pai': comFotos('a', 'b'), 'arquivos/b': arquivo(1) });
+    await entregar('e1', comFotos('a'), comFotos('a', 'b'));
+    expect(marca('b')).toBeNull();
+  });
+
+  // The two cases a diff of the event alone gets wrong when it arrives late.
+  it('⚠️ NEAR MISS: a late removal of a photo that is back in the produto marks nothing', async () => {
+    usar({ 'produtos/pai': comFotos('a', 'b'), 'arquivos/b': arquivo() });
+    await entregar('e1', comFotos('a', 'b'), comFotos('a'));
+    expect(marca('b')).toBeNull();
+    expect(banco.lotesGravados).toEqual([]);
+  });
+
+  it('⚠️ NEAR MISS: a late add of a photo that is gone again does not clear its mark', async () => {
+    usar({ 'produtos/pai': comFotos('a'), 'arquivos/b': arquivo(1) });
+    await entregar('e1', comFotos('a'), comFotos('a', 'b'));
+    expect(marca('b')).toBe(1);
+    expect(banco.lotesGravados).toEqual([]);
+  });
+
+  it('a failing media step rejects the delivery but never costs the history or the price copy', async () => {
+    usar({ ...familia(20, 10, { fotos: [] }), 'arquivos/a': arquivo() });
+    const antes = { ...PAI, precos: preco(10), fotos: [foto('a')] };
+    const depois = { ...PAI, precos: preco(20), fotos: [] };
+    const queda = Object.assign(new Error('UNAVAILABLE'), { code: 14 });
+    banco.falhas.aoGravarLote = queda;
+
+    await expect(entregar('e1', antes, depois)).rejects.toBe(queda);
+    expect(banco.historico()).toHaveLength(1);
+    expect(precosDosFilhos()).toEqual([preco(20), preco(20)]);
+    expect(marca('a')).toBeNull();
+
+    // The redelivery finishes the media step and repeats nothing else.
+    banco.falhas.aoGravarLote = null;
+    await entregar('e1', antes, depois);
+    expect(typeof marca('a')).toBe('number');
+    expect(banco.historico()).toHaveLength(1);
+  });
+
+  it('a failing history step rejects the delivery but the photo is still marked', async () => {
+    usar({ ...familia(20, 10, { fotos: [] }), 'arquivos/a': arquivo() });
+    const queda = Object.assign(new Error('UNAVAILABLE'), { code: 14 });
+    banco.occ.beforeCommit = () => {
+      throw queda;
+    };
+    await expect(
+      entregar(
+        'e1',
+        { ...PAI, precos: preco(10), fotos: [foto('a')] },
+        { ...PAI, precos: preco(20), fotos: [] },
+      ),
+    ).rejects.toBe(queda);
+    expect(typeof marca('a')).toBe('number');
   });
 });

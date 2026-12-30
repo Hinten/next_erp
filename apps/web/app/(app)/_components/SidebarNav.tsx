@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Center, NavLink, Skeleton, Stack, Text, TextInput, Tooltip } from '@mantine/core';
+import { Center, Group, NavLink, Skeleton, Stack, Text, TextInput, Tooltip } from '@mantine/core';
 import Link from 'next/link';
 import type { Route } from 'next';
 import { usePathname } from 'next/navigation';
@@ -10,6 +10,7 @@ import { useTenant } from '@/lib/auth';
 import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
 import { useErpMcp } from '@/lib/erp-mcp/useErpMcp';
 import { REPORT_LINKS } from '@/lib/reports/access';
+import { ContagemProblemas } from './ContagemProblemas';
 
 interface NavLeaf {
   href: Route;
@@ -17,6 +18,8 @@ interface NavLeaf {
   perm?: bigint;
   /** Shown only to whoever may use the catalog MCP (`useErpMcp`). */
   mcp?: true;
+  /** Shows the number of open listing problems beside the label. */
+  contagemProblemas?: true;
 }
 
 interface NavGroup {
@@ -73,6 +76,12 @@ const NAV: NavEntry[] = [
             } as const,
           ]
         : []),
+      {
+        href: '/produtos/problemas',
+        label: 'Problemas de anúncios',
+        perm: PERM.produto.read,
+        contagemProblemas: true,
+      },
       { href: '/variacoes', label: 'Variações', perm: PERM.produto.read },
       { href: '/categorias', label: 'Categorias', perm: PERM.categoria.read },
       { href: '/medidas', label: 'Medidas', perm: PERM.produto.read },
@@ -282,10 +291,12 @@ function GroupNode({
   if (!groupAllowed && !isDev) return null;
 
   const childActive = group.children.some((c) => c.href === activeHref);
+  // On the group too: closed, it would hide the only place the count shows.
+  const comContagem = group.children.some((c) => c.contagemProblemas && permitted(c.perm));
 
   return (
     <NavLink
-      label={group.label}
+      label={comContagem ? <RotuloComContagem label={group.label} /> : group.label}
       defaultOpened={defaultOpened || childActive}
       style={groupAllowed ? undefined : { opacity: 0.5 }}
       childrenOffset={28}
@@ -323,5 +334,21 @@ function LeafNode({
     );
   }
 
-  return <NavLink component={Link} href={leaf.href} label={leaf.label} active={active ?? false} />;
+  return (
+    <NavLink
+      component={Link}
+      href={leaf.href}
+      label={leaf.contagemProblemas ? <RotuloComContagem label={leaf.label} /> : leaf.label}
+      active={active ?? false}
+    />
+  );
+}
+
+function RotuloComContagem({ label }: { label: string }) {
+  return (
+    <Group component="span" justify="space-between" gap="xs" wrap="nowrap">
+      <span>{label}</span>
+      <ContagemProblemas />
+    </Group>
+  );
 }

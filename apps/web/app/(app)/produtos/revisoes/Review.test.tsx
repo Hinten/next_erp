@@ -1014,3 +1014,110 @@ describe('catalog review', () => {
     expect(photo).not.toHaveBeenCalled();
   });
 });
+
+describe('a Shopee listing proposal', () => {
+  const material = (value_id: number | null, texto: string) => ({
+    attribute_id: 1,
+    nome: 'Material',
+    valores: [{ value_id, texto }],
+  });
+  const gender = {
+    attribute_id: 5,
+    nome: 'Gênero',
+    valores: [{ value_id: 51, texto: 'Feminino' }],
+  };
+  const side = (extra = {}) => ({
+    item_name: 'Camiseta básica',
+    description: null,
+    category_id: 200,
+    categoria: 'Roupas > Camisetas',
+    brand_id: 7,
+    marca: 'Acme',
+    attributes: [material(11, 'Algodão'), gender],
+    ...extra,
+  });
+  const shopee = (extra = {}): Proposal => ({
+    ...base,
+    tool: 'propor_anuncio_shopee',
+    input: {},
+    confirmations: [],
+    preview: {
+      produtoId: 'abc',
+      integracaoId: 'conta-2',
+      linkDocId: 'vinculo-2',
+      itemId: 987,
+      shopId: 555,
+      tipo: 'publicado',
+      motivo: 'Alinhar ao cadastro',
+      antes: side(),
+      depois: side(),
+      pendencias: [],
+      ...extra,
+    },
+  });
+  const rows = () =>
+    screen
+      .getAllByRole('row')
+      .map((row) =>
+        within(row)
+          .queryAllByRole('cell')
+          .map((cell) => cell.textContent),
+      )
+      .filter((cells) => cells.length);
+  beforeEach(() => {
+    mocks.accounts = new Map([['conta-2', { nome: 'Loja Laranja' }]]);
+  });
+
+  it('shows what changes in words, the account, and the listing on Shopee', () => {
+    mount(
+      shopee({
+        depois: side({
+          item_name: 'Camiseta azul',
+          brand_id: 0,
+          marca: 'Sem marca',
+          attributes: [material(12, 'Lã'), gender],
+        }),
+      }),
+    );
+    expect(rows()).toEqual([
+      ['Título', 'Camiseta básica', 'Camiseta azul'],
+      ['Marca', 'Acme', 'Sem marca'],
+      ['Material', 'Algodão', 'Lã'],
+    ]);
+    expect(screen.getAllByText('Anúncio da Shopee').length).toBeGreaterThan(0);
+    expect(screen.getByText('Loja Laranja')).toBeTruthy();
+    expect(screen.getByRole('link', { name: '987' }).getAttribute('href')).toBe(
+      'https://shopee.com.br/product/555/987',
+    );
+    expect(screen.getByText(/depois de «Republicar»/)).toBeTruthy();
+  });
+
+  it('shows a new draft whole, with its pending issues and no link', () => {
+    mount(shopee({ tipo: 'novo', itemId: null, antes: null, pendencias: ['Escolha a marca.'] }));
+    expect(rows()).toEqual([
+      ['Título', '—', 'Camiseta básica'],
+      ['Descrição', '—', 'A descrição do produto'],
+      ['Categoria', '—', 'Roupas > Camisetas'],
+      ['Marca', '—', 'Acme'],
+      ['Material', '—', 'Algodão'],
+      ['Gênero', '—', 'Feminino'],
+    ]);
+    expect(screen.getByText('Novo rascunho')).toBeTruthy();
+    expect(screen.getByText('Escolha a marca.')).toBeTruthy();
+    expect(screen.getByText(/antes de «Publicar»/)).toBeTruthy();
+  });
+
+  it('tells a typed value from the option with the same words', () => {
+    mount(shopee({ antes: side({ attributes: [material(null, 'Algodão'), gender] }) }));
+    expect(rows()).toEqual([['Material', 'Algodão (texto digitado)', 'Algodão (opção da Shopee)']]);
+  });
+
+  it('keeps two attributes with the same name apart', () => {
+    const other = { ...material(21, 'Forro de lã'), attribute_id: 2 };
+    mount(shopee({ depois: side({ attributes: [other, gender] }) }));
+    expect(rows()).toEqual([
+      ['Material', 'Algodão', '—'],
+      ['Material (2)', '—', 'Forro de lã'],
+    ]);
+  });
+});

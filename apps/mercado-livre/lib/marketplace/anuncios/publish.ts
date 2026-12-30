@@ -664,17 +664,20 @@ export async function publishProduto(deps: PublishDeps, produtoId: string): Prom
     const resolved = await resolvePictures(deps, fotos, null, pictureMemo);
     if (resolved.pictures.length === 0) continue; // mapper inherits the parent set
     const ids = resolved.pictures.map((p) => p.id);
-    // ⚠️ #1087: under User Products the MEMBER is the listing — the parent set
-    // is not one — so the chart photo has to ride here too. It rode only the
-    // parent set, and `member.pictureIds ?? parentPictureIds` means any produto
-    // whose photos are TAGGED PER VARIANTE gives every member a non-empty own
-    // set and loses the chart image entirely. Measured: a member published with
-    // 3 pictures and no chart, the photo uploaded and cached either way.
+    // ⚠️ #1087: the chart photo has to ride HERE, not only on the parent set, in
+    // BOTH listing models. Under User Products the MEMBER is the listing, and
+    // `member.pictureIds ?? parentPictureIds` drops the parent set as soon as the
+    // member has photos of its own. On a legacy listing the buyer sees the
+    // selected variation's `picture_ids`, not the item gallery — and the items a
+    // User-Products migration creates came back with exactly those lists, chart
+    // missing (MLB8267914390, 30/12/2026). Legacy `getPicturesVariacao` appended
+    // it here too. The id is always in the item's `pictures` as well, so a
+    // variation never names a picture its item lacks.
     //
     // ⚠️ Added HERE rather than by handing `tabela.foto` to the member's own
     // `resolvePictures` call, and the reason is the CAP: that parameter carries
     // the PARENT rule, which appends the chart photo past `MAX_PICTURES` (an
-    // 11th). A member needs the legacy VARIATION rule instead. Mutation-proven
+    // 11th). A variation needs the legacy VARIATION rule instead. Mutation-proven
     // — routing it through that parameter publishes an 11-picture member.
     //
     // The `continue` above is left untouched: a member that resolved nothing
@@ -683,7 +686,7 @@ export async function publishProduto(deps: PublishDeps, produtoId: string): Prom
     // only when the produto has no resolvable fotos at all, and then the parent
     // set IS the chart photo alone — so that is a property of the current
     // `fotosForVariacao`, not a guarantee to lean on.)
-    if (listingModel === 'user-products' && tabela.foto) {
+    if (tabela.foto) {
       const chart = await resolveOnePicture(deps, tabela.foto, pictureMemo);
       if (chart && !ids.includes(chart.id)) {
         // ⚠️ At the cap the LAST slot is REPLACED, never appended — the legacy
@@ -1524,11 +1527,10 @@ async function findVariacaoLink(
  * as one EXTRA picture APPENDED after the produto fotos — the legacy parent
  * flow appended it even at 10 produto fotos (an 11th picture; ML accepts 12).
  *
- * ⚠️ `tabelaFoto` is the PARENT-set rule only. A User-Products member gets the
- * chart photo from the caller instead, under the legacy VARIATION rule —
- * replace the last slot at the cap rather than reach an 11th. Passing it here
- * for a member would also break the inherit path; see the ⚠️ at the per-member
- * loop in {@link publishProduto} (#1087).
+ * ⚠️ `tabelaFoto` is the PARENT-set rule only. A variation (legacy) or member
+ * (User Products) gets the chart photo from the caller instead, under the legacy
+ * VARIATION rule — replace the last slot at the cap rather than reach an 11th;
+ * see the ⚠️ at the per-variation loop in {@link publishProduto} (#1087).
  */
 async function resolvePictures(
   deps: PublishDeps,

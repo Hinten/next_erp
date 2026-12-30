@@ -101,7 +101,11 @@
  *    run). A lost precondition re-reads: still this run and this page ⇒ retried
  *    (at most three attempts), else stop;
  *  - **7** — the next page enqueued NAMED by its number; past the last page,
- *    Decide and Close in the same dispatch.
+ *    Decide and Close in the same dispatch;
+ *  - **8** — the listing problems Amazon reported for the SKUs step 4 read
+ *    (`problemas/registrarProblemas.ts`), LAST and contained: a Firestore failure or
+ *    an unreadable row there is one WARNING line, never a failed stock page.
+ *    The next daily run reads every SKU again.
  *
  * ## Decide (`fase: 'decidindo'`)
  *
@@ -215,6 +219,7 @@ import {
   pedidoReconciliacaoEstoqueAmazonSchema,
   reconciliacaoEstoqueAmazonSchema,
 } from '@delfrance/schemas';
+import { ZodError } from 'zod';
 
 import {
   ACAO_AVISO_CONTA_ESTOQUE_AMAZON,
@@ -287,7 +292,9 @@ import {
   FALHA_LEITURA_AMAZON,
   classificarFalhaDeLeituraAmazon,
 } from '../pedidos/falhaLeituraAmazon';
+import { type SkuLidoAmazon, registrarProblemasAmazon } from '../problemas/registrarProblemas';
 import {
+  type AvaliacaoLoteEstoqueAmazon,
   type AvaliacaoSkuEstoqueAmazon,
   DESFECHO_AVALIACAO_ESTOQUE_AMAZON,
   avaliarSkusEstoqueAmazon,
@@ -301,6 +308,7 @@ import {
   depositoIdGravavelDaContaEstoqueAmazon,
   formasRefDepositoEstoqueAmazon,
 } from './familiaEstoque';
+import { DADOS_LEITURA_RECONCILIACAO_AMAZON } from './gateListing';
 import { MOTIVO_ESTOQUE_AMAZON, RECUSAS_HUMANAS_ESTOQUE_AMAZON } from './motivosEstoque';
 import { CAMINHO_LOTE_ESTOQUE_AMAZON, caminhoDoLote } from './planoEstoque';
 import type { ProdutorEstoqueAmazon } from './produtorEstoque';
@@ -1683,6 +1691,7 @@ async function caminhar(
 
   // ---- 4: the evaluator. ----
   let avaliados: readonly AvaliacaoSkuEstoqueAmazon[] = [];
+  let lidos: readonly SkuLidoAmazon[] = [];
   if (aAvaliar.length > 0) {
     const sellerId = e.contexto.conta.selling_partner_id;
     if (typeof sellerId !== 'string' || sellerId === '') {
@@ -1701,7 +1710,13 @@ async function caminhar(
           esperar: deps.esperar,
         },
         aAvaliar,
-        { depositoId, prazoMs: e.prazoMs, maxGets: null, vinculosLidos: leituras },
+        {
+          depositoId,
+          prazoMs: e.prazoMs,
+          maxGets: null,
+          vinculosLidos: leituras,
+          incluir: DADOS_LEITURA_RECONCILIACAO_AMAZON,
+        },
       );
     } catch (err) {
       if (!(err instanceof AmazonThrottleError)) throw err;
@@ -1726,6 +1741,7 @@ async function caminhar(
       );
     }
     avaliados = avaliacao.skus;
+    lidos = skusLidos(avaliacao);
     contagem.enviaveis = avaliacao.contagem.enviaveis;
     contagem.zeroSemLinha = avaliacao.contagem.zeroSemLinha;
     contagem.recusasHumanas = avaliacao.contagem.recusasHumanas;
@@ -1792,11 +1808,57 @@ async function caminhar(
   }
 
   // ---- 7: the next page, or the decide. ----
-  if (concluiu) return decidir(e, depois, contagemPagina);
-  await deps.agendador().enfileirarLote(tarefaDaPagina(t.contaId, t.execucaoId, t.pagina + 1), {
-    nome: nomePaginaReconciliacao(t.contaId, t.execucaoId, t.pagina + 1),
+  let resultado: ResultadoPaginaReconciliacaoEstoqueAmazon;
+  if (concluiu) {
+    resultado = await decidir(e, depois, contagemPagina);
+  } else {
+    await deps.agendador().enfileirarLote(tarefaDaPagina(t.contaId, t.execucaoId, t.pagina + 1), {
+      nome: nomePaginaReconciliacao(t.contaId, t.execucaoId, t.pagina + 1),
+    });
+    resultado = resultadoPagina(ACAO_PAGINA_RECONCILIACAO.paginaConcluida, {
+      pagina: contagemPagina,
+    });
+  }
+
+  // ---- 8: the listing problems, once the stock page is safe. ----
+  await registrarProblemasDaPagina(e, lidos);
+  return resultado;
+}
+
+/** The SKUs Amazon answered, each with the link its row names. */
+function skusLidos({
+  skus,
+  leituras,
+}: Extract<
+  AvaliacaoLoteEstoqueAmazon,
+  { readonly tipo: typeof DESFECHO_AVALIACAO_ESTOQUE_AMAZON.completa }
+>): SkuLidoAmazon[] {
+  return skus.flatMap(({ sku, vinculo }) => {
+    const leitura = leituras.get(sku);
+    const linkDocId = vinculo?.linkIds[0];
+    return leitura === undefined || vinculo === null || linkDocId === undefined
+      ? []
+      : [{ sku, donoId: vinculo.donoId, linkDocId, leitura }];
   });
-  return resultadoPagina(ACAO_PAGINA_RECONCILIACAO.paginaConcluida, { pagina: contagemPagina });
+}
+
+/** Step 8 (module header): contained, because the stock page it follows is already done. */
+async function registrarProblemasDaPagina(
+  { db, t, deps }: Execucao,
+  lidos: readonly SkuLidoAmazon[],
+): Promise<void> {
+  try {
+    await registrarProblemasAmazon(db, t.contaId, lidos, deps.agora());
+  } catch (err) {
+    if (!isGrpcStatusError(err) && !(err instanceof ZodError)) throw err;
+    registrar(
+      deps.logger,
+      t.contaId,
+      'WARNING',
+      '[amazon/estoque] reconciliação: problemas dos anúncios não gravados',
+      { etapa: 'problemas', erro: err.name, codigoGrpc: isGrpcStatusError(err) ? err.code : null },
+    );
+  }
 }
 
 /* --------------------------------- Decide ---------------------------------- */

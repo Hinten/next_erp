@@ -414,7 +414,7 @@ sequential and starts only after phase 1 settled.
   `onProdutoChanged` twice — the parent's create (a history row, a no-op price
   propagation, a `reapontarKitsQueReferenciam` query that finds no kit naming a
   brand-new id) and the child's update (a history row). No estoque row is written,
-  so no estoque trigger fires, and `onProdutoMediaChanged` does not fire on a
+  so no estoque trigger fires, and the media step does not run on a
   create. **Pick the flag from the rehearsal's measured function backlog** — the
   script finishing early does not end the freeze while the functions fleet is
   still draining.

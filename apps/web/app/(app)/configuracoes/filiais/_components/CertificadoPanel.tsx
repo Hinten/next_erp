@@ -32,7 +32,6 @@ import {
 } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { getDoc } from 'firebase/firestore';
 
 import { PERM } from '@delfrance/auth';
 import {
@@ -45,12 +44,18 @@ import { CERTIFICADO_CACHE_TTL_MS, type CertificadoFilialInfo } from '@delfrance
 import { useConfirmDialog } from '@/app/(app)/pedidos/_components/ConfirmDialog';
 import { usePermission } from '@/lib/auth';
 import { filialCollection } from '@/lib/data/filialCollection';
+import {
+  RegistroNaoConferidoError,
+  lerDocConferido,
+  retryConferido,
+} from '@/lib/data/lerDocConferido';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useNFeClient } from '@/lib/nfe/client';
 import {
   showCopyableNotification,
   showErrorNotification,
 } from '@/lib/notifications/showErrorNotification';
+import { ConfigNaoConferida } from './ConfigNaoConferida';
 
 /**
  * Read a File's bytes as base64 (browser-safe). Uses `FileReader.readAsDataURL`
@@ -94,10 +99,11 @@ export function CertificadoPanel({ filialId }: { filialId: string }) {
 
   const filialQuery = useQuery({
     queryKey: ['filial', filialId],
-    queryFn: async () => {
-      const snap = await getDoc(filialCollection.docRef(db, {}, filialId));
-      return snap.exists() ? snap.data() : null;
-    },
+    // A filial this browser cannot find is not a filial without a certificate.
+    queryFn: () => lerDocConferido(filialCollection.docRef(db, {}, filialId)),
+    // A paused offline query has no data either, which would read as "sem certificado".
+    networkMode: 'always',
+    retry: retryConferido(1),
   });
 
   const certificado: CertificadoFilialInfo | null = filialQuery.data?.certificado ?? null;
@@ -193,6 +199,15 @@ export function CertificadoPanel({ filialId }: { filialId: string }) {
   }
 
   if (filialQuery.isLoading) return <Loader size="sm" />;
+  if (filialQuery.error instanceof RegistroNaoConferidoError) {
+    return (
+      <ConfigNaoConferida
+        erro={filialQuery.error}
+        tentando={filialQuery.isFetching}
+        onTentarDeNovo={() => void filialQuery.refetch()}
+      />
+    );
+  }
   if (filialQuery.isError) {
     return (
       <Alert color="red" title="Falha ao carregar a filial">

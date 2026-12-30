@@ -6,7 +6,8 @@
  * option (`atributo_opcao`) under the main product's store id. The brake (`conferirFreioLi`): a field
  * the read does not say ⇒ look again; a first strike ⇒ look again with the strike counted; a second
  * strike comes back as `perdido` for the caller to end the job with. After a read, the member's link
- * documents mirror what the store showed (`espelharMembroLi`).
+ * documents mirror what the store showed (`espelharMembroLi`). The main product's public address is
+ * noted here.
  */
 import { isTransientGrpcError } from '@delfrance/data/admin/grpcErrors';
 import {
@@ -106,6 +107,7 @@ export async function lerMembroLi<L extends LeituraDoDetalheLi>(
       : d.tipo === TIPO_PRODUTO_LI.atributoOpcao &&
         idDoRecursoLi(d.pai, RECURSO_URI_LI.produto) === paiIdLi;
   if (d.id !== idLi || !papel) return { kind: 'identidade' };
+  if (paiIdLi === null) e.anotarEndereco(idLi, d.url);
 
   const freio = conferirFreioLi(entrada, d, idLi);
   if (freio.kind === 'olhar-de-novo') return { kind: 'desfecho', desfecho: olharLi() };

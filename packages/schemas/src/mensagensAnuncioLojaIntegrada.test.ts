@@ -763,7 +763,7 @@ describe('how a job’s end is told', () => {
 it('what a click is told, whole', () => {
   expect(MENSAGEM_INICIO_ANUNCIO_LI).toEqual({
     emAndamento:
-      'Já existe uma ação em andamento para este produto nesta loja. Espere ela terminar e tente de novo.',
+      'Nada foi feito: já havia uma ação em andamento para este produto nesta loja. Quando ela terminar, tente de novo.',
     fichaDesatualizada: 'O cadastro deste cartão mudou. Recarregue a página.',
     emConflito: 'O anúncio foi alterado por outra ação ao mesmo tempo. Tente de novo.',
     documentoIlegivel:

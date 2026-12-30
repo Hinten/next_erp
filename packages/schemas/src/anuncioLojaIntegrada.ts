@@ -149,23 +149,33 @@ export const fichaAnuncioLiSchema = z.object({
 });
 export type FichaAnuncioLi = z.infer<typeof fichaAnuncioLiSchema>;
 
+const CAMPOS_DA_FICHA = fichaAnuncioLiSchema.keyof().options;
+
 /**
- * Are the two cards the same? Exact, the categories in order.
+ * The fields the two cards do not agree on, in the card's own order. Exact, the categories in order.
  *
  * Equal: a description `null` and `''`. Distinct: `[1, 2]` and `[2, 1]`; `null` and `false`; a text
  * with one space more.
  */
-export function mesmaFichaLi(a: FichaAnuncioLi, b: FichaAnuncioLi): boolean {
+export function camposDiferentesFichaLi(
+  a: FichaAnuncioLi,
+  b: FichaAnuncioLi,
+): readonly (keyof FichaAnuncioLi)[] {
   const deA = a.categorias ?? [];
   const deB = b.categorias ?? [];
-  return (
-    deA.length === deB.length &&
-    deA.every((id, i) => id === deB[i]) &&
-    a.marca === b.marca &&
-    a.destaque === b.destaque &&
-    a.usado === b.usado &&
-    (a.descricao ?? '') === (b.descricao ?? '')
-  );
+  const iguais = {
+    categorias: deA.length === deB.length && deA.every((id, i) => id === deB[i]),
+    marca: a.marca === b.marca,
+    destaque: a.destaque === b.destaque,
+    usado: a.usado === b.usado,
+    descricao: (a.descricao ?? '') === (b.descricao ?? ''),
+  } satisfies Record<keyof FichaAnuncioLi, boolean>;
+  return CAMPOS_DA_FICHA.filter((campo) => !iguais[campo]);
+}
+
+/** Are the two cards the same, by {@link camposDiferentesFichaLi}? */
+export function mesmaFichaLi(a: FichaAnuncioLi, b: FichaAnuncioLi): boolean {
+  return camposDiferentesFichaLi(a, b).length === 0;
 }
 
 /**
@@ -371,6 +381,11 @@ export const anuncioLojaIntegradaSchema = z.object({
   ficha: fichaAnuncioLiSchema.nullable().default(null),
   /** When a click last saved the card. `null` = nobody confirmed it yet. */
   fichaEm: millisSinceEpoch().nullable().default(null),
+  /**
+   * `fichaEm` of the card the last started Enviar took; no other action writes it. `null` = none
+   * ever started. Never compare `fichaEm` with `atualizadoEm` for this: a Pausar moves that one too.
+   */
+  fichaEnviadaEm: millisSinceEpoch().nullable().default(null),
 
   // The facts.
   pausado: z.boolean().default(false),
@@ -414,6 +429,7 @@ export const anuncioLojaIntegradaSchema = z.object({
   fotos: registroFotosLiSchema.nullable().default(null),
 
   // What the card shows.
+  /** Written only as `null`: how far a run is stands in `membros`. */
   progresso: z.object({ feitos: contagemSchema, total: contagemSchema }).nullable().default(null),
   codigo: z.string().nullable().default(null),
   /** The action that wrote `codigo`: a later Pausar leaves an open Enviar error in place. */
@@ -447,7 +463,10 @@ export const anuncioLojaIntegradaSchema = z.object({
     )
     .max(20)
     .default([]),
+  /** The main product's public address, as the store answered it. */
   url: z.string().nullable().default(null),
+  /** The store id `url` is of: it counts only beside a link naming this one. */
+  urlDe: idLiSchema.nullable().default(null),
   iniciadoEm: millisSinceEpoch().nullable().default(null),
   atualizadoEm: millisSinceEpoch().nullable().default(null),
 });

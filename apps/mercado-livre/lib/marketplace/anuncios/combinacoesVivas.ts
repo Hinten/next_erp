@@ -30,9 +30,9 @@
  * falls back to the ERP's combinations.
  */
 import type { MlAttribute, MlItem } from '@delfrance/integrations-mercado-livre';
+import { mesmoValorDeAtributoMl } from '@delfrance/schemas/mercado-livre';
 
-import { matchVariante } from '../importacao/taxonomiaCore';
-import { atributoAtual, mesmoValorDeAtributoMl } from './agrupamentoUp';
+import { atributoAtual, importadorVincularia } from './agrupamentoUp';
 import type { PublishVariationChild } from './publishCore';
 import { idDaVariacao } from './variacoesFantasma';
 
@@ -166,7 +166,7 @@ export interface VariacaoPublicada {
  *     which live value it became.
  *
  * ⚠️ The sibling's live value is taken only when the importer would link the two
- * names (`matchVariante`). Beyond that nothing says whether the option was
+ * names (`importadorVincularia`). Beyond that nothing says whether the option was
  * renamed or the sibling was moved to another option in the ERP, and guessing
  * would publish a blue shirt as black. So it is an issue naming both values.
  *
@@ -264,12 +264,6 @@ export function mesmaCombinacao(a: readonly MlAttribute[], b: readonly MlAttribu
       return y != null && mesmoValorDeAtributoMl(x, y);
     })
   );
-}
-
-/** Would the importer have linked this live value to this ERP option? */
-function importadorVincularia(doErp: MlAttribute, vivo: MlAttribute): boolean {
-  if (doErp.value_name == null || vivo.value_name == null) return false;
-  return matchVariante([{ id: '', nome: doErp.value_name }], null, vivo.value_name) != null;
 }
 
 function rotulo(a: MlAttribute): string {

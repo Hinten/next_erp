@@ -1775,7 +1775,6 @@ const REVERIFICAR_200 = {
   violacoes: [],
   violacoesLidas: true,
   modelos: null,
-  avisoResolvido: false,
   avisoReceitaKit: null,
   chamadasShopee: 2,
 };

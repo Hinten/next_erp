@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen } from '@testing-library/react';
 import { initializeApp } from 'firebase/app';
 import { getFirestore, queryEqual, type Query } from 'firebase/firestore';
+import { FormProvider, useForm } from 'react-hook-form';
 import { buildQuery, limit, whereEqual } from '@delfrance/data';
 import { AfterSaveBlockedError, type FieldConfig, type FieldRenderProps } from '@delfrance/ui';
 import { CAMPO_MUDANCAS_REFERENCIAS, CAMPO_REFERENCIAS } from '@/lib/produtos/fotosReferencia';
@@ -33,8 +34,9 @@ import { MENSAGEM_RASCUNHO_SHOPEE_PENDENTE } from '@/lib/produtos/rascunhoShopee
  * `onDirtyChange` arms `extraDirty`, and `onAfterSave` stops the navigation
  * AFTER the Mercado Livre flush — never flushing a draft.
  *
- * Plus the edit-only Amazon tab (step 9): its anchor never reaches the produto
- * write, and what the page hands it.
+ * Plus the edit-only Amazon (step 9) and Loja Integrada (step 11) tabs: their
+ * anchors never reach the produto write, and what the page hands them. Text typed in the Loja
+ * Integrada one and not sent arms the same leave-guard and the same stop.
  *
  * `ObjectView` is stubbed to capture its props; only the I/O edges are doubled
  * (the snapshot hooks, the kit-status use-case, the Shopee link hook, the
@@ -42,6 +44,7 @@ import { MENSAGEM_RASCUNHO_SHOPEE_PENDENTE } from '@/lib/produtos/rascunhoShopee
  */
 
 interface Capturado {
+  title?: ReactNode;
   schema?: { shape: Record<string, unknown> };
   sections?: string[];
   excludedFields?: string[];
@@ -88,6 +91,10 @@ const h = vi.hoisted(() => ({
   mlTab: null as Record<string, unknown> | null,
   /** The props the page handed the (stubbed) Amazon tab, last render. */
   amazonTab: null as Record<string, unknown> | null,
+  /** The props the page handed the (stubbed) Loja Integrada tab, last render. */
+  liTab: null as Record<string, unknown> | null,
+  /** A new produto's doc is still loading: the hook keeps the last one's meanwhile. */
+  carregandoDoc: false,
   /**
    * The STORED variation children the page's `paiId == p1` query answers
    * (KNOWN #9 round 2); every other live query answers `[]`. Replace the
@@ -96,6 +103,8 @@ const h = vi.hoisted(() => ({
   filhos: [] as { id: string; data: Record<string, unknown> }[],
   /** Whether that children answer came from the browser's cache. */
   filhosDoCache: false,
+  /** That answer as last given: one object until it changes, as the hook keeps it. */
+  snapDosFilhos: null as { data: unknown; fromCache: boolean } | null,
   /** One instance each, as in the app: a new one per render would rebuild every memo. */
   vazio: [] as never[],
   storage: {},
@@ -131,9 +140,10 @@ vi.mock('@/lib/firebase/client', () => ({
 }));
 vi.mock('@delfrance/data/hooks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@delfrance/data/hooks')>()),
-  useSnapshot: (q: Query | null) => ({
-    data:
-      q && queryEqual(q, consultaDosFilhos())
+  useSnapshot: (q: Query | null) => {
+    const filhos = q !== null && queryEqual(q, consultaDosFilhos());
+    const snap = {
+      data: filhos
         ? h.filhos
         : q &&
             queryEqual(
@@ -142,15 +152,21 @@ vi.mock('@delfrance/data/hooks', async (importOriginal) => ({
             )
           ? h.parentChildren
           : h.vazio,
-    loading: false,
-    error: undefined,
-    fromCache: q !== null && queryEqual(q, consultaDosFilhos()) && h.filhosDoCache,
-  }),
+      loading: false,
+      error: undefined,
+      fromCache: filhos && h.filhosDoCache,
+    };
+    if (!filhos) return snap;
+    const antes = h.snapDosFilhos;
+    if (antes?.data === snap.data && antes.fromCache === snap.fromCache) return antes;
+    h.snapDosFilhos = snap;
+    return snap;
+  },
   useDocSnapshot: (ref: { path: string } | null): Snap => {
     const data = ref ? h.docs.get(ref.path) : undefined;
     return {
       data: ref && data ? { id: ref.path.split('/').at(-1)!, data } : null,
-      loading: false,
+      loading: h.carregandoDoc,
       error: undefined,
       fromCache: false,
     };
@@ -193,6 +209,12 @@ vi.mock('../../_components/amazon/AmazonVinculosTab', () => ({
     return <div data-testid="amazon-tab-stub" />;
   },
 }));
+vi.mock('../../_components/loja-integrada/LojaIntegradaTab', () => ({
+  LojaIntegradaTab: (props: Record<string, unknown>) => {
+    h.liTab = props;
+    return <div data-testid="li-tab-stub" />;
+  },
+}));
 vi.mock('@/lib/shopee/kitNativo', () => ({
   useKitNativoShopee: (_db: unknown, raiz: string | null) => {
     h.raizes.push(raiz);
@@ -212,6 +234,7 @@ import EditarProdutoPage from './page';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import {
   SECTION_AMAZON,
+  SECTION_LOJA_INTEGRADA,
   SECTION_SHOPEE,
   produtoObjectViewSchema,
 } from '../../_components/produtoFields';
@@ -265,6 +288,8 @@ beforeEach(() => {
   h.shopeeTab = null;
   h.mlTab = null;
   h.amazonTab = null;
+  h.liTab = null;
+  h.carregandoDoc = false;
   h.filhos = [];
   h.filhosDoCache = false;
   h.parentChildren = [];
@@ -284,6 +309,30 @@ it('opens with the product settings in Dados gerais and ends with Histórico', (
     ocultarDaIa: { label: 'Ocultar da IA', section: 'Dados gerais', hidden: false },
     modificacoes: { label: 'Histórico', section: 'Histórico' },
   });
+});
+
+it('the heading names the produto only once its own document is there', () => {
+  function Cabecalho() {
+    const form = useForm({ defaultValues: { nome: 'Camisa', sku: 'SKU-A' } });
+    return <FormProvider {...form}>{capturado().title}</FormProvider>;
+  }
+  const titulo = () => {
+    const { container, unmount } = render(
+      <MantineTestProvider>
+        <Cabecalho />
+      </MantineTestProvider>,
+    );
+    const texto = container.querySelector('h2')?.textContent;
+    unmount();
+    return texto;
+  };
+  h.docs.set('produtos/p1', { nome: 'Camisa', sku: 'SKU-A', paiId: null });
+  const atualizar = montar();
+  expect(titulo()).toBe('Editar Camisa - SKU-A');
+  // The last produto's document is still in hand.
+  h.carregandoDoc = true;
+  atualizar();
+  expect(titulo()).toBe('Editar produto');
 });
 
 describe('direct variation editing', () => {
@@ -335,6 +384,7 @@ describe('produtos/[id]/editar — the Amazon tab (step 9)', () => {
     expect(daTela).toEqual([
       'modificacoes',
       'amazon',
+      'lojaIntegrada',
       CAMPO_REFERENCIAS,
       ...(ERP_MCP_ENABLED ? ['contextoMcp'] : []),
     ]);
@@ -401,6 +451,98 @@ describe('produtos/[id]/editar — the Amazon tab (step 9)', () => {
   it('NEAR-MISS: the produto doc not loaded ⇒ `null`, so the tab reads nothing', () => {
     montar();
     expect(abaAmazon()?.produto).toBeNull();
+  });
+});
+
+describe('produtos/[id]/editar — the Loja Integrada tab (step 11)', () => {
+  function abaLi() {
+    const campo = capturado().fields?.lojaIntegrada;
+    if (!campo?.renderInput) throw new Error('the page overrides no «lojaIntegrada» input');
+    expect(campo.section).toBe(SECTION_LOJA_INTEGRADA);
+    render(
+      <MantineTestProvider>
+        {campo.renderInput({} as FieldRenderProps) as ReactNode}
+      </MantineTestProvider>,
+    );
+    return h.liTab;
+  }
+
+  it('hands the tab the main product, the names and SKUs', () => {
+    h.docs.set('produtos/p1', { nome: 'Camisa', sku: 'SKU-A', paiId: null, ehKit: false });
+    h.filhos = [
+      { id: 'prod-filho-1', data: { nome: 'Camisa M', sku: 'SKU-A-M', paiId: 'p1' } },
+      { id: 'prod-filho-2', data: { nome: 'Camisa G', paiId: 'p1' } },
+    ];
+    montar();
+    expect(abaLi()).toEqual({
+      produtoId: 'p1',
+      db,
+      produto: { paiId: null, nome: 'Camisa', sku: 'SKU-A' },
+      filhos: [
+        { id: 'prod-filho-1', nome: 'Camisa M', sku: 'SKU-A-M' },
+        { id: 'prod-filho-2', nome: 'Camisa G', sku: null },
+      ],
+      produtoSujoForaDoFormulario: false,
+      onDirtyChange: expect.any(Function),
+    });
+  });
+
+  it('an unsaved variation price reaches the tab, and its save does too', () => {
+    h.docs.set('produtos/p1', { nome: 'Camisa', sku: 'SKU-A', paiId: null, ehKit: false });
+    montar();
+    act(() => variationManager().onPriceDirtyChange(true));
+    expect(abaLi()?.produtoSujoForaDoFormulario).toBe(true);
+    act(() => variationManager().onPriceDirtyChange(false));
+    expect(abaLi()?.produtoSujoForaDoFormulario).toBe(false);
+  });
+
+  it('a variation’s page says whose variation it is', () => {
+    h.docs.set('produtos/p1', { nome: 'Camisa M', sku: 'SKU-A-M', paiId: 'root' });
+    montar();
+    expect(abaLi()?.produto).toEqual({ paiId: 'root', nome: 'Camisa M', sku: 'SKU-A-M' });
+  });
+
+  it('a stored rename reaches the tab, the main product’s and a variation’s', () => {
+    h.docs.set('produtos/p1', { nome: 'Camisa', sku: 'SKU-A', paiId: null });
+    h.filhos = [{ id: 'prod-filho-1', data: { nome: 'Camisa M', sku: 'SKU-A-M', paiId: 'p1' } }];
+    const atualizar = montar();
+    abaLi();
+    h.docs.set('produtos/p1', { nome: 'Camisa Nova', sku: 'SKU-B', paiId: null });
+    atualizar();
+    expect(abaLi()?.produto).toEqual({ paiId: null, nome: 'Camisa Nova', sku: 'SKU-B' });
+    h.filhos = [
+      { id: 'prod-filho-1', data: { nome: 'Camisa Média', sku: 'SKU-B-M', paiId: 'p1' } },
+    ];
+    atualizar();
+    expect(abaLi()?.filhos).toEqual([{ id: 'prod-filho-1', nome: 'Camisa Média', sku: 'SKU-B-M' }]);
+  });
+
+  it('a raw document (it failed its schema) hands over no name the tab would trip on', () => {
+    h.docs.set('produtos/p1', { nome: 7, sku: 7001 });
+    h.filhos = [
+      { id: 'prod-filho-1', data: { nome: null, sku: 7002, paiId: 'p1' } },
+      { id: 'prod-filho-2', data: { nome: 8, sku: null, paiId: 'p1' } },
+    ];
+    montar();
+    expect(abaLi()).toMatchObject({
+      produto: { paiId: null, nome: null, sku: null },
+      filhos: [
+        { id: 'prod-filho-1', nome: null, sku: null },
+        { id: 'prod-filho-2', nome: null, sku: null },
+      ],
+    });
+  });
+
+  it('nothing to hand over yet: no document, or the last produto’s while this one loads', () => {
+    const atualizar = montar();
+    expect(abaLi()?.produto).toBeUndefined();
+    h.docs.set('produtos/p1', { nome: 'Camisa', sku: 'SKU-A', paiId: null });
+    atualizar();
+    expect(abaLi()?.produto).toEqual({ paiId: null, nome: 'Camisa', sku: 'SKU-A' });
+    // The same document, still in hand while the hook waits for another one.
+    h.carregandoDoc = true;
+    atualizar();
+    expect(abaLi()?.produto).toBeUndefined();
   });
 });
 
@@ -676,7 +818,7 @@ describe('produtos/[id]/editar — the Shopee native-kit notice (step 19, R-v, M
 });
 
 /** Render one of the page's self-contained tabs as ObjectView would. */
-function renderAba(nome: 'shopee' | 'mercadoLivre', disabled = false): void {
+function renderAba(nome: 'shopee' | 'mercadoLivre' | 'lojaIntegrada', disabled = false): void {
   const renderInput = capturado().fields?.[nome]?.renderInput;
   if (!renderInput) throw new Error(`the page gives the ${nome} tab no input`);
   const props: FieldRenderProps = {
@@ -747,6 +889,116 @@ describe('produtos/[id]/editar — the Shopee tab (step 21, #1529; drafts #1911)
     expect(h.shopeeTab).not.toHaveProperty('flushRef');
     expect(h.shopeeTab).toHaveProperty('onDirtyChange');
     expect(typeof h.shopeeTab?.onDirtyChange).toBe('function');
+  });
+});
+
+describe('produtos/[id]/editar — text typed in the Loja Integrada tab and not sent (step 11)', () => {
+  const PENDENTE =
+    'A aba Loja Integrada tem alterações não enviadas: use «Enviar» ou «Desfazer alterações». O ' +
+    'que você alterou no produto já foi salvo.';
+  const reporter = () => {
+    const onDirtyChange = h.liTab?.onDirtyChange;
+    if (typeof onDirtyChange !== 'function') throw new Error('the tab got no onDirtyChange');
+    return onDirtyChange as (sujo: boolean) => void;
+  };
+  /** What the tab says from its effect: outside any render of the page. */
+  const reportar = (sujo: boolean) => act(() => reporter()(sujo));
+  /** What ends in the way out of the page, when nothing stops it. */
+  const terminarSalvar = () => capturado().onAfterSave!('p1', {});
+
+  beforeEach(() => {
+    h.docs.set('produtos/p1', { nome: 'Camisa', sku: 'SKU-A', paiId: null, ehKit: false });
+    montar();
+  });
+
+  it.each<[string, () => void]>([
+    ['the tab was never opened', () => undefined],
+    [
+      'the tab was opened, and nothing was typed',
+      () => {
+        renderAba('lojaIntegrada');
+        reportar(false);
+      },
+    ],
+  ])('%s: the page is not even drawn again, and a save leaves it', async (_caso, usarAba) => {
+    const antes = capturado();
+    usarAba();
+    expect(capturado()).toBe(antes);
+    expect(antes.extraDirty).toBe(false);
+    await expect(terminarSalvar()).resolves.toBeUndefined();
+  });
+
+  it('typed: the guard is armed and a save stays on the page; sent or undone: both let go', async () => {
+    renderAba('lojaIntegrada');
+    reportar(true);
+    expect(capturado().extraDirty).toBe(true);
+    const parada = await terminarSalvar().catch((err: unknown) => err);
+    expect(parada).toBeInstanceOf(AfterSaveBlockedError);
+    expect(parada).toHaveProperty('message', PENDENTE);
+
+    reportar(false);
+    expect(capturado().extraDirty).toBe(false);
+    await expect(terminarSalvar()).resolves.toBeUndefined();
+  });
+
+  it('a stopped save leaves the page as it was, the assistant’s marks included', async () => {
+    renderAba('lojaIntegrada');
+    reportar(true);
+    const antes = capturado();
+    await act(async () => {
+      await terminarSalvar().catch(() => undefined);
+    });
+    expect(capturado()).toBe(antes);
+  });
+
+  it('the stop comes after every write of the save', async () => {
+    let terminarMl: () => void = () => undefined;
+    const flushMl = vi.fn(() => new Promise<void>((pronto) => (terminarMl = pronto)));
+    registrarFlushMl(flushMl);
+    renderAba('lojaIntegrada');
+    reportar(true);
+    const obs = observar(terminarSalvar());
+    await drenar();
+    expect(flushMl).toHaveBeenCalledTimes(1);
+    expect(obs.estado).toBe('pendente');
+    terminarMl();
+    await drenar();
+    expect(obs.estado).toBe('erro');
+  });
+
+  it('each tab answers for itself: a clean one hides nothing of the other', async () => {
+    renderAba('shopee');
+    renderAba('lojaIntegrada');
+    reportarShopee(true);
+    reportar(true);
+    // One stop at a time, each with its own way out.
+    await expect(terminarSalvar()).rejects.toThrow(MENSAGEM_RASCUNHO_SHOPEE_PENDENTE);
+    reportarShopee(false);
+    expect(capturado().extraDirty).toBe(true);
+    await expect(terminarSalvar()).rejects.toThrow(PENDENTE);
+
+    reportarShopee(true);
+    reportar(false);
+    expect(capturado().extraDirty).toBe(true);
+    await expect(terminarSalvar()).rejects.toThrow(MENSAGEM_RASCUNHO_SHOPEE_PENDENTE);
+  });
+
+  it('a save under way looks at the text when it ends, not when it began', async () => {
+    renderAba('lojaIntegrada');
+    const comecouLimpo = capturado().onAfterSave!;
+    reportar(true);
+    await expect(comecouLimpo('p1', {})).rejects.toBeInstanceOf(AfterSaveBlockedError);
+    const comecouSujo = capturado().onAfterSave!;
+    reportar(false);
+    await expect(comecouSujo('p1', {})).resolves.toBeUndefined();
+  });
+
+  it('the reporter keeps ONE identity across page renders: the tab’s effect depends on it', () => {
+    renderAba('lojaIntegrada');
+    const antes = reporter();
+    reportar(true);
+    renderAba('lojaIntegrada');
+    expect(reporter()).toBe(antes);
   });
 });
 

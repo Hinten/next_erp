@@ -372,8 +372,16 @@ export async function originalPhoto(db: Firestore, actor: Principal, raw: unknow
   };
 }
 
-/** The most staged photos one `organizar_fotos` call, or one `promote` call, takes. */
-export const PHOTOS_PER_CALL = 10;
+/**
+ * The most staged photos one proposal takes, or one `promote` call: a family of six
+ * colours with nine photos each, and some room. Before raising it, check what bounds it:
+ * the approval copies every photo inside the function's 120 s, the review screen spends
+ * one of the operator's 120 calls per minute on each thumbnail, and the stored proposal
+ * holds about 1 kB per photo, before and after, out of `boundedJson`'s 400 kB.
+ */
+export const PHOTOS_PER_CALL = 60;
+/** Photos `promote` copies at once: up to 5 MiB each, in a 512 MiB instance. */
+const PROMOTE_BATCH = 4;
 export const organize = z.strictObject({
   owner,
   id: docIdSchema.max(180),
@@ -399,21 +407,36 @@ function target(a: Owner, hash: string) {
     storagePath: (product ? productOriginalPath : tabMediOriginalPath)(a.id, hash, 'jpg'),
   };
 }
+/** Every result, or the first failure once nothing is running any more. */
+async function settled<T>(work: Promise<T>[]): Promise<T[]> {
+  await Promise.allSettled(work);
+  return Promise.all(work);
+}
 export async function promote(db: Firestore, person: Principal, input: unknown) {
   const a = organize.parse(input);
-  for (const uploadId of a.uploadIds) {
-    const { bytes, hash } = await load(db, person, uploadId, (h) => target(a, h).docId);
-    if (!bytes) continue;
-    const dest = target(a, hash);
-    await putArquivoAdmin({
-      db,
-      bucket: getStorage(getAdminApp()).bucket(),
-      ...dest,
-      bytes,
-      contentType: 'image/jpeg',
-      filetype: filetypeFromMime('image/jpeg'),
-      resizeState: 'pending',
-    });
+  const ids = [...new Set(a.uploadIds)];
+  for (let i = 0; i < ids.length; i += PROMOTE_BATCH) {
+    const loaded = await settled(
+      ids
+        .slice(i, i + PROMOTE_BATCH)
+        .map((uploadId) => load(db, person, uploadId, (h) => target(a, h).docId)),
+    );
+    // One write per file: two uploads may hold the same photo, and parallel writes of one
+    // arquivo would each mint a download token, leaving a `url` the object may not accept.
+    const files = new Map(loaded.flatMap(({ hash, bytes }) => (bytes ? [[hash, bytes]] : [])));
+    await settled(
+      [...files].map(([hash, bytes]) =>
+        putArquivoAdmin({
+          db,
+          bucket: getStorage(getAdminApp()).bucket(),
+          ...target(a, hash),
+          bytes,
+          contentType: 'image/jpeg',
+          filetype: filetypeFromMime('image/jpeg'),
+          resizeState: 'pending',
+        }),
+      ),
+    );
   }
 }
 /**

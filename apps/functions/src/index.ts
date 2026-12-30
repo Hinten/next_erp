@@ -21,7 +21,6 @@ export {
 export { resizeProductImage } from './product-images/resizeProductImage';
 export { reconcileProductImages } from './product-images/reconcileSweep';
 export { onArquivoDeleted } from './arquivos/onArquivoDeleted';
-export { onProdutoMediaChanged } from './arquivos/onProdutoMediaChanged';
 export { onTabMediMediaChanged } from './arquivos/onTabMediMediaChanged';
 export { onMensagemDeleted } from './arquivos/onMensagemDeleted';
 export { onFotoReferenciaDeleted } from './arquivos/onFotoReferenciaDeleted';
@@ -29,6 +28,7 @@ export { reconcileArquivoOrphans } from './arquivos/arquivoOrphanSweep';
 export { onProdutoDeleted } from './produtos/onProdutoDeleted';
 export { onProdutoChanged } from './produtos/onProdutoChanged';
 export { onProdutoExtraDataChanged } from './produtos/onProdutoExtraDataChanged';
+export { ignorarProblemasAnuncio } from './problemasAnuncio/ignorarProblemasAnuncio';
 export { onProdutoImpostoChanged } from './produtos/onProdutoImpostoChanged';
 export { onEstoqueDeleted } from './estoques/onEstoqueDeleted';
 export { onBalancoDeleted } from './estoques/onBalancoDeleted';

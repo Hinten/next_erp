@@ -6,6 +6,7 @@
  * subcollection was dead code), and the API payload applies the `-1`/unit
  * normalization rules below.
  */
+import { nomeEnviadoAoMl } from '@delfrance/schemas/mercado-livre';
 
 /** One attribute as stored on the link doc (old `AttributesMLNew` wire shape). */
 export interface MlAttribute {
@@ -274,11 +275,7 @@ export function attributeToMercadoLivre(attr: MlAttribute): Record<string, unkno
   else if (attr.name != null) out.name = attr.name;
   const isNA = attr.value_id === '-1';
   if (attr.value_id != null) out.value_id = attr.value_id;
-  if (isNA) {
-    out.value_name = null;
-  } else if (attr.value_name != null) {
-    out.value_name = [attr.value_name, attr.unit_id].filter(Boolean).join(' ').trim();
-  }
+  if (isNA || attr.value_name != null) out.value_name = nomeEnviadoAoMl(attr);
   if (attr.attribute_group_id != null) out.attribute_group_id = attr.attribute_group_id;
   if (attr.attribute_group_name != null) out.attribute_group_name = attr.attribute_group_name;
   if (attr.unit_id != null && !isNA) out.unit_id = attr.unit_id;

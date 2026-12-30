@@ -158,7 +158,7 @@ functions deploy).**
     produto**, because `grupoDeVariacoesUid` is not in
     `PRODUTO_HISTORY_IGNORE_FIELDS`. It mirrors nothing onto a sole member:
     `espelhoDoMembroUnico` always sets this field to `null`.
-  - `onProdutoMediaChanged` finds no media change.
+  - Its media step (then the separate `onProdutoMediaChanged`) finds no media change.
 
   Before the deploy, the writes fire nothing.
 

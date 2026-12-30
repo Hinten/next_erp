@@ -40,6 +40,7 @@ import {
   integracaoCollection,
   migracaoUptinMercadoLivreCollection,
   produtoMercadoLivreLinkCollection,
+  produtoShopeeLinkCollection,
   grupoDeVariacoesCollection,
   tabelaDeMedidasCollection,
 } from '@delfrance/data/admin/collections';
@@ -744,6 +745,65 @@ it('rechecks UPtin proposals and verifies the actual receipt even when the origi
     await expect(review(db, operator, sent)).rejects.toThrow();
     await ref.update({ uid: 'different-owner' });
     await expect(runTool(db, delegated, 'consultar_migracao_uptin', { id })).rejects.toThrow();
+  } finally {
+    preflight.mockRestore();
+  }
+});
+
+it('approves a Shopee edit once, and refuses one whose listing changed meanwhile', async () => {
+  const [integracaoId, produtoId, linkDocId] = [randomUUID(), randomUUID(), 'A'.repeat(20)];
+  await integracaoCollection.docRef(db, {}, integracaoId).set({
+    shop_id: 555,
+    nome: 'Loja',
+    ativo: true,
+    tipo: INTEGRACAO_TIPO.shopee,
+  });
+  await produtoCollection.docRef(db, {}, produtoId).set({ nome: 'Camisa', sku: 'QA' + produtoId });
+  const link = produtoShopeeLinkCollection.docRef(db, { produtoId }, linkDocId);
+  // A legacy field the edit does not know about must survive it.
+  await link.set({
+    contaProdutoShopeeOuterRef: 'integracao/' + integracaoId,
+    item_id: 987,
+    item_name: 'Camisa',
+    campoAntigo: 'fica',
+  });
+  const preflight = vi.spyOn(marketplace, 'marketplaceRemote').mockImplementation(async () => ({
+    shopId: 555,
+    raizes: null,
+    busca: null,
+    recomendacoes: null,
+    categorias: [],
+    anuncios: [{ linkDocId, itemId: 987, aoVivo: null }],
+  }));
+  try {
+    const request = (requestId: string, item_name: string) =>
+      runTool(db, delegated, 'propor_anuncio_shopee', {
+        requestId,
+        integracaoId,
+        produtoId,
+        linkDocId,
+        motivo: 'Título mais claro',
+        item_name,
+      });
+    const stale = randomUUID();
+    await request(stale, 'Camisa azul');
+    await link.update({ item_name: 'Editado na tela' });
+    expect(await review(db, operator, approve(stale))).toMatchObject({ status: 'conflict' });
+    expect((await link.get()).get('item_name')).toBe('Editado na tela');
+
+    const id = randomUUID();
+    expect(await request(id, 'Camisa azul')).toMatchObject({ status: 'review' });
+    expect((await link.get()).get('item_name')).toBe('Editado na tela');
+    const before = Date.now();
+    expect(await review(db, operator, approve(id))).toMatchObject({ status: 'applied' });
+    const saved = (await link.get()).data()!;
+    expect(saved).toMatchObject({
+      item_name: 'Camisa azul',
+      item_id: 987,
+      campoAntigo: 'fica',
+      edicaoErpRevisao: 1,
+    });
+    expect(saved.edicaoErpPendenteEm).toBeGreaterThanOrEqual(before);
   } finally {
     preflight.mockRestore();
   }

@@ -133,6 +133,8 @@ interface ChamadaAmazon {
   readonly skus: readonly string[];
 }
 
+const LINHAS_DE_PROBLEMA = 'problemasAnuncio/';
+
 const mundos: { readonly lwa: readonly string[] }[] = [];
 const rede: string[] = [];
 
@@ -169,6 +171,8 @@ function mundo() {
     relogio: AGORA_MS,
     amazon: new Map<string, Record<string, unknown>>(),
     chamadas: [] as ChamadaAmazon[],
+    /** The `includedData` of every search. */
+    incluidos: [] as string[],
     lwa: [] as string[],
     lotes: [] as Enfileirada<TarefaLoteAmazon>[],
     patches: [] as Enfileirada<TarefaEstoqueAmazon>[],
@@ -200,6 +204,7 @@ function mundo() {
       }
       if (url.pathname === CAMINHO_BUSCA) {
         const pedidos = (url.searchParams.get('identifiers') ?? '').split(',');
+        m.incluidos.push(url.searchParams.get('includedData') ?? '');
         m.chamadas.push({ tipo: 'busca', skus: pedidos });
         if (m.statusDaBusca !== null) {
           return Promise.resolve(
@@ -2446,5 +2451,53 @@ describe('★ Decide PARTITIONS the block feed: one batch per cap of walked page
     });
     expect(skusDosPatches(m)).toEqual([SKU_BLOCO_CAP]);
     expect(m.feeds()).toEqual([]);
+  });
+});
+
+describe('step 8: the listing problems of a page', () => {
+  const SKU_RUIM = 'RUIM-1';
+  const comErro = (m: Mundo) =>
+    m.amazon.set(SKU_RUIM, {
+      ...listing(SKU_RUIM, 5),
+      issues: [{ code: '90220', message: 'Falta a marca.', severity: 'ERROR' }],
+    });
+  const problemasDe = (m: Mundo) =>
+    m.fake.escritas.filter((e) => e.caminho.startsWith(LINHAS_DE_PROBLEMA));
+
+  it('★ the search that reads the stock also asks for issues: one search, one row', async () => {
+    const m = mundo();
+    sku(m, 'BOM-1');
+    sku(m, SKU_RUIM);
+    comErro(m);
+    const { ultima } = await rodar(m);
+    expect(ultima?.acao).toBe(ACAO_PAGINA_RECONCILIACAO.concluida);
+    expect(m.chamadas).toHaveLength(1);
+    expect(m.incluidos.map((i) => i.split(',').includes('issues'))).toEqual([true]);
+    expect(problemasDe(m)).toHaveLength(1);
+  });
+
+  it('★ a Firestore failure there is ONE warning: the run still ends as a clean one does', async () => {
+    const sao = mundo();
+    sku(sao, SKU_RUIM, { erp: 9 });
+    const esperado = await rodar(sao);
+
+    const m = mundo();
+    sku(m, SKU_RUIM, { erp: 9 });
+    comErro(m);
+    m.fake.falharConsulta('problemasAnuncio', Object.assign(new Error('fora'), { code: 14 }));
+    const { ultima } = await rodar(m);
+    expect(ultima).toEqual(esperado.ultima);
+    expect(m.patches).toHaveLength(1);
+    expect(m.log.linhas.filter((l) => l.meta?.etapa === 'problemas')).toMatchObject([
+      { meta: { codigoGrpc: 14 } },
+    ]);
+  });
+
+  it('a bug there is not swallowed', async () => {
+    const m = mundo();
+    sku(m, SKU_RUIM);
+    comErro(m);
+    m.fake.falharConsulta('problemasAnuncio', new TypeError('bug'));
+    await expect(rodar(m)).rejects.toThrow(TypeError);
   });
 });

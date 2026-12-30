@@ -508,6 +508,21 @@
       "collection": "historicoDeCusto",
       "scope": "COLLECTION_GROUP"
     },
-    { "script": "2026-12-outer-ref-auditoria", "collection": "nfev4", "scope": "COLLECTION_GROUP" }
+    { "script": "2026-12-outer-ref-auditoria", "collection": "nfev4", "scope": "COLLECTION_GROUP" },
+    {
+      "script": "2026-12-problemas-anuncio",
+      "collection": "produtoMercadoLivre",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-problemas-anuncio",
+      "collection": "variacaoMercadoLivre",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-problemas-anuncio",
+      "collection": "prodshopee",
+      "scope": "COLLECTION_GROUP"
+    }
   ]
 }

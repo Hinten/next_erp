@@ -6,8 +6,16 @@ import {
   LojaIntegradaClientHttpError,
   LojaIntegradaClientNetworkError,
   LojaIntegradaClientRespostaInvalidaError,
+  LojaIntegradaClientTempoEsgotadoError,
 } from './client';
-import { codigoDaFalhaLi, descreverFalhaCredencialLi, descreverFalhaStatusLi } from './erros';
+import {
+  classificarFalhaLi,
+  codigoDaFalhaLi,
+  descreverFalhaCredencialLi,
+  descreverFalhaStatusLi,
+  MENSAGEM_SESSAO_NAO_CONFIRMADA_LI,
+  MENSAGEM_SESSAO_RECUSADA_LI,
+} from './erros';
 
 /**
  * The copy and the token-field policy, keyed on the backend's `code`.
@@ -381,6 +389,88 @@ describe('descreverFalhaStatusLi — the status read', () => {
       repetivel: false,
     });
   });
+});
+
+describe('classificarFalhaLi', () => {
+  const ANTIGO = 'este backend não tem a rota';
+  const doClique = { codigosCertos: new Set(['LI_CERTO']), backendAntigo: ANTIGO };
+  const daLeitura = { codigosCertos: 'todos', backendAntigo: ANTIGO } as const;
+  const certo = (mensagem: string) => ({ tipo: 'certo', mensagem });
+  const INCERTO = { tipo: 'incerto' };
+
+  it.each<[string, unknown, object, object]>([
+    // [case, error, of a click that knows `LI_CERTO`, of a read]
+    [
+      'a 2xx nobody could read, although it is an HTTP error',
+      new LojaIntegradaClientRespostaInvalidaError('formato', 200, ['x']),
+      INCERTO,
+      INCERTO,
+    ],
+    [
+      'a 5xx with a known code',
+      http(503, 'LI_CERTO'),
+      certo('mensagem do backend 503'),
+      certo('mensagem do backend 503'),
+    ],
+    ['a 5xx with another code', http(503, 'LI_OUTRO'), INCERTO, certo('mensagem do backend 503')],
+    ['a 500 with no code', http(500, null), INCERTO, INCERTO],
+    [
+      'a 499 with no code: below the 5xx line',
+      http(499, null),
+      certo('mensagem do backend 499'),
+      certo('mensagem do backend 499'),
+    ],
+    ['a 404 with no code', http(404, null), certo(ANTIGO), certo(ANTIGO)],
+    [
+      'a 404 with a code',
+      http(404, 'LI_OUTRO'),
+      certo('mensagem do backend 404'),
+      certo('mensagem do backend 404'),
+    ],
+    [
+      'a 401 with no code',
+      http(401, null),
+      certo(MENSAGEM_SESSAO_RECUSADA_LI),
+      certo(MENSAGEM_SESSAO_RECUSADA_LI),
+    ],
+    [
+      'a 401 with a code',
+      http(401, 'LI_OUTRO'),
+      certo('mensagem do backend 401'),
+      certo('mensagem do backend 401'),
+    ],
+    [
+      'a 403 with no code',
+      http(403, null),
+      certo('mensagem do backend 403'),
+      certo('mensagem do backend 403'),
+    ],
+    [
+      'a 409 whose code nobody listed',
+      http(409, 'LI_OUTRO'),
+      certo('mensagem do backend 409'),
+      certo('mensagem do backend 409'),
+    ],
+    ['the network', new LojaIntegradaClientNetworkError(new TypeError('x')), INCERTO, INCERTO],
+    ['our own deadline', new LojaIntegradaClientTempoEsgotadoError(), INCERTO, INCERTO],
+    [
+      'the session, before any request',
+      new FirebaseError('auth/network-request-failed', 'x'),
+      certo(MENSAGEM_SESSAO_NAO_CONFIRMADA_LI),
+      certo(MENSAGEM_SESSAO_NAO_CONFIRMADA_LI),
+    ],
+  ])('%s', (_caso, err, noClique, naLeitura) => {
+    expect(classificarFalhaLi(err, doClique)).toEqual(noClique);
+    expect(classificarFalhaLi(err, daLeitura)).toEqual(naLeitura);
+  });
+
+  it.each([new Error('bug'), new TypeError('bug'), 'texto', null])(
+    'not a failure of the call (%s) ⇒ null, for the caller to rethrow',
+    (err) => {
+      expect(classificarFalhaLi(err, doClique)).toBeNull();
+      expect(classificarFalhaLi(err, daLeitura)).toBeNull();
+    },
+  );
 });
 
 describe('codigoDaFalhaLi', () => {
