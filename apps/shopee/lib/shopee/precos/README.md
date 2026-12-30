@@ -718,7 +718,7 @@ table lowered freely. The split is kept on purpose — a bulk run over every
 listing of a conta must not quietly lower prices an operator never looked at,
 and a push the operator aimed at named produtos is exactly that look.
 
-## 13. The job: identities at plan, prices at drain, one checkpoint per sent item
+## 13. The job: identities at plan, prices at drain, one checkpoint per lote
 
 `POST /api/marketplace/shopee/atualizar-precos` (`PERM.integracao.write`)
 takes `{ integracaoId, baixarPreco? }` and answers **202 `{ jobId }`** once the
@@ -793,20 +793,21 @@ identities only, and each listing's `precos` are read through
 `precificarItem` and the sender run — the manual push's send-time read (§1). A
 produto deleted between plan and drain reads `preco-nao-encontrado`.
 
-⚠️ **The checkpoint is ONE batch, and a SENT listing never waits for it**
+⚠️ **The checkpoint is ONE batch, and a lote shares ONE**
 (reconcile C-p). The job patch — the consumed head of `fila`, the counters, the
 capped samples, the cursor — and the drained listings' report rows commit in
 ONE `db.batch()`. Written apart there are two windows and both lose:
 row-then-consume duplicates the listing on a retry, consume-then-row drops its
-rows. A listing with any row that is not `pulado` commits at once, because a
-crash then replays AT MOST ONE landed send, which the sender's skip-if-equal
-reads back as `pulado preco-igual`: the price is right and the report
-under-reports one row set per crash (register 147). Listings skipped WHOLE share
-one checkpoint, at the latest when the lote ends — its end, a cancel, a pause or
+rows. The listings of one lote — sent, refused or skipped — share one
+checkpoint, at the latest when the lote ends — its end, a cancel, a pause or
 a throw: Firestore bills an update at the size of the whole document, and this
-batch rewrites two that grow, so one per skip made a run that sent nothing cost
-as much as one that sent everything (~230 write units per listing, measured
-2026-12-21). A crash replays those skips onto the same row keys. It is a batch and not a transaction, and it never writes
+batch rewrites two that grow, so one per listing cost ~230 write units each
+(measured 2026-12-21 on skips; a sent listing kept paying it until the
+2026-12-29 full send was measured). An instance that dies mid-lote (the 300 s
+timeout, out of memory) therefore replays AT MOST ONE LOTE: each landed send is
+read back by the sender's skip-if-equal as `pulado preco-igual`, so the price is
+right and the report under-reports up to one lote's row sets per crash
+(register 147); a skip replays onto the same row keys. It is a batch and not a transaction, and it never writes
 `status`, so it cannot clobber a terminal stamp. Its two report counters are
 TIER 0 (root `CLAUDE.md` rule 7): `relatorioLinhas` is
 `FieldValue.increment(<rows it adds>)` and `relatorioShards` is
@@ -1123,8 +1124,8 @@ gate. In short:
   fourth queue — once on staging, for the price queue alone, and for all four
   on production's first deploy; `functions/DEPLOY.md`), and the two job
   composites plus the TTL policy (#1532).
-- **Accepted, and visible in code**: 147 (a crash replays at most one landed
-  send, under-reported), 148 (the no-model comparand's one-request window,
+- **Accepted, and visible in code**: 147 (a crash replays at most one lote's
+  landed sends, under-reported), 148 (the no-model comparand's one-request window,
   §1 — including a guard-bypassing DECREASE), 156 (the start race), 161 (a
   parked job holds the slot), 163 (a produto whose `integracoesComProduto` lags
   is never enumerated by the job; the manual push is the exit), 177 (the

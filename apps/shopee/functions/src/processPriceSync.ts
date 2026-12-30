@@ -84,10 +84,10 @@ export const processShopeePriceSync = onTaskDispatched(
     // price queue. The drain is sized to it rather than the other way round:
     // `itensPorDespachoPreco()` listings (default 10; one of more than 50
     // models counts as two, `loteDoDespacho`) at ≈ 20 s each is ≈ 200 s
-    // of 300, and the job document is checkpointed after every SENT listing, so
-    // a dispatch that runs out of budget loses at most one landed send — which
-    // the sender's skip-if-equal then replays as `preco-igual` — plus the skips
-    // since the last checkpoint, which replay unchanged.
+    // of 300, and the job document is checkpointed ONCE per lote, so a
+    // dispatch that runs out of budget replays that lote: the sender's
+    // skip-if-equal reads each landed send back as `preco-igual`, and a skip
+    // replays unchanged.
     //
     // ⚠️ It is also what keeps the ladder inside the invariant `index.test.ts`
     // pins for every queue in this codebase — `tentativas × timeout +

@@ -58,14 +58,19 @@
  * consuming the draft, a `fatal` stamps the job `failed`, and `pulado`/`falha`
  * feed the capped detail lists behind uncapped counters.
  *
- * ---- ⚠️ Gate (9): an `enviado`/`falha` is checkpointed AT ONCE; a run of
- * `pulado` shares ONE checkpoint, at the latest when the drain ends. Firestore
- * bills an update at the size of the WHOLE document, and a checkpoint rewrites
- * two that grow (this job, with its skip sample, and the open report shard), so
- * one per skip made a run that sent nothing cost as much as one that sent
- * everything (~180 write units per listing, 2026-12-21). What the per-item
- * write protects is a price that LANDED: a crash still replays at most one of
- * those. A replayed skip only re-reads the listing and rewrites the same row.
+ * ---- ⚠️ Gate (9): the drafts of ONE dispatch share ONE checkpoint, written
+ * when the drain ends — whatever each outcome was (`enviado`, `falha`,
+ * `pulado`). Firestore bills an update at the size of the WHOLE document, and a
+ * checkpoint rewrites two that grow (this job, with its `fila` and skip sample,
+ * and the open report shard): one per skip cost ~180 write units per listing
+ * (2026-12-21), and one per SENT listing still cost ~90 — 429,940 write units
+ * in the two hours of the 2026-12-29 full send. The price of sharing: an
+ * instance that dies mid-dispatch (timeout, out of memory) loses the rows of at
+ * most `precoItemsPerDispatch()` drafts. The retry replays them, and a price
+ * that had LANDED converges as PRECO_ANTIGO_IGUAL via gate (2) — so the store
+ * is right either way, and what the report loses is that those rows say "already
+ * equal" where they would have said "sent". The link stamp of each send is its
+ * own write (`precoDraftSend`) and still lands per draft.
  *
  * ---- The price valve (`precoValvula.ts`, 2026-12-18): the start route
  * refuses while `MERCADO_LIVRE_MODO_PRECO` is not `dry-run`/`on` on App Hosting,
@@ -422,7 +427,7 @@ export interface PriceSyncFinalizeOptions {
  * exactly the value an OCC retry would re-apply verbatim over the winner.
  *
  * ⚠️ `checkpoint()` is deliberately NOT routed through here. It never writes
- * `status`, so it cannot clobber a terminal state, and putting a per-item write
+ * `status`, so it cannot clobber a terminal state, and putting a per-dispatch write
  * behind an OCC retry loop inside a 540s worker would cost contention for
  * nothing.
  */
@@ -660,12 +665,12 @@ export async function processPriceSyncJob(
     let pendentes: LinhaRelatorioEnvioPreco[] = [];
 
     /**
-     * Drafts consumed in memory whose checkpoint is still owed — skips only, see
-     * gate (9) in the module doc. Zeroed when a checkpoint STARTS, not when it
-     * commits: a commit that throws ends the dispatch, and must not be tried
+     * Drafts consumed in memory whose checkpoint is still owed — every outcome,
+     * see gate (9) in the module doc. Zeroed when a checkpoint STARTS, not when
+     * it commits: a commit that throws ends the dispatch, and must not be tried
      * again on the way out.
      */
-    let pulosPorGravar = 0;
+    let itensPorGravar = 0;
 
     /** Queue one report row. Deduped by KEY at flush time, never by outcome. */
     const registrarLinha = (linha: LinhaRelatorioEnvioPreco): void => {
@@ -813,7 +818,7 @@ export async function processPriceSyncJob(
      * truthful either way and the evasion is no longer needed.
      */
     const checkpoint = async (): Promise<void> => {
-      pulosPorGravar = 0;
+      itensPorGravar = 0;
       // Assign each pending row its shard from the PERSISTED counter, so a
       // retried dispatch recomputes the same index rather than drifting.
       const porShard = new Map<number, Record<string, LinhaRelatorioEnvioPreco>>();
@@ -1109,18 +1114,19 @@ export async function processPriceSyncJob(
           });
         }
 
-        // (9) A crash right after this write resumes from exactly here on retry,
-        // losing at most the one in-flight item; a replayed already-sent item
-        // converges as PRECO_ANTIGO_IGUAL via gate (2).
+        // (9) Consumed in memory; the checkpoint waits for the end of the drain.
+        // An instance that dies before it replays this dispatch's drafts, and an
+        // already-sent one converges as PRECO_ANTIGO_IGUAL via gate (2).
         fila = fila.slice(1);
-        if (outcome.kind === 'pulado') pulosPorGravar += 1;
-        else await checkpoint();
+        itensPorGravar += 1;
       }
     } finally {
       // Every way out of the drain — the cap, an empty fila, a rethrown 5xx —
-      // records the skips it still owes, so neither a retry nor the
+      // records the drafts it still owes, so neither a retry nor the
       // final-attempt stamp (which reads the stored doc) sees them un-attempted.
-      if (pulosPorGravar > 0) await checkpoint();
+      // (`failJob` and `pausePath` checkpoint on their own way out, which zeroes
+      // the counter, so this never writes twice.)
+      if (itensPorGravar > 0) await checkpoint();
     }
 
     // (b2) RECONCILE one link page (#1072) — only once the anchor plan is
