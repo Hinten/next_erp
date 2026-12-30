@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { mkdirSync, rmSync, readFileSync, writeFileSync, symlinkSync, existsSync } from 'node:fs';
 import { copyDeployLock, deployManifest } from '../../../../tools/deploy-env/deploy-lock.mjs';
 import { copyDeployEnv } from '../../../../tools/deploy-env/env-files.mjs';
+import { addRuntimeNodeOptions } from '../../../../tools/deploy-env/runtime-node-options.mjs';
 
 // Builds the deploy artifact for the `mercado-livre` Cloud Functions codebase.
 // Run as the deploy `predeploy` hook (`node
@@ -53,6 +54,20 @@ writeFileSync(join(deployDir, 'package.json'), JSON.stringify(deployPkg, null, 2
 //     variant works.)
 const copiedEnv = copyDeployEnv(pkgDir, deployDir);
 
+// 2c. Cap V8's young generation. Every function here runs on 256 MiB, and V8's own
+//     default can take 64 MiB of that for short-lived objects: a full price run ended
+//     in an out-of-memory on 2026-12-29. The measurements, and why this cannot be set
+//     from our own code, are in tools/deploy-env/runtime-node-options.mjs. With no
+//     operator env file it adds nothing, because a new file would make firebase drop
+//     the live variables; CI builds the artifact that way, so this only warns.
+const nodeOptionsFiles = addRuntimeNodeOptions(deployDir, '--max-semi-space-size=4');
+if (copiedEnv.length === 0) {
+  console.warn(
+    'warning: no .env.deploy file, so the NODE_OPTIONS memory cap was not added — ' +
+      'see apps/mercado-livre/functions/DEPLOY.md',
+  );
+}
+
 // 3. Junction the app's installed node_modules so firebase-tools' LOCAL trigger
 //    analysis can find + spawn the Functions SDK; kept OUT of the upload by
 //    `ignore: ["node_modules"]`. The cloud reinstalls the minimal deps.
@@ -70,5 +85,6 @@ console.log(
   `prepared .deploy/mercado-livre-functions — region=${region}, ` +
     `deps=${Object.keys(realPkg.dependencies).join(', ')}, ` +
     `lock=${lock.packages} packages, ` +
-    `env=${copiedEnv.length ? copiedEnv.join(' + ') : 'none'}`,
+    `env=${copiedEnv.length ? copiedEnv.join(' + ') : 'none'}, ` +
+    `node-options=${nodeOptionsFiles.length ? `added to ${nodeOptionsFiles.join(' + ')}` : 'not added'}`,
 );

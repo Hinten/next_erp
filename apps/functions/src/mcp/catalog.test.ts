@@ -1266,7 +1266,9 @@ describe('kit', () => {
     it('propor_kit num produto sem variações segue a mesma regra', async () => {
       const { run } = setup({ ...comTamanhos, ...family });
       const input = { produtoId: 'p', componentes: [{ produtoId: 'c', quantidade: 1 }] };
-      await expect(run('propor_kit', input)).rejects.toThrow(/propor_variacoes/);
+      await expect(run('propor_kit', input)).rejects.toThrow(
+        /propor_edicao_produto com novasVariacoes e kit/,
+      );
       const { warnings } = await run('propor_kit', { ...input, kitTamanhoFixo: true });
       expect(warnings?.join(' ')).toMatch(/tamanhos fixos/);
     });
