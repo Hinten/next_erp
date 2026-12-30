@@ -281,6 +281,7 @@ it('opens with the product settings in Dados gerais and ends with Histórico', (
     ofereceFreteGratis: { label: 'Oferece frete grátis', section: 'Dados gerais' },
     permiteVendaSemEstoque: { label: 'Permite venda sem estoque', section: 'Dados gerais' },
     ehUsado: { label: 'Produto usado', section: 'Dados gerais' },
+    ocultarDaIa: { label: 'Ocultar da IA', section: 'Dados gerais', hidden: false },
     modificacoes: { label: 'Histórico', section: 'Histórico' },
   });
 });
@@ -310,6 +311,8 @@ describe('direct variation editing', () => {
 
     expect(h.replace).not.toHaveBeenCalled();
     expect(capturado()).toMatchObject({ canEdit: true, canDelete: false });
+    // Only the parent's switch counts.
+    expect(capturado().fields?.ocultarDaIa).toMatchObject({ hidden: true });
   });
 });
 

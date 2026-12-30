@@ -154,6 +154,21 @@ export function mlSizeChartsForConta(
   return parsed.data.tabelas ?? [];
 }
 
+/**
+ * Every account's stored guides, sorted by account: MCP approval compares
+ * the output, and the order of a Firestore map's keys is not part of what the operator reviewed.
+ */
+export function guiasDeTodasAsContas(map: Record<string, unknown> | null | undefined) {
+  const contas: { integracaoId: string; charts: MlSizeChart[] }[] = [];
+  const ilegiveis: string[] = [];
+  for (const integracaoId of Object.keys(map ?? {}).sort()) {
+    const parsed = mlSizeChartsForContaSchema.safeParse(map?.[integracaoId] ?? {});
+    if (parsed.success) contas.push({ integracaoId, charts: parsed.data.tabelas ?? [] });
+    else ilegiveis.push(integracaoId);
+  }
+  return { contas, ilegiveis };
+}
+
 /* ------------------------------------------------------------------------- *
  * Chart SELECTION — the one implementation, shared by both surfaces.
  *

@@ -1,31 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { faixaCepOptionString, type FaixaDeCep } from '@delfrance/schemas';
 import { format, money } from '@delfrance/core/money';
-import { faixaLabel, formatCep, parseFaixaOptionString, selectableFaixas } from './faixaCep';
+import { faixaLabel, formatCep, parseFaixaOptionString } from './faixaCep';
 
 const faixas: FaixaDeCep[] = [
   { cepInicial: '01000000', cepFinal: '01999999', custo: 15, valor: 20, prazo: 1 },
   { cepInicial: '02000000', cepFinal: '02999999', custo: 18.5, valor: 25, prazo: 2 },
 ];
-
-describe('selectableFaixas', () => {
-  it('keeps only the faixas whose range contains the destination CEP', () => {
-    expect(selectableFaixas(faixas, '01310100')).toEqual([faixas[0]]);
-    expect(selectableFaixas(faixas, '02500000')).toEqual([faixas[1]]);
-    expect(selectableFaixas(faixas, '05000000')).toEqual([]);
-  });
-
-  it('boundaries are inclusive (legacy <= / >=)', () => {
-    expect(selectableFaixas(faixas, '01000000')).toEqual([faixas[0]]);
-    expect(selectableFaixas(faixas, '01999999')).toEqual([faixas[0]]);
-  });
-
-  it('no destination CEP / no faixas → nothing selectable', () => {
-    expect(selectableFaixas(faixas, null)).toEqual([]);
-    expect(selectableFaixas(null, '01310100')).toEqual([]);
-    expect(selectableFaixas(faixas, 'abc')).toEqual([]);
-  });
-});
 
 describe('parseFaixaOptionString', () => {
   it('round-trips the Dart optionString (integral doubles keep the .0)', () => {

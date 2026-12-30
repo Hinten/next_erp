@@ -110,6 +110,24 @@ export function faixaCepOptionString(faixa: FaixaDeCep): string {
   return `${faixa.cepInicial} - ${faixa.cepFinal} - ${dartDouble(faixa.custo)} - ${dartDouble(faixa.valor)} - ${faixa.prazo}`;
 }
 
+/**
+ * Faixas whose CEP range contains `cepDestino`. Port of the motoboy
+ * widget's filter (`.old/lib/integracoes_frete/motoboy/widgets.dart:55-58`):
+ * plain integer comparison over the 8-digit strings; no destination CEP →
+ * nothing is selectable.
+ */
+export function selectableFaixas(
+  faixas: ReadonlyArray<FaixaDeCep> | null | undefined,
+  cepDestino: string | null | undefined,
+): FaixaDeCep[] {
+  if (!faixas || !cepDestino) return [];
+  const cep = Number.parseInt(cepDestino, 10);
+  if (!Number.isFinite(cep)) return [];
+  return faixas.filter(
+    (f) => Number.parseInt(f.cepInicial, 10) <= cep && Number.parseInt(f.cepFinal, 10) >= cep,
+  );
+}
+
 /* -------------------------------------------------------------------------- */
 /*                              HorarioDeCorte                                */
 /* -------------------------------------------------------------------------- */

@@ -1,7 +1,7 @@
 import { roundReais } from '@delfrance/core/money';
 import type { FormulaCalculoPreco, ListaDePrecos } from '../../listaDePrecos';
 import type { ComponentesKit } from '../collection/embedded/kit';
-import type { Preco } from '../collection/produto';
+import type { Preco, Produto } from '../collection/produto';
 
 /**
  * Pure price-formula engine — port of the Flutter `ListaDePrecos.calcularPreco`
@@ -344,8 +344,7 @@ export function propagaPrecoAosFilhos(valor: unknown): boolean {
  * User-Products member), Shopee's publish and price sync, Amazon's price task
  * and price feed (through their faixa, `faixaDePrecoAmazon` in
  * `../../precoAmazon.ts`) — and by the web
- * pedido line's lista price (`precoDoProdutoNaLista` in
- * `apps/web/app/(app)/pedidos/_components/precoLookup.ts`), so none of those
+ * pedido line's lista price ({@link precoDoProdutoNaLista}), so none of those
  * can disagree about a child's price — a pedido never charges a price the
  * channels would not show.
  *
@@ -378,6 +377,60 @@ export function precoDoFilhoNaTabela(
   return args.propagaPreco
     ? precoDaTabela(args.precosDoPai, tabelaId)
     : precoDaTabela(args.precosDoFilho, tabelaId);
+}
+
+/**
+ * The unit price of a pedido line's produto in a lista de preços — the SAME
+ * rule the marketplace channels send ({@link precoDoFilhoNaTabela}, bound by Mercado Livre's price plan and Shopee's
+ * publish and price sync), so a pedido can no longer charge a price the
+ * channels would not show:
+ *
+ * - a produto with no `paiId` (a parent, or a standalone) ⇒ its own entry;
+ * - a variation child whose parent PROPAGATES (`propagatePriceToChildren`
+ *   anything but a stored `false`) ⇒ the PARENT's entry, and the child's own
+ *   map is never read — not even as a fallback. Under propagation the parent
+ *   is the truth: `onProdutoChanged` overwrites every child's `precos` with the
+ *   parent's, the bulk price screens edit parents only, and the product editor
+ *   flags a diverging child and refuses a per-child edit. A child map that
+ *   differs is stale, and one that exists where the parent's does not would
+ *   price a family the operator left unpriced;
+ * - a child whose parent does NOT propagate ⇒ the child's own entry, and the
+ *   parent's is never borrowed: opting out means each variation is priced by
+ *   hand, so an unpriced one is unpriced;
+ * - a child whose parent document is missing ⇒ `null`, as the channels answer.
+ *
+ * ⚠️ This used to resolve child-first with a parent fallback, a faithful port
+ * of Flutter's `getPrecoItemPedidoRow` (`cadastroPedidoProvider.dart:381-399`).
+ * That order was never a rule there: Flutter copied the parent's whole map onto
+ * every child on each parent save (`produtoTableProvider.dart:497, 556-566`)
+ * and priced every channel from the parent (`pai.getPrecoId`), so child-first
+ * and parent-first could only differ on drifted data — and its own tabela
+ * switch (`:443`) read the line's produto alone, with no fallback at all. Here,
+ * where propagation is opt-out-able, the two orders really do diverge; a probe
+ * measured the pedido at 12 against the channels' 10.5 (propagating parent
+ * 10.5, stale child 12), 12 against `null` (propagating parent unpriced), and
+ * 10.5 against `null` (non-propagating parent 10.5, child unpriced).
+ *
+ * Every arm goes through `precoDaTabela`, so its normalisation holds: rounded
+ * with `roundReais`, and a stored `0` or sub-centavo value is "no price"
+ * (the caller's "Preço não encontrado" toast), never a pre-filled zero. Pure
+ * and total — the caller reads the parent.
+ */
+export function precoDoProdutoNaLista(
+  produto: Pick<Produto, 'paiId' | 'precos'>,
+  pai: Pick<Produto, 'precos' | 'propagatePriceToChildren'> | undefined,
+  listaId: string,
+): number | null {
+  if (!produto.paiId) return precoDaTabela(produto.precos, listaId);
+  if (pai === undefined) return null;
+  return precoDoFilhoNaTabela(
+    {
+      precosDoPai: pai.precos,
+      propagaPreco: propagaPrecoAosFilhos(pai.propagatePriceToChildren),
+      precosDoFilho: produto.precos,
+    },
+    listaId,
+  );
 }
 
 // ---------------------------------------------------------------------------

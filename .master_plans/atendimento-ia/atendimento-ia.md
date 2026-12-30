@@ -250,7 +250,10 @@ The repository is public: real chats, playbooks and prompts stay in Firestore or
 
 **Technical traps**
 - The maximum answer size covers what the model **thinks** as well as what it writes, and an answer cut there is never used (the turn goes to a person). Models that think by default need more room or a lower thinking level: step 5a offers both, step 7 measures them.
-- Text search needs `@google-cloud/firestore` external in `apps/whatsapp/functions/build.mjs`, in both manifests, plus `pnpm functions:lock`. If bundled, queries are misread or the codebase stops loading.
+- Text search sends the Admin SDK a plain string, so it needs no build change. Importing `@google-cloud/firestore/pipelines` in `packages/data`, even as a type, would: every app would have to keep it external.
+- The attendant's tools in `packages/data` are plain `{ descricao, schema, executar }`, because `packages/ai` depends on that package. The caller wraps them with `ferramentaIa` and turns `RecusaAtendenteError` into `FerramentaRecusouError`.
+- A size or a policy has numbers in it, and the output check of step 6 blocks numbers the customer did not write. It must allow what `consultar_medidas` and `consultar_politica` returned this turn.
+- A product with no options is quoted by its parent's id. `criar_pedido` (10a) turns it into the unit that is sold, with `unidadeVendavel`.
 - The `melhor-envio` routes accept only user tokens. The internal route copies the Google service-token pattern in `apps/mercado-livre/app/api/internal/mcp/preflight/route.ts`.
 - Step 2 must be in production before step 6, or the function can start without its indexes.
 - New transactions go in `firestore-transaction-inventory.test.js`.

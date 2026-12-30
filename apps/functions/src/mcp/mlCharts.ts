@@ -11,10 +11,10 @@ import {
 import { readChartImpact as impact } from '@delfrance/data/admin/produtos';
 import {
   grupoOuterRef,
+  guiasDeTodasAsContas,
   idFromRefOrNull,
   mlSizeChartWriteSchema,
   mlSizeChartsForConta,
-  mlSizeChartsForContaSchema,
   parseFakePath,
   resolveSizeChart,
   TIPO_VARIACAO,
@@ -516,21 +516,6 @@ export function sizeCoverage(
 }
 
 /**
- * Every account's stored guides, sorted by account: approval compares the output,
- * and the order of a Firestore map's keys is not part of what the operator reviewed.
- */
-function storedGuides(map: Record<string, unknown> | null | undefined) {
-  const contas: { integracaoId: string; charts: MlSizeChart[] }[] = [];
-  const ilegiveis: string[] = [];
-  for (const integracaoId of Object.keys(map ?? {}).sort()) {
-    const parsed = mlSizeChartsForContaSchema.safeParse(map?.[integracaoId] ?? {});
-    if (parsed.success) contas.push({ integracaoId, charts: parsed.data.tabelas ?? [] });
-    else ilegiveis.push(integracaoId);
-  }
-  return { contas, ilegiveis };
-}
-
-/**
  * Size coverage when no account was given. No account is picked: every stored guide
  * is checked and shown under its own account. One complete guide in any account is
  * enough, because the sizes are then known to fit the table; accounts it does not
@@ -542,7 +527,7 @@ export function storedCoverage(
   members: readonly Member[],
 ) {
   const { sizes, sizeless } = memberSizes(members);
-  const { contas, ilegiveis } = storedGuides(map);
+  const { contas, ilegiveis } = guiasDeTodasAsContas(map);
   const blocked = sizeless ? [sizelessProduct] : [];
   const guias = contas.flatMap(({ integracaoId, charts }) =>
     usableGuides(charts).map((i) => ({
@@ -865,7 +850,7 @@ export const chartTools: Record<string, Tool> = {
               ? mlSizeChartsForConta(doc.get('tabelasDeMedidasMercadoLivre'), integracaoId).map(
                   guide,
                 )
-              : storedGuides(doc.get('tabelasDeMedidasMercadoLivre')).contas.flatMap((c) =>
+              : guiasDeTodasAsContas(doc.get('tabelasDeMedidasMercadoLivre')).contas.flatMap((c) =>
                   c.charts.map((g, i) => ({ integracaoId: c.integracaoId, ...guide(g, i) })),
                 ),
           })),
@@ -886,7 +871,7 @@ export const chartTools: Record<string, Tool> = {
         throw new McpError('Informe um identificador do ERP ou do Mercado Livre.');
       if (tabMediId && !integracaoId) {
         const { tabela } = await lerTabelaDeMedidas(ctx, tabMediId);
-        const { contas, ilegiveis } = storedGuides(tabela.tabelasDeMedidasMercadoLivre);
+        const { contas, ilegiveis } = guiasDeTodasAsContas(tabela.tabelasDeMedidasMercadoLivre);
         return {
           preview: {
             tabMediId,

@@ -30,8 +30,7 @@ import {
  * variation id), Shopee (a bare number as `prodshopee.item_id`) and Amazon (an
  * ASIN as `prodAmazon.asin`).
  *
- * A hit returns the produto that OWNS the link doc, as for an ML variation link: a child carries its `paiId` in the summary, and
- * `obter_produto` resolves the family from either id. A Shopee listing link
+ * A hit returns the produto that OWNS the link doc, so it can be a variation child. A Shopee listing link
  * always sits on the anchor; an Amazon link sits on the sellable unit, which
  * can be a variation child.
  *
@@ -90,8 +89,8 @@ export const MODOS_BUSCA = ['automatico', 'nome', 'codigo', 'documento', 'anunci
  * id, or the start of the name (case-sensitive). `automatico` tries the steps the
  * product picker does, in its order, and stops at the first that finds something.
  *
- * Its text-search steps are skipped: Enterprise search stages cannot run in an
- * Admin transaction.
+ * Its text-search steps are skipped: `buscarFamiliasPorTexto` runs outside the
+ * transaction.
  */
 export async function buscarPorIdentificador(
   ctx: LeituraCatalogo,
@@ -124,13 +123,13 @@ export async function buscarPorIdentificador(
       const id = parseDocumentIdTerm(term)?.id;
       if (!id) continue;
       const doc = await ctx.tx.get(productRef(ctx, id));
-      if (doc.exists) found.push(fromSnapshot(doc));
+      if (doc.exists) found.push(fromSnapshot(doc, ctx));
     } else if (step === 'codigo') {
       const fields = gtinFiscal(term) ? ['gtin', 'sku'] : ['sku'];
       const results = await Promise.all(
         fields.map((field) => ctx.tx.get(collection.where(field, '==', term).limit(limit))),
       );
-      found = results.flatMap((r) => r.docs.map((s) => fromSnapshot(s)));
+      found = results.flatMap((r) => r.docs.map((s) => fromSnapshot(s, ctx)));
     } else if (step === 'prefixo') {
       const snap = await ctx.tx.get(
         collection
@@ -139,7 +138,7 @@ export async function buscarPorIdentificador(
           .orderBy('nome')
           .limit(limit),
       );
-      found = snap.docs.map((s) => fromSnapshot(s));
+      found = snap.docs.map((s) => fromSnapshot(s, ctx));
     } else if (step === 'links' || step === 'anuncio') {
       if (!vinculos) {
         if (step === 'anuncio')

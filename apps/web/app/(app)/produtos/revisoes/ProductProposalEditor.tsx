@@ -59,6 +59,8 @@ const REVIEW_EXCLUDED_FIELDS = [
   'anexos',
   'mercadoLivre',
   'shopee',
+  // Not in the server's preview, so the switch would always look off.
+  'ocultarDaIa',
 ];
 
 /**

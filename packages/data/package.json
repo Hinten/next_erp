@@ -17,6 +17,7 @@
     "./admin/cargo-claims": "./src/admin/cargoClaims/index.ts",
     "./admin/cli": "./src/admin/cli/index.ts",
     "./admin/cache": "./src/admin/cache/index.ts",
+    "./admin/atendimento-ia": "./src/admin/atendimento-ia/index.ts",
     "./admin/avisos": "./src/admin/avisos/index.ts",
     "./admin/auditoria-devolucao": "./src/admin/auditoriaDevolucao/index.ts",
     "./admin/catalogo": "./src/admin/catalogo/index.ts",

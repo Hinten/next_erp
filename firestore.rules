@@ -153,6 +153,7 @@ service cloud.firestore {
         && (!c.hasAny(['integracoesComProduto']) || d.get('integracoesComProduto', null) is list)
         && (!c.hasAny(['larguraCm']) || (d.get('larguraCm', null) == null || d.get('larguraCm', null) is number))
         && (!c.hasAny(['nome']) || d.get('nome', null) is string && d.get('nome', null).size() <= 100)
+        && (!c.hasAny(['ocultarDaIa']) || d.get('ocultarDaIa', null) is bool)
         && (!c.hasAny(['ofereceFreteGratis']) || d.get('ofereceFreteGratis', null) is bool)
         && (!c.hasAny(['ordem']) || (d.get('ordem', null) == null || d.get('ordem', null) is int))
         && (!c.hasAny(['paiId']) || (d.get('paiId', null) == null || d.get('paiId', null) is string))

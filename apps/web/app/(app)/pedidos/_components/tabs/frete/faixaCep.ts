@@ -2,24 +2,6 @@ import type { FaixaDeCep } from '@delfrance/schemas';
 import { formatReais } from '@delfrance/core/money';
 
 /**
- * Faixas whose CEP range contains `cepDestino`. Port of the motoboy
- * widget's filter (`.old/lib/integracoes_frete/motoboy/widgets.dart:55-58`):
- * plain integer comparison over the 8-digit strings; no destination CEP →
- * nothing is selectable.
- */
-export function selectableFaixas(
-  faixas: ReadonlyArray<FaixaDeCep> | null | undefined,
-  cepDestino: string | null | undefined,
-): FaixaDeCep[] {
-  if (!faixas || !cepDestino) return [];
-  const cep = Number.parseInt(cepDestino, 10);
-  if (!Number.isFinite(cep)) return [];
-  return faixas.filter(
-    (f) => Number.parseInt(f.cepInicial, 10) <= cep && Number.parseInt(f.cepFinal, 10) >= cep,
-  );
-}
-
-/**
  * Parse a stored `externalOptionId` back into a faixa. Port of
  * `FaixaDeCep.fromOptionString`
  * (`.old/packages/integracao_frete/lib/src/models.dart:321-330`) with one

@@ -111,6 +111,22 @@ export function normalizeVariacoesUid(uids: string[], grupos: GrupoComId[]): str
   return [...sorted, ...leftovers];
 }
 
+/**
+ * "Preta / M", in the order of the groups. Null when there is no option or one of them
+ * is unknown: show the variation's own `nome` then.
+ */
+export function rotuloDaVariacao(
+  uids: readonly string[] | null | undefined,
+  grupos: GrupoComId[],
+): string | null {
+  const nomes = normalizeVariacoesUid([...(uids ?? [])], grupos).map((uid) => {
+    const alvo = parseFakePath(uid);
+    const grupo = grupos.find((g) => g.id === alvo?.grupoId);
+    return grupo?.data.variacoes?.find((v) => v.id === alvo?.varianteId)?.nome;
+  });
+  return nomes.length > 0 && nomes.every(Boolean) ? nomes.join(' / ') : null;
+}
+
 /** One generated child combination. */
 export interface VariationCombo {
   nome: string;
