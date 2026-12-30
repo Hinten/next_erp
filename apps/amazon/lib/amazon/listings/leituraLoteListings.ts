@@ -153,7 +153,9 @@ export interface OpcoesLeituraLoteListingsAmazon {
   readonly maxGets: number | null;
   /**
    * The caller's own EMPTY map, filled as each SKU is decided and answered as `porSku`: what the
-   * caller still holds when a later call throws. Absent, the read makes its own.
+   * caller still holds when a later call throws. Absent, the read makes its own. ⚠️ After a throw or
+   * the deadline it can lack even a SKU no call can carry, because those are decided among the GETs:
+   * the caller asks `skuBuscavelAmazon` and `skuTemCaminhoAmazon` before it blames the failure.
    */
   readonly decididos?: Map<string, LeituraSkuListingsAmazon>;
 }

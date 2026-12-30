@@ -195,6 +195,8 @@ export const CODIGO_ERRO_ANUNCIOS_AO_VIVO_AMAZON = {
  *   again);
  * - of a row alone, where asking again does not help: `sem-caminho` (Amazon's API cannot carry
  *   this SKU) and `nao-confirmado` (the search did not find it, and it cannot be asked alone).
+ *   The shared reader also says `nao-confirmado` past a cap on its single reads, where asking again
+ *   would help; so the route sets no cap, and a SKU left for lack of time says `prazo`.
  */
 export const motivoAnunciosAoVivoAmazonSchema = z.enum([
   'limite',
