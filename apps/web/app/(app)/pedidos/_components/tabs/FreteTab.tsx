@@ -24,6 +24,7 @@ import {
   seedFreteInicial,
 } from '@delfrance/schemas';
 import { useDocSnapshot } from '@delfrance/data/hooks';
+import { RecordAbsenceAlert, useRecordPresence } from '@delfrance/ui';
 import { ClientePicker } from '@/components/pickers/ClientePicker';
 import { EnderecoPicker, useEnderecoFromRef } from '@/components/pickers/EnderecoPicker';
 import { intFreteCollection } from '@/lib/data/intFreteCollection';
@@ -131,7 +132,15 @@ export function FreteTab({
     () => (integracaoRef ? intFreteCollection.docRef(db, {}, integracaoRef.id) : null),
     [db, integracaoRef],
   );
-  const { data: integracaoDoc, loading: loadingIntegracao } = useDocSnapshot(integracaoDocRef);
+  const integracaoSnap = useDocSnapshot(integracaoDocRef);
+  const { data: integracaoDoc } = integracaoSnap;
+  const presencaIntegracao = useRecordPresence(integracaoSnap, integracaoDocRef);
+  // Linked, but not read yet — or not found and not confirmed as gone by the server. Its tipo, and
+  // so the owner of the block, is unknown until then.
+  const integracaoIndefinida =
+    integracaoDocRef !== null &&
+    presencaIntegracao !== 'resolved' &&
+    presencaIntegracao !== 'missing';
 
   /**
    * Seed the pedido's default Volume on a real frete activation (#371). Fired
@@ -140,14 +149,14 @@ export function FreteTab({
    * passive remount — the two failure modes the earlier `useRef` latch had.
    *
    * Skipped while ownership is still unknown: `isFreteMarketplaceOwned`
-   * returns false for an unresolved `tipo`, so seeding during the `int_frete`
-   * load window could inject a Volume into an importer-owned block. Same guard
+   * returns false for an unresolved `tipo`, so seeding while the `int_frete`
+   * doc is unread could inject a Volume into an importer-owned block. Same guard
    * `headerDisabled` uses. Skipped on a ROUTER doc too: the volumes of a
    * pedido still on its Loja Integrada doc are the import's, like a
    * marketplace's.
    */
   async function seedVolumeOnActivation() {
-    if (importadorDono || (integracaoRef != null && loadingIntegracao)) return;
+    if (importadorDono || integracaoIndefinida) return;
     try {
       const resultado = await seedVolumePadrao({
         form,
@@ -313,8 +322,8 @@ export function FreteTab({
   // the integração itself — not just the per-tipo body. Remapping a
   // marketplace shipping option happens via the integração's `mapa`, never
   // by hand-editing the pedido. While the integração doc is still resolving
-  // the header stays locked as well (tipo unknown = ownership unknown); a
-  // resolved-but-missing doc unlocks it so a dangling ref can be fixed —
+  // the header stays locked as well (tipo unknown = ownership unknown); a doc
+  // the SERVER says is gone unlocks it so a dangling ref can be fixed —
   // unless the block itself names a marketplace, because `tipoDono` above only
   // ever WIDENS ownership and never narrows it.
   // Shared predicate with the pedido estado reconcile, which refuses to authorize
@@ -331,8 +340,7 @@ export function FreteTab({
   const roteado = ehFreteRoteado(tipo);
   // Who seeds the volumes: never the tab, for an importer-owned block.
   const importadorDono = marketplaceOwned || roteado;
-  const headerDisabled =
-    disabled || marketplaceOwned || (integracaoRef != null && loadingIntegracao);
+  const headerDisabled = disabled || marketplaceOwned || integracaoIndefinida;
   // The shipping method the customer picked in the Loja Integrada store, which the order
   // importer keeps in `externalOptionData` whichever target the conta's Mapeamento do Frete
   // routed it to. Shown read-only beside the integração, so the operator sees BOTH what the
@@ -349,7 +357,7 @@ export function FreteTab({
     headerDisabled &&
     liberarEnderecoAteEtiqueta === true &&
     !marketplaceOwned &&
-    !(integracaoRef != null && loadingIntegracao) &&
+    !integracaoIndefinida &&
     etiquetaPendente(freteInicial);
   const enderecoDisabled = headerDisabled && !enderecoLiberado;
 
@@ -374,7 +382,26 @@ export function FreteTab({
       return <MarketplaceReadOnly frete={freteInicial!} tipo={tipoDono} pedidoId={pedidoId} />;
     }
     if (!integracaoRef) return <GenericFreteFields form={form} db={db} disabled={disabled} />;
-    if (loadingIntegracao) return <Skeleton height={120} />;
+    if (presencaIntegracao === 'loading') return <Skeleton height={120} />;
+    if (presencaIntegracao === 'outdated') return <RecordAbsenceAlert presence="outdated" />;
+    if (presencaIntegracao === 'unanswered') {
+      return (
+        <Alert
+          color="yellow"
+          title="Não foi possível conferir no servidor a integração de frete deste pedido"
+        >
+          Isso não significa que ela foi excluída. Verifique a conexão: os campos do frete aparecem
+          assim que o servidor responder.
+        </Alert>
+      );
+    }
+    if (!integracaoDoc && integracaoSnap.error) {
+      return (
+        <Alert color="red" title="Falha ao carregar a integração de frete deste pedido">
+          {integracaoSnap.error.message}
+        </Alert>
+      );
+    }
     if (!integracaoDoc) {
       return (
         <Alert color="yellow">

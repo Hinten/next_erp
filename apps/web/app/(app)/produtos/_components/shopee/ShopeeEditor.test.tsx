@@ -122,6 +122,7 @@ import {
   type RespostaPublicarShopee,
   type RespostaReverificarShopee,
 } from '@/lib/shopee/wire';
+import { SERVER_ANSWER_TIMEOUT_MS } from '@delfrance/ui';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { shopeeClientFalso } from '@/lib/testing/shopeeClientFalso';
 import type {
@@ -201,6 +202,10 @@ const h = vi.hoisted(() => ({
   extraData: null as Record<string, unknown> | null,
   /** The `extraData/singleton` LISTENER failed (`null` = it answers `extraData`). */
   extraDataErro: null as Error | null,
+  /** Docs (`__doc`) the SERVER has although the listener or `getDoc` found nothing: a damaged cache. */
+  cacheDanificado: new Set<string>(),
+  /** Every doc (`__doc`) the server was asked about directly. */
+  conferidos: [] as string[],
   /**
    * The LAST props each form received, by link doc id (the `RascunhoShopee`
    * double) — a draft's, or (PR3) a published listing's (`modo: 'anuncio'`).
@@ -273,6 +278,14 @@ vi.mock('firebase/firestore', async (importOriginal) => ({
   ...(await importOriginal<typeof import('firebase/firestore')>()),
   getDocs: h.getDocs,
   getDoc: h.getDoc,
+  waitForPendingWrites: () => Promise.resolve(),
+  runTransaction: (_db: unknown, fn: (tx: unknown) => Promise<unknown>) =>
+    fn({
+      get: ({ __doc = '?' }: { __doc?: string }) => {
+        h.conferidos.push(__doc);
+        return Promise.resolve({ exists: () => h.cacheDanificado.has(__doc) });
+      },
+    }),
 }));
 
 vi.mock('@/lib/auth', () => ({
@@ -510,6 +523,7 @@ vi.mock('./ConflitoRascunhoShopeeModal', () => ({
 const {
   FRASE_CONFIRMAR_DESCARTE_ATESTADO_SHOPEE,
   FRASE_DESCARTE_EDICOES_ANUNCIO_MUDOU_SHOPEE,
+  FRASE_DESCRICAO_DO_PRODUTO_FORA_DO_CACHE_SHOPEE,
   FRASE_DESCRICAO_DO_PRODUTO_NAO_LIDA_SHOPEE,
   FRASE_KIT_VINCULOS_MUDARAM_SHOPEE,
   FRASE_SESSAO_NAO_RENOVADA_SHOPEE,
@@ -596,6 +610,7 @@ beforeEach(() => {
   h.getDoc.mockReset();
   h.getDoc.mockImplementation(async (ref: { id: string }) => ({
     id: ref.id,
+    exists: () => h.contasPorId.has(ref.id),
     data: () => h.contasPorId.get(ref.id),
   }));
   h.aviso = null;
@@ -603,6 +618,8 @@ beforeEach(() => {
   h.fromCache = false;
   h.extraData = null;
   h.extraDataErro = null;
+  h.cacheDanificado = new Set();
+  h.conferidos = [];
   h.rascunhos = new Map();
   h.conflito = null;
   h.desfechos = new Map();
@@ -714,6 +731,14 @@ describe('ShopeeEditor — which conta a link belongs to', () => {
     expect([...h.consultas].sort()).toEqual(['integracao', 'prodshopee', 'produtos']);
   });
 
+  it('NEAR-MISS: a conta the server has, hidden by a damaged cache, is an error — never "não encontrada"', async () => {
+    h.links = [link('L9', { contaProdutoShopeeOuterRef: 'documents/integracao/int-9' })];
+    h.cacheDanificado.add('integracao');
+    renderEditor();
+    expect(await screen.findByText(/O registro existe, mas o cache deste navegador/)).toBeDefined();
+    expect(screen.queryByText(/não encontrada/)).toBeNull();
+  });
+
   it('NEAR-MISS: a by-id document of ANOTHER channel is no Shopee conta — "não encontrada", as the query would say', async () => {
     // The query filters `tipo == shopee`; the by-id read must not count what it would not.
     h.contasPorId.set(
@@ -759,7 +784,9 @@ describe('ShopeeEditor — which conta a link belongs to', () => {
     h.getDoc.mockImplementation(
       (ref: { id: string }) =>
         new Promise((resolve) => {
-          pendentes.set(ref.id, (dados) => resolve({ id: ref.id, data: () => dados }));
+          pendentes.set(ref.id, (dados) =>
+            resolve({ id: ref.id, exists: () => true, data: () => dados }),
+          );
         }),
     );
     h.links = [
@@ -1095,6 +1122,53 @@ describe('ShopeeEditor — the size chart a listing resolves to', () => {
     renderEditor();
     expect(h.tabMediIds).toEqual(['tm-1']);
     expect(within(bloco('L1')).getByText(/modelo #700024639/)).toBeDefined();
+  });
+
+  describe('a tabela the listener does not find', () => {
+    beforeEach(() => {
+      h.produto = {
+        nome: 'Camiseta',
+        paiId: null,
+        tabelaDeMedidasModaUid: 'documents/tabMedi/tm-1',
+      };
+      h.links = [link('L1', { category_id: 100087 })];
+    });
+
+    it('gone, says the server ⇒ "não existe mais"', async () => {
+      renderEditor();
+      expect(
+        await within(bloco('L1')).findByText(/aponta para uma tabela que não existe mais/),
+      ).toBeDefined();
+    });
+
+    it('NEAR-MISS: the server has it (damaged cache) ⇒ it exists, with the way to its page', async () => {
+      h.cacheDanificado.add('tabMedi');
+      renderEditor();
+      expect(
+        await within(bloco('L1')).findByText(/existe, mas este navegador não consegue abri-la/),
+      ).toBeDefined();
+      expect(within(bloco('L1')).queryByText(/não existe mais/)).toBeNull();
+      expect(
+        within(bloco('L1')).getByRole('link', { name: 'Abrir tabela' }).getAttribute('href'),
+      ).toBe('/medidas/tm-1');
+    });
+
+    it('NEAR-MISS: only the cache answered ⇒ nothing is said, then that it was not checked', () => {
+      vi.useFakeTimers();
+      try {
+        h.fromCache = true;
+        renderEditor();
+        expect(within(bloco('L1')).queryByText(/Tabela de medidas:/)).toBeNull();
+        act(() => {
+          vi.advanceTimersByTime(SERVER_ANSWER_TIMEOUT_MS);
+        });
+        expect(within(bloco('L1')).getByText(/não foi possível conferir a tabela/)).toBeDefined();
+        expect(within(bloco('L1')).queryByText(/não existe mais/)).toBeNull();
+        expect(h.conferidos).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it('says the produto has no tabela when it names none', () => {
@@ -1519,7 +1593,6 @@ function reverificado(extra: Partial<RespostaReverificarShopee> = {}): RespostaR
     violacoes: [],
     violacoesLidas: true,
     modelos: null,
-    avisoResolvido: false,
     avisoReceitaKit: null,
     ...extra,
   };
@@ -7779,6 +7852,30 @@ describe('ShopeeEditor — the P11 review fixes on the tab (#1911 batch-B review
     rerenderEditor(rerender);
     await waitFor(() => expect(formDe('L-rasc').decisaoDePublicar.podePublicar).toBe(true));
     expect(formDe('L-rasc').falhaDaLeitura).toBeNull();
+  });
+
+  it('a description this browser cannot find is UNREAD, not absent: no pendência, and Publicar says why ⟷ NEAR-MISS the server says there is none ⇒ the pendência', async () => {
+    prontoParaPublicar(vi.fn<ShopeeClient['publicar']>());
+    h.extraData = null;
+    h.cacheDanificado.add('extraData');
+    h.links = [rascunhoPronto('L-rasc')];
+    const { unmount } = renderEditor();
+    await waitFor(() =>
+      expect(formDe('L-rasc').falhaDaLeitura?.mensagem).toBe(
+        FRASE_DESCRICAO_DO_PRODUTO_FORA_DO_CACHE_SHOPEE,
+      ),
+    );
+    expect(formDe('L-rasc').textosDoProduto).toBeNull();
+    expect(formDe('L-rasc').decisaoDePublicar.impedimento).toBe('carregando');
+    unmount();
+
+    h.cacheDanificado.clear();
+    renderEditor();
+    await waitFor(() =>
+      expect(formDe('L-rasc').textosDoProduto).toMatchObject({ descricaoProduto: null }),
+    );
+    expect(formDe('L-rasc').falhaDaLeitura).toBeNull();
+    expect(formDe('L-rasc').decisaoDePublicar.podePublicar).toBe(false);
   });
 
   // VERIFY-2 round 2 (F3's sibling, the SAME function's other arm): the failed

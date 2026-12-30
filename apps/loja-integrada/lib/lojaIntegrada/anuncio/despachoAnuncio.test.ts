@@ -1080,6 +1080,45 @@ describe('the end stamp and its aviso', () => {
   });
 
   it.each([
+    ['a finished step', { kind: 'feito', fatos: [], decisoes: { gate: GATE }, notas: [] }, 1],
+    ['a pause', { kind: 'pausa', fatos: [], notas: [], olhada: true }, 1],
+    ['an end', { kind: 'fim', fim: { estado: E.concluido, fatos: [], notas: [] } }, 0],
+    [
+      'an end in error',
+      {
+        kind: 'fim',
+        fim: {
+          estado: E.erro,
+          codigo: CODIGO_ANUNCIO_LI.falhaInterna,
+          params: { acao: 'reativar' },
+          problemas: [],
+          fatos: [],
+          notas: [],
+        },
+      },
+      0,
+    ],
+  ] as const)(
+    'the address a step read lands with that dispatch’s own write: %s',
+    async (_caso, d, seq) => {
+      const url = 'https://loja.invalid/produto/sku-a';
+      const desfecho = d.kind === 'feito' ? { ...d, estagioTerminado: false } : d;
+      const executor: ExecutorDePassoLi = {
+        executar: (e) => {
+          e.anotarEndereco(500, url);
+          e.anotarEndereco(501, '/relativo');
+          return Promise.resolve(desfecho);
+        },
+      };
+      const m = montar({ doc: { membros: MEMBROS }, passos: reativar(executor) });
+      m.db.seed(DOC, { ...m.db.ler(DOC), acao: 'reativar' });
+      await m.rodar();
+      expect(m.lido()).toMatchObject({ url, urlDe: 500, seq });
+      expect(m.escritasEm(DOC)).toHaveLength(1);
+    },
+  );
+
+  it.each([
     ['an Enviar', 'enviar', CODIGO_ANUNCIO_LI.lojaNaoRespondeu],
     ['NEAR-MISS: a Pausar', 'pausar', null],
   ] as const)(

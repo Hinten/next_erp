@@ -469,7 +469,7 @@ describe('product proposal in the product editor', () => {
       });
       fireEvent.click(await screen.findByRole('button', { name: 'Ampliar foto 2' }));
       expect(zoomed()).toBe('data:image/jpeg;base64,DDDD');
-      expect(await screen.findByText('Foto indisponível ou expirada.')).toBeTruthy();
+      expect(await screen.findByText('Foto ausente.')).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Ampliar foto 1', hidden: true })).toBeNull();
     });
   });

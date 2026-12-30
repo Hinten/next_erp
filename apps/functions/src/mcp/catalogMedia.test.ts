@@ -26,10 +26,9 @@ describe('promoteNewProduct', () => {
     promoteMedia.mockReset();
   });
 
-  it('copies more photos than one promote call takes, in slices it accepts', async () => {
-    const ids = Array.from({ length: 19 }, () => randomUUID());
-    expect(ids.length).toBeGreaterThan(PHOTOS_PER_CALL);
-    // The 20th entry repeats an upload for another option: it is copied once.
+  it('copies the whole gallery in one call, each upload once', async () => {
+    const ids = Array.from({ length: PHOTOS_PER_CALL - 1 }, () => randomUUID());
+    // The last entry repeats an upload for another option: it is copied once.
     const fotos = [
       ...ids.map((uploadId) => ({ uploadId })),
       { uploadId: ids[0], variacao: { grupoId: 'cor', varianteId: 'azul' } },
@@ -37,13 +36,9 @@ describe('promoteNewProduct', () => {
 
     await promoteNewProduct(db, actor, { fotos }, 'novo');
 
-    const calls = promote.mock.calls.map(([, , input]) => input as { uploadIds: string[] });
-    for (const input of calls) expect(input.uploadIds.length).toBeLessThanOrEqual(PHOTOS_PER_CALL);
-    expect(calls.flatMap((c) => c.uploadIds)).toEqual(ids);
-    expect(calls.every((c) => Object.keys(c).sort().join() === 'id,owner,uploadIds')).toBe(true);
-    expect(calls).toHaveLength(2);
-    expect(promote.mock.calls.every(([d, a]) => d === db && a === actor)).toBe(true);
-    expect(calls[0]).toMatchObject({ owner: 'product', id: 'novo' });
+    expect(promote.mock.calls).toEqual([
+      [db, actor, { owner: 'product', id: 'novo', uploadIds: ids }],
+    ]);
     expect(promoteMedia).not.toHaveBeenCalled();
   });
 

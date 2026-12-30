@@ -11,7 +11,7 @@ import {
   productVideoPath,
 } from '@delfrance/schemas';
 
-import { reconcileMediaMarks } from './mediaMarks';
+import { reconcileMediaMarks, reconcileProdutoMediaMarks } from './mediaMarks';
 
 // Integration test — requires the firestore emulator. Drives the trigger CORE
 // (reconcileMediaMarks) directly, not the onDocumentUpdated trigger.
@@ -237,5 +237,107 @@ describe.skipIf(!EMULATED)('onProdutoMediaChanged — reconcileMediaMarks (emula
     expect(
       (await db.collection('arquivos').doc(newId).get()).data()?.markedForDeletionAt,
     ).toBeNull();
+  });
+});
+
+// The produto entry point, as `onProdutoChanged` calls it: the event says WHICH
+// arquivos a write touched, the STORED produto decides what to do with each.
+describe.skipIf(!EMULATED)('reconcileProdutoMediaMarks (emulator)', () => {
+  const seed = async (produtoId: string, hash: string, marked = false) => {
+    const db = getDb();
+    const arquivoId = productArquivoId(produtoId, hash);
+    await db
+      .collection('arquivos')
+      .doc(arquivoId)
+      .set({
+        filetype: 'image',
+        filepath: productOriginalPath(produtoId, hash, 'png').split('/').slice(0, -1).join('/'),
+        filename: `${hash}.png`,
+        contentType: 'image/png',
+        url: null,
+        externalIds: [],
+        uploadState: 'finalized',
+        criadoEm: nowMicros(),
+        markedForDeletionAt: marked ? nowMicros() - DAY_MICROS : null,
+      });
+    return arquivoId;
+  };
+  const marca = async (arquivoId: string) =>
+    (await getDb().collection('arquivos').doc(arquivoId).get()).data()?.markedForDeletionAt;
+  const foto = (arquivoId: string) => ({ arquivoOuterRef: `arquivos/${arquivoId}` });
+
+  it('marks a photo this write removed and the stored produto still lacks', async () => {
+    const db = getDb();
+    const produtoId = `p${id()}`;
+    const fica = await seed(produtoId, id());
+    const sai = await seed(produtoId, id());
+    await db
+      .collection('produtos')
+      .doc(produtoId)
+      .set({ nome: 'mock', fotos: [foto(fica)], videos: [], anexos: [] });
+
+    expect(
+      await reconcileProdutoMediaMarks(
+        db,
+        produtoId,
+        { fotos: [foto(fica), foto(sai)] },
+        { fotos: [foto(fica)] },
+      ),
+    ).toEqual({ marked: 1, unmarked: 0 });
+    expect(typeof (await marca(sai))).toBe('number');
+    expect(await marca(fica)).toBeNull();
+  });
+
+  it('⚠️ NEAR MISS: a late removal marks nothing when the stored produto has the photo back, in either ref form', async () => {
+    const db = getDb();
+    const produtoId = `p${id()}`;
+    const voltou = await seed(produtoId, id());
+    await db
+      .collection('produtos')
+      .doc(produtoId)
+      .set({ nome: 'mock', fotos: [{ arquivoOuterRef: `documents/arquivos/${voltou}` }] });
+
+    expect(
+      await reconcileProdutoMediaMarks(db, produtoId, { fotos: [foto(voltou)] }, { fotos: [] }),
+    ).toEqual({ marked: 0, unmarked: 0 });
+    expect(await marca(voltou)).toBeNull();
+  });
+
+  it('⚠️ NEAR MISS: a late add does not clear the mark of a photo that is gone again', async () => {
+    const db = getDb();
+    const produtoId = `p${id()}`;
+    const saiuDeNovo = await seed(produtoId, id(), true);
+    await db.collection('produtos').doc(produtoId).set({ nome: 'mock', fotos: [] });
+
+    expect(
+      await reconcileProdutoMediaMarks(db, produtoId, { fotos: [] }, { fotos: [foto(saiuDeNovo)] }),
+    ).toEqual({ marked: 0, unmarked: 0 });
+    expect(typeof (await marca(saiuDeNovo))).toBe('number');
+  });
+
+  it('clears the mark of a photo this write re-added and the stored produto still has', async () => {
+    const db = getDb();
+    const produtoId = `p${id()}`;
+    const voltou = await seed(produtoId, id(), true);
+    await db
+      .collection('produtos')
+      .doc(produtoId)
+      .set({ nome: 'mock', fotos: [foto(voltou)] });
+
+    expect(
+      await reconcileProdutoMediaMarks(db, produtoId, { fotos: [] }, { fotos: [foto(voltou)] }),
+    ).toEqual({ marked: 0, unmarked: 1 });
+    expect(await marca(voltou)).toBeNull();
+  });
+
+  it('a produto that no longer exists reads as no media: the removed photo is marked', async () => {
+    const db = getDb();
+    const produtoId = `p${id()}`;
+    const sai = await seed(produtoId, id());
+
+    expect(
+      await reconcileProdutoMediaMarks(db, produtoId, { fotos: [foto(sai)] }, { fotos: [] }),
+    ).toEqual({ marked: 1, unmarked: 0 });
+    expect(typeof (await marca(sai))).toBe('number');
   });
 });

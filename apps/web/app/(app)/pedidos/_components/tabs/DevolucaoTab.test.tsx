@@ -25,6 +25,14 @@ const live = vi.hoisted(() =>
 vi.mock('@delfrance/data/hooks', () => ({
   useDocSnapshot: (ref: unknown) => (ref ? live() : { data: undefined }),
 }));
+// What the SERVER holds, asked directly when a produto looks missing.
+const servidor = vi.hoisted(() => ({ existe: false }));
+vi.mock('firebase/firestore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('firebase/firestore')>()),
+  waitForPendingWrites: () => Promise.resolve(),
+  runTransaction: (_db: unknown, fn: (tx: unknown) => Promise<unknown>) =>
+    fn({ get: () => Promise.resolve({ exists: () => servidor.existe }) }),
+}));
 vi.mock('@/lib/data/produtoCollection', () => ({ produtoCollection: { docRef: () => ({}) } }));
 vi.mock('../useEstoqueDisponivel', () => ({ useEstoqueDisponivel: () => 7 }));
 vi.mock('@/components/ProdutoThumbnail', () => ({ ProdutoThumbnail: () => <span>Foto</span> }));
@@ -109,14 +117,21 @@ describe('DevolucaoTab — state survives a tab switch (#473)', () => {
       live.mockReset();
     }
   });
-  it('distinguishes offline misses from server-confirmed deletions', () => {
+  it('distinguishes offline misses and a damaged cache from server-confirmed deletions', async () => {
     live.mockReturnValue({ data: null, fromCache: true });
     try {
       render(<Host initialItensDevolvidos={{ origin1: { p1: [item()] } }} />);
       expect(screen.queryByText('Produto removido')).toBeNull();
       switchTo('outra');
       live.mockReturnValue({ data: null, fromCache: false });
+      servidor.existe = true;
       switchTo('devolucao');
+      await act(async () => {});
+      expect(screen.queryByText('Produto removido')).toBeNull();
+      switchTo('outra');
+      servidor.existe = false;
+      switchTo('devolucao');
+      await act(async () => {});
       expect(screen.getByText('Produto removido')).toBeTruthy();
       expect(screen.getByText('SKU: SKU1')).toBeTruthy();
       expect(screen.queryByRole('link')).toBeNull();

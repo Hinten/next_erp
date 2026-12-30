@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CODIGO_ERRO_ANUNCIOS_AO_VIVO_AMAZON } from './anunciosAoVivoAmazon';
 import {
   CODIGO_ERRO_AMAZON,
   CODIGO_ERRO_ETIQUETA_AMAZON,
@@ -50,7 +51,7 @@ describe('★ the link routes’ codes', () => {
     }
   });
 
-  it('★ every value is unique across ALL SEVEN sets: a copy of another set’s value reds', () => {
+  it('★ every value is unique across ALL EIGHT sets: a copy of another set’s value reds', () => {
     const todos = [
       ...Object.values(CODIGO_ERRO_AMAZON),
       ...Object.values(CODIGO_ERRO_NFE_AMAZON),
@@ -59,6 +60,7 @@ describe('★ the link routes’ codes', () => {
       ...Object.values(CODIGO_ERRO_PRECO_AMAZON),
       ...Object.values(CODIGO_ERRO_VINCULO_AMAZON),
       ...Object.values(CODIGO_ERRO_DEFINICAO_AMAZON),
+      ...Object.values(CODIGO_ERRO_ANUNCIOS_AO_VIVO_AMAZON),
     ];
     expect(new Set(todos).size).toBe(todos.length);
     // NEAR-MISS: the link body's code is ANOTHER code than the stock and price pushes'.
@@ -71,6 +73,10 @@ describe('★ the link routes’ codes', () => {
     // NEAR-MISS: the definition routes' unavailable code is ANOTHER code than the link routes'.
     expect(CODIGO_ERRO_DEFINICAO_AMAZON.AMAZON_INDISPONIVEL).not.toBe(
       CODIGO_ERRO_VINCULO_AMAZON.AMAZON_INDISPONIVEL,
+    );
+    // NEAR-MISS: the live read's codes are OTHER codes than the definition routes'.
+    expect(CODIGO_ERRO_ANUNCIOS_AO_VIVO_AMAZON.EDITOR_DESLIGADO).not.toBe(
+      CODIGO_ERRO_DEFINICAO_AMAZON.EDITOR_DESLIGADO,
     );
   });
 

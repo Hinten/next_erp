@@ -10,7 +10,7 @@ import { MCP_EDICAO_AREAS, SUPERUSER_MASK } from '@delfrance/schemas';
 import { descriptors, protocol } from './http';
 import { recent, requireSuperLogin, scopes, type Principal } from './auth';
 import { revise } from './context';
-import { photoBytes, orderPhotos } from './photos';
+import { photoBytes, orderPhotos, PHOTOS_PER_CALL } from './photos';
 import { sniffMedia } from './media';
 import { GUIA_CADASTRO } from './docs';
 import { registeredCallback, settings } from './oauth';
@@ -97,6 +97,7 @@ describe('MCP protocol', () => {
           'simular_precos',
           'propor_precos',
           'consultar_anuncios',
+          'listar_problemas_anuncios',
           'auditar_anuncios',
           'propor_anuncio',
           'buscar_categorias_ml',
@@ -272,6 +273,7 @@ describe('MCP documentation', () => {
     'obter_produto',
     'opcoes_catalogo',
     'listar_mais_vendidos',
+    'listar_problemas_anuncios',
     'propor_produto',
     'propor_alteracao_produto',
     'propor_edicao_produto',
@@ -344,6 +346,7 @@ describe('MCP documentation', () => {
       ['produtoId', 'requestId', 'substitui', ...MCP_EDICAO_AREAS].sort(),
     );
     for (const area of MCP_EDICAO_AREAS) expect(GUIA_CADASTRO).toContain(area);
+    expect(GUIA_CADASTRO).toContain(`até ${PHOTOS_PER_CALL} fotos novas`);
   });
   it('lets the agent merge its proposals, naming each one it takes the place of', () => {
     const tool = descriptors(user).find((t) => t.name === 'juntar_propostas');

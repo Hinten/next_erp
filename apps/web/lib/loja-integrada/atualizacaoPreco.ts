@@ -10,30 +10,13 @@
  * send other prices meanwhile. The request is "esta atualização", never "este
  * pedido": on this channel's other screens that is a sales order.
  *
- * ## A failed request ({@link descreverFalhaAtualizacaoPrecoLi}), in order
- *
- * 1. **an unreadable 2xx** (narrowed BEFORE its parent, the HTTP error) ⇒ the
- *    uncertain copy: the run was most likely queued;
- * 2. **a coded refusal** — any status below 500, or one of the 503s that say
- *    nothing was queued ⇒ the backend's own sentence (it names the time a queue
- *    drains, or that a run is in progress);
- * 3. **any other 5xx** ⇒ the uncertain copy: it may come after the enqueue;
- * 4. **a codeless 4xx**: 404 ⇒ a backend older than the route; 401 ⇒ the
- *    session; anything else ⇒ the client's status copy (a 403 names the missing
- *    permission);
- * 5. **the network**, our deadline included (its subclass) ⇒ the uncertain copy;
- * 6. a `FirebaseError` ⇒ the session: no request left;
- * 7. anything else ⇒ `null`: not a failure of the call.
+ * A failed request is read by `classificarFalhaLi` (`erros.ts`): a definite refusal keeps its own
+ * sentence (the backend's names the time a queue drains, or that a run is in progress), and what may
+ * have been queued gets {@link MENSAGEM_PEDIDO_INCERTO_PRECO_LI}.
  */
-import { FirebaseError } from 'firebase/app';
 import { CODIGO_ERRO_LI } from '@delfrance/schemas';
 
-import {
-  LojaIntegradaClientHttpError,
-  LojaIntegradaClientNetworkError,
-  LojaIntegradaClientRespostaInvalidaError,
-} from './client';
-import { MENSAGEM_SESSAO_NAO_CONFIRMADA_LI, MENSAGEM_SESSAO_RECUSADA_LI } from './erros';
+import { classificarFalhaLi } from './erros';
 
 /**
  * The action's name: the page's button and the dialog's title. ⚠️ Two avisos
@@ -106,24 +89,12 @@ const CODIGOS_503_SEM_ENFILEIRAR: ReadonlySet<string> = new Set<string>([
   CODIGO_ERRO_LI.chamadasDesligadas,
 ]);
 
-/** The copy of a failed "Atualizar preços na loja" (the header's ladder), or `null`. */
+/** The copy of a failed "Atualizar preços na loja", or `null` for what is not a failed call. */
 export function descreverFalhaAtualizacaoPrecoLi(err: unknown): string | null {
-  // ⚠️ BEFORE the HTTP error, its parent.
-  if (err instanceof LojaIntegradaClientRespostaInvalidaError) {
-    return MENSAGEM_PEDIDO_INCERTO_PRECO_LI;
-  }
-  if (err instanceof LojaIntegradaClientHttpError) {
-    if (err.status >= 500) {
-      return err.code !== null && CODIGOS_503_SEM_ENFILEIRAR.has(err.code)
-        ? err.message
-        : MENSAGEM_PEDIDO_INCERTO_PRECO_LI;
-    }
-    if (err.code === null && err.status === 404) return MENSAGEM_BACKEND_SEM_ATUALIZACAO_PRECO_LI;
-    if (err.code === null && err.status === 401) return MENSAGEM_SESSAO_RECUSADA_LI;
-    return err.message;
-  }
-  // Our deadline is a subclass, with the same copy.
-  if (err instanceof LojaIntegradaClientNetworkError) return MENSAGEM_PEDIDO_INCERTO_PRECO_LI;
-  if (err instanceof FirebaseError) return MENSAGEM_SESSAO_NAO_CONFIRMADA_LI;
-  return null;
+  const falha = classificarFalhaLi(err, {
+    codigosCertos: CODIGOS_503_SEM_ENFILEIRAR,
+    backendAntigo: MENSAGEM_BACKEND_SEM_ATUALIZACAO_PRECO_LI,
+  });
+  if (falha === null) return null;
+  return falha.tipo === 'certo' ? falha.mensagem : MENSAGEM_PEDIDO_INCERTO_PRECO_LI;
 }

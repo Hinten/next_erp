@@ -3,6 +3,7 @@ import { INTEGRACAO_TIPO_LABELS, type IntegracaoTipo } from '@delfrance/schemas'
 import { type VereditoCanal, vereditoCanal } from '@/lib/marketplace/caps/suporteCanal';
 
 import { buildProviderMap } from '../push/types';
+import { lojaIntegradaAnuncioStatusProvider } from './providers/lojaIntegrada';
 import { mercadoLivreAnuncioStatusProvider } from './providers/mercadoLivre';
 import { shopeeAnuncioStatusProvider } from './providers/shopee';
 import { criarUnsupportedChannelAnuncioStatusProvider } from './providers/unsupportedChannel';
@@ -17,10 +18,18 @@ import type {
  * `../estoque/registry.ts`. Adding a channel is one provider file, one backend
  * route and one row here; the orchestrator, the dialog and the other providers
  * stay untouched.
+ *
+ * ⚠️ The Loja Integrada row is registered AHEAD of its caps flip (master plan step
+ * 11 → step 22). `resolveAnuncioStatusProvider` asks the caps first, so the row is
+ * unreachable until that flip; `caps/registriesAlinhadas.test.ts` pins that state.
  */
 export const PROVIDERS: Readonly<Partial<Record<IntegracaoTipo, AnuncioStatusProvider>>> =
   buildProviderMap(
-    [mercadoLivreAnuncioStatusProvider, shopeeAnuncioStatusProvider],
+    [
+      mercadoLivreAnuncioStatusProvider,
+      shopeeAnuncioStatusProvider,
+      lojaIntegradaAnuncioStatusProvider,
+    ],
     'Anúncio status',
   );
 

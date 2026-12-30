@@ -935,6 +935,7 @@ describe('gravarInicioAnuncioLi, the start of an Enviar', () => {
       cadastro: null,
       ficha: FICHA,
       fichaEm: AGORA_MS - 60_000,
+      fichaEnviadaEm: AGORA_MS - 60_000,
       opcoes: { mostrar: false, baixarPreco: false },
       ausenciaConfirmada: null,
       codigo: null,

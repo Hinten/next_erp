@@ -6,6 +6,7 @@ import { Controller, type UseFormReturn } from 'react-hook-form';
 import type { Firestore } from 'firebase/firestore';
 import { CHAVE_NFE_REGEX, decomporChaveAcesso, type Pedido } from '@delfrance/schemas';
 import { useDocSnapshot } from '@delfrance/data/hooks';
+import { useRecordPresence } from '@delfrance/ui';
 import { clienteCollection } from '@/lib/data/clienteCollection';
 import { dereferenceOuterRef } from '@/lib/data/dereferenceOuterRef';
 import { refDeClienteOuNull } from '@/lib/data/readClienteByRef';
@@ -33,6 +34,9 @@ export function FiscalTab({ form, db, disabled }: FiscalTabProps) {
   // useDocSnapshot can retain the previous customer's data while a new ref loads.
   const clienteDoc =
     clienteRef && clienteSnapshot.documentPath === clienteRef.path ? clienteSnapshot.data : null;
+  // A selected customer that is loading, or that this browser cannot open, is still selected.
+  const presence = useRecordPresence(clienteSnapshot, clienteRef);
+  const semCliente = clienteRef === null || presence === 'missing';
 
   const enderecoFiscalRef = useMemo(
     () => dereferenceOuterRef(db, enderecoFiscalOuterRef),
@@ -72,14 +76,19 @@ export function FiscalTab({ form, db, disabled }: FiscalTabProps) {
             disabled={disabled}
           />
           {!enderecoFiscalRef &&
-            (clienteDoc ? (
+            (!semCliente ? (
               <Text size="sm" c="dimmed">
-                Cliente
-                <Text component="span" inherit fw={500}>
-                  {' '}
-                  {clienteDoc.data.nome ?? '(sem nome)'}
-                </Text>
-                . Se nenhum endereço fiscal for informado, a NF-e utilizará o endereço de entrega do
+                {clienteDoc && (
+                  <>
+                    Cliente
+                    <Text component="span" inherit fw={500}>
+                      {' '}
+                      {clienteDoc.data.nome ?? '(sem nome)'}
+                    </Text>
+                    .{' '}
+                  </>
+                )}
+                Se nenhum endereço fiscal for informado, a NF-e utilizará o endereço de entrega do
                 pedido. Para operações de exportação, informe o endereço fiscal.
               </Text>
             ) : (

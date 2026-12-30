@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { useForm, type UseFormReturn } from 'react-hook-form';
 import type { Firestore } from 'firebase/firestore';
 import type { Pedido } from '@delfrance/schemas';
@@ -37,6 +37,18 @@ vi.mock('@delfrance/data/hooks', () => ({
   useDocSnapshot: (ref: { produtoId?: string } | null) =>
     ref?.produtoId ? produtoSnapshot : { data: undefined, loading: false, error: undefined },
 }));
+
+// What the SERVER holds, asked directly when a produto looks missing.
+const servidor = vi.hoisted(() => ({ existe: false, perguntas: 0 }));
+vi.mock('firebase/firestore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('firebase/firestore')>()),
+  waitForPendingWrites: () => Promise.resolve(),
+  runTransaction: (_db: unknown, fn: (tx: unknown) => Promise<unknown>) => {
+    servidor.perguntas += 1;
+    return fn({ get: () => Promise.resolve({ exists: () => servidor.existe }) });
+  },
+}));
+const respostaDoServidor = () => act(async () => {});
 
 vi.mock('@/lib/data/dereferenceOuterRef', () => ({ dereferenceOuterRef: () => null }));
 vi.mock('@/lib/data/listaDePrecosCollection', () => ({
@@ -114,6 +126,8 @@ function renderLinha(itens: FlatItem[]) {
 
 beforeEach(() => {
   produtoSnapshot = { data: undefined, loading: true, error: undefined };
+  servidor.existe = false;
+  servidor.perguntas = 0;
 });
 
 describe('item row — the produto is not registered here (produtoUid: null)', () => {
@@ -173,9 +187,10 @@ describe('item row — the produto is not registered here (produtoUid: null)', (
 });
 
 describe('item row — the produto was deleted (produtoUid set, doc absent)', () => {
-  it('keeps the stored name and SKU, marks it, and drops the dead link', () => {
+  it('keeps the stored name and SKU, marks it, and drops the dead link', async () => {
     produtoSnapshot = { data: null, loading: false, error: undefined, fromCache: false };
     renderLinha([item({ produtoUid: 'p1', nomeDeVenda: 'Bandeja Antiga', sku: 'BAN-1' })]);
+    await respostaDoServidor();
 
     expect(screen.getByText('Bandeja Antiga')).toBeTruthy();
     expect(screen.getByText('Produto removido')).toBeTruthy();
@@ -183,6 +198,19 @@ describe('item row — the produto was deleted (produtoUid set, doc absent)', ()
     // "Sem SKU" over a perfectly good stored one.
     expect(screen.getByText('SKU: BAN-1')).toBeTruthy();
     expect(screen.queryByRole('link', { name: /SKU/ })).toBeNull();
+  });
+
+  // A damaged local cache reports a live produto exactly like a deleted one, with
+  // `fromCache: false`. Only the server's own answer tells them apart.
+  it('claims no deletion when the server still has the produto', async () => {
+    servidor.existe = true;
+    produtoSnapshot = { data: null, loading: false, error: undefined, fromCache: false };
+    renderLinha([item({ produtoUid: 'p1', nomeDeVenda: 'Bandeja', sku: 'BAN-1' })]);
+    await respostaDoServidor();
+
+    expect(servidor.perguntas).toBe(1);
+    expect(screen.queryByText('Produto removido')).toBeNull();
+    expect(screen.getByRole('link', { name: 'SKU: BAN-1' })).toBeTruthy();
   });
 
   // `useDocSnapshot` answers `undefined` for BOTH "still loading" and "the read
@@ -221,6 +249,7 @@ describe('item row — the produto was deleted (produtoUid set, doc absent)', ()
     };
     renderLinha([item({ produtoUid: 'p1', nomeDeVenda: 'Bandeja Antiga', sku: 'BAN-1' })]);
 
+    expect(servidor.perguntas).toBe(0);
     expect(screen.getByText('Bandeja Nova')).toBeTruthy();
     expect(screen.queryByText('Produto removido')).toBeNull();
     expect(screen.getByRole('link', { name: 'SKU: BAN-2' }).getAttribute('href')).toBe(

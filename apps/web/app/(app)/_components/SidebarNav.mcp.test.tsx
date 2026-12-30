@@ -4,11 +4,14 @@ import { PERM } from '@delfrance/auth';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { SidebarNav } from './SidebarNav';
 
-const h = vi.hoisted(() => ({ mcp: false }));
+const h = vi.hoisted(() => ({ mcp: false, problemas: null as number | null }));
 vi.mock('next/navigation', () => ({ usePathname: () => '/produtos' }));
 vi.mock('@/lib/erp-mcp/enabled', () => ({ ERP_MCP_ENABLED: true }));
 vi.mock('@/lib/erp-mcp/useErpMcp', () => ({
   useErpMcp: () => ({ allowed: h.mcp, loading: false }),
+}));
+vi.mock('@/lib/problemasAnuncio/useContagemProblemas', () => ({
+  useContagemProblemas: () => h.problemas,
 }));
 vi.mock('@/lib/auth', () => ({
   useTenant: () => ({
@@ -27,4 +30,21 @@ it('lists the MCP review queue only for whoever may use the MCP, in the menu and
   h.mcp = true;
   rerender(<SidebarNav />);
   expect(screen.getByText('Revisões do catálogo')).toBeTruthy();
+});
+
+it('shows the open listing problems on the entry and on its group, and nothing at zero', () => {
+  h.problemas = 120;
+  const { rerender } = render(<SidebarNav />, { wrapper: MantineTestProvider });
+  expect(screen.getAllByTestId('contagem-problemas-anuncio').map((b) => b.textContent)).toEqual([
+    '99+',
+    '99+',
+  ]);
+  expect(screen.getByRole('link', { name: /Problemas de anúncios/ }).getAttribute('href')).toBe(
+    '/produtos/problemas',
+  );
+  for (const vazio of [0, null]) {
+    h.problemas = vazio;
+    rerender(<SidebarNav />);
+    expect(screen.queryByTestId('contagem-problemas-anuncio')).toBeNull();
+  }
 });

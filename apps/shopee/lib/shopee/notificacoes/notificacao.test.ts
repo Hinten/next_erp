@@ -80,8 +80,8 @@ vi.mock('../core/contaCache', () => ({
 
 // ⚠️ SPREAD over the real module, not a two-key replacement. Since step 11 the
 // `anuncio` arm dynamically imports `../anuncios/pushAnuncio`, whose graph
-// reaches `anuncios/avisoAnuncio.ts` → the µs seam this module also exports
-// (`agoraUsDe` / `depsDeEscrita` / `prazoUsDe`). A factory that returned only the
+// reaches `anuncios/reverificarAnuncio.ts` → the µs seam this module also exports
+// (`depsDeEscrita`). A factory that returned only the
 // two spies would make that import resolve to a mock WITHOUT them, and the
 // failure would land at module load of a file this suite never means to exercise
 // — for a reason nothing in the assertion says. The two named below are still
@@ -322,8 +322,7 @@ const rastrearPedido = vi.fn(
 
 /**
  * The step-11 handler's happy path: the link resolved, the base info read, one
- * violation recorded. `avisoResolvido` is `false` here on purpose — a resolve is
- * a TRANSITION, and every test that wants one says so.
+ * violation recorded.
  */
 function resultadoDeAnuncio(over: Partial<ResultadoPushAnuncio> = {}): ResultadoPushAnuncio {
   return {
@@ -335,8 +334,6 @@ function resultadoDeAnuncio(over: Partial<ResultadoPushAnuncio> = {}): Resultado
     deboost: false,
     violacoes: 1,
     violacoesLidas: true,
-    avisoResultado: 'criado',
-    avisoResolvido: false,
     detail: 'violacao-registrada',
     ...over,
   };
@@ -1331,7 +1328,6 @@ describe('toDisposition', () => {
       produtoId: 'prod-abc',
       estadoAnuncio: ESTADO_ANUNCIO_SHOPEE.banido,
       violacoes: 1,
-      avisoResolvido: false,
       detail: 'violacao-registrada',
     });
     expect(d).toEqual({ kind: 'resolve', label: 'anuncio' });
@@ -2696,7 +2692,6 @@ describe('codes 16/27 — o braço do anúncio (passo 11)', () => {
         estadoAnuncio: null,
         violacoes: 0,
         violacoesLidas: false,
-        avisoResultado: null,
         detail: 'ignorado-sem-vinculo:item sem vínculo nesta conta',
       }),
     );
@@ -2871,8 +2866,6 @@ describe('codes 16/27 — o braço do anúncio (passo 11)', () => {
         acao: 'anuncio-normalizado',
         estadoAnuncio: ESTADO_ANUNCIO_SHOPEE.ativo,
         violacoes: 0,
-        avisoResultado: null,
-        avisoResolvido: true,
         detail: 'anuncio-normalizado',
       }),
     );
@@ -2886,7 +2879,6 @@ describe('codes 16/27 — o braço do anúncio (passo 11)', () => {
       produtoId: 'prod-abc',
       estadoAnuncio: ESTADO_ANUNCIO_SHOPEE.ativo,
       violacoes: 0,
-      avisoResolvido: true,
       detail: 'anuncio-normalizado',
     });
     expect(toDisposition(out)).toEqual({ kind: 'resolve', label: 'anuncio' });

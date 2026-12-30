@@ -17,6 +17,8 @@ import {
 const h = vi.hoisted(() => ({
   fetch: vi.fn(),
   docs: {} as Record<string, unknown>,
+  /** Whether the SERVER holds a document that `docs` lacks, asked directly. */
+  existe: false,
 }));
 
 vi.mock('./tabs/frete/produtoPeso', async (importActual) => ({
@@ -37,6 +39,9 @@ vi.mock('firebase/firestore', async (importActual) => ({
     data: () => h.docs[ref.id],
   })),
   getDocs: vi.fn(async () => ({ docs: [] })),
+  waitForPendingWrites: () => Promise.resolve(),
+  runTransaction: (_db: unknown, fn: (tx: unknown) => Promise<unknown>) =>
+    fn({ get: () => Promise.resolve({ exists: () => h.existe }) }),
 }));
 
 const { volumesDoCarrinho, resolveEtiquetaCartInput } = await import('./etiquetaActions');
@@ -137,6 +142,7 @@ describe('resolveEtiquetaCartInput — a kit whose weight cannot be computed (#2
   } as unknown as Pedido;
 
   beforeEach(() => {
+    h.existe = false;
     h.docs = {
       'intFrete/me': {
         enderecoDeOrigem: { estado: 'SP', cidade: 'São Paulo' },
@@ -209,6 +215,40 @@ describe('resolveEtiquetaCartInput — a kit whose weight cannot be computed (#2
       clientePedidoOuterRef: 'clientes/c1',
       freteInicial: { ...pedido.freteInicial, externalOptionId: '3', volumes: [VOLUME_GRAVADO] },
     } as unknown as Pedido;
+    expect((await resolveEtiquetaCartInput(db, comCliente, 'ped-1')).ok).toBe(true);
+  });
+
+  it.each([
+    ['intFrete/me', 'Integração de frete não encontrada.'],
+    ['filiais/f1', 'Filial da integração de frete não encontrada.'],
+    ['enderecos/destino', 'Pedido sem endereço de entrega.'],
+  ])('%s: called missing only when the server confirms it', async (id, mensagem) => {
+    delete h.docs[id];
+    expect(await resolveEtiquetaCartInput(db, pedido, 'ped-1')).toEqual({
+      ok: false,
+      error: mensagem,
+    });
+    h.existe = true;
+    expect(await resolveEtiquetaCartInput(db, pedido, 'ped-1')).toEqual({
+      ok: false,
+      error: expect.stringContaining('O registro existe'),
+    });
+  });
+
+  it('a cliente this browser cannot open refuses the label instead of buying it without them', async () => {
+    h.fetch.mockResolvedValue(lido({}));
+    const comCliente = {
+      ...pedido,
+      clientePedidoOuterRef: 'clientes/c1',
+      freteInicial: { ...pedido.freteInicial, externalOptionId: '3', volumes: [VOLUME_GRAVADO] },
+    } as unknown as Pedido;
+    h.existe = true;
+    expect(await resolveEtiquetaCartInput(db, comCliente, 'ped-1')).toEqual({
+      ok: false,
+      error: expect.stringContaining('O registro existe'),
+    });
+    // Near miss: a cliente that is really gone does not block, as before.
+    h.existe = false;
     expect((await resolveEtiquetaCartInput(db, comCliente, 'ped-1')).ok).toBe(true);
   });
 

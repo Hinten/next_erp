@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { Alert, Button, Group, Loader, Stack, Text, Title } from '@mantine/core';
 import { FirebaseError } from 'firebase/app';
 import { FORMA_RAIZ_ERP } from '@delfrance/schemas';
+import { RecordAbsenceAlert } from '@delfrance/ui';
 
 import { LIMITE_FILHOS_FAMILIA_AMAZON } from '@/lib/amazon/familia';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
@@ -48,10 +49,20 @@ export function FamiliaAmazonView({ id, contaId }: { id: string; contaId: string
     case 'endereco-invalido':
       return <Aviso cor="red">Endereço inválido.</Aviso>;
     case 'nao-encontrado':
-      return <Aviso cor="red">Produto não encontrado.</Aviso>;
+      return <RecordAbsenceAlert presence="missing" missing="Produto não encontrado." />;
     case 'familia-ilegivel':
       return <Aviso cor="red">Família ilegível: o pai também tem pai.</Aviso>;
     case 'nao-conferido':
+      if (estado.cacheDanificado) {
+        return (
+          <Stack gap="xs">
+            {estado.alvo === 'pai' && (
+              <Text size="sm">Não foi possível abrir o pai deste produto.</Text>
+            )}
+            <RecordAbsenceAlert presence="outdated" />
+          </Stack>
+        );
+      }
       return (
         <Aviso cor="yellow" acao={tentar('Tentar de novo')}>
           {estado.alvo === 'pai'

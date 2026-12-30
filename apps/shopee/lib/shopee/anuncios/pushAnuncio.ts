@@ -2,7 +2,10 @@
  * **The two listing pushes** (#1519, step 11) — `push 16`
  * (`violation_item_push`, push_api_id 18) and `push 27`
  * (`item_scheduled_publish_failed_push`, push_api_id 30) become ONE link-document
- * patch and, at most, ONE aviso.
+ * patch.
+ *
+ * It writes no aviso. What the patch says about the listing becomes its row in
+ * `problemasAnuncio` through `onProdutoShopeeLinkChanged` (`problemaDoAnuncio.ts`).
  *
  * Two codes, one destino, for the shipment arm's reason: they differ only in what
  * happened, both name an ITEM, and both are answered by one
@@ -33,8 +36,7 @@
  * `nowMs` and the push's own stamps arrive as parameters; nothing under
  * `lib/shopee/anuncios/` reads the ambient clock (a raw-text test over this whole
  * directory pins it, comments included). Every number in this file is
- * MILLISECONDS; the aviso's µs seam lives in `avisos/autorizacao.ts` and is
- * reached only through `avisoAnuncio.ts`.
+ * MILLISECONDS; the recipe aviso's µs seam lives in `avisos/autorizacao.ts`.
  *
  * ## ⚠️ It converts NO wire failure into a disposition
  *
@@ -67,7 +69,6 @@ import { z } from 'zod';
 
 import { wireInt } from '@delfrance/core/wire';
 import { produtoShopeeLinkCollection } from '@delfrance/data/admin/collections';
-import type { ResultadoAviso } from '@delfrance/data/admin/avisos';
 import {
   ESTADO_ANUNCIO_SHOPEE,
   type EstadoAnuncioShopee,
@@ -85,13 +86,6 @@ import {
 import { loadShopeeContext } from '../core/shopee';
 import { itemStatusDeLink } from '../produtos/mapeamento';
 import { itemStatusDe, montarItemLido, type ItemLido } from '../produtos/itemLido';
-import {
-  MOTIVO_AVISO_ANUNCIO,
-  MOTIVO_RESOLUCAO_ANUNCIO,
-  avisarAnuncioComViolacao,
-  resolverAvisoDeAnuncio,
-  type MotivoAvisoAnuncio,
-} from './avisoAnuncio';
 import { resolverLinkPorItemId, type LinkDeAnuncio } from './linkAnuncio';
 // ⚠️ ONE reader and ONE comparison for `violations`, shared with the re-verify —
 // ruling O10 gives the stamp a single meaning, and two private copies agreeing by
@@ -261,10 +255,8 @@ function diagnosticoDe(data: Record<string, unknown>): DiagnosticoPushDeAnuncio 
  * What one delivery DID. Six members, and every one is producible.
  *
  * ⚠️ `anuncio-normalizado` is "the delivery reported nothing wrong", which is
- * WIDER than "the aviso was closed": a listing that reads `em_revisao` with no
- * violation rows is not selling, so its row is left exactly as it stands and
- * `avisoResolvido` answers `false`. Only a LIVE, clean reading closes a row —
- * see {@link tratarPushDeAnuncio}.
+ * WIDER than "the listing is selling": one that reads `em_revisao` with no
+ * violation rows answers it too.
  */
 export type AcaoPushAnuncio =
   | 'violacao-registrada'
@@ -302,15 +294,7 @@ export interface AlvoDePushDeAnuncioShopee {
   /** The task's ONE clock read, MILLISECONDS. */
   readonly nowMs: number;
   readonly diagnostico: DiagnosticoPushDeAnuncio;
-  /**
-   * The push ENVELOPE's own timestamp, MILLISECONDS — the aviso's
-   * `relogioEvento`.
-   *
-   * ⚠️ `null` means the delivery carried none, and it is then OMITTED from the
-   * aviso rather than passed as `null`: an absent optional leaves the stored
-   * watermark alone, while a `null` RESETS it, and a reset watermark is a guard
-   * that never rejects anything again (root `CLAUDE.md` rule 7, tier 2).
-   */
+  /** The push ENVELOPE's own timestamp, MILLISECONDS, or `null`. Logged as a BOOLEAN only. */
   readonly carimboMs: number | null;
   /**
    * The two detail arrays, RAW, for the violation-pull FALLBACK only.
@@ -336,9 +320,6 @@ export interface ResultadoPushAnuncio {
   readonly violacoes: number;
   /** `false` when the violation pull refused, or was never made (code 27). */
   readonly violacoesLidas: boolean;
-  readonly avisoResultado: ResultadoAviso | null;
-  /** A TRANSITION: `true` only when a row was OPEN and this delivery closed it. */
-  readonly avisoResolvido: boolean;
   /** A short machine-readable tail for the log filter. */
   readonly detail: string;
 }
@@ -350,7 +331,7 @@ export interface TratarPushDeAnuncioDeps {
    * one that lapses mid-batch is renewed rather than replayed dead.
    */
   readonly clientFor?: (db: Firestore, integracaoId: string) => Promise<ShopeeClient>;
-  /** `(by) => FieldValue.increment(by)` — the aviso occurrence sentinel. */
+  /** `(by) => FieldValue.increment(by)` — the recipe aviso's occurrence sentinel. */
   readonly increment?: (by: number) => unknown;
 }
 
@@ -589,14 +570,8 @@ async function reavaliarKitSeRemovido(
 /*                                 the handler                                */
 /* -------------------------------------------------------------------------- */
 
-interface EfeitoDeAviso {
-  readonly acao: AcaoPushAnuncio;
-  readonly avisoResultado: ResultadoAviso | null;
-  readonly avisoResolvido: boolean;
-}
-
 /**
- * One listing push → one link patch and at most one aviso.
+ * One listing push → one link patch.
  *
  * ## Code 16, in order
  *
@@ -606,7 +581,7 @@ interface EfeitoDeAviso {
  *    operator a listing exists at Shopee and should be imported.
  * 2. `get_item_base_info` — **the authoritative read**. Not there ⇒
  *    `ignorado-removido`: `{ estadoAnuncio: 'removido', violacoesLidasEm?,
- *    ultimaModificacao }` and the aviso resolves with `anuncio-removido`.
+ *    ultimaModificacao }`.
  *    ⚠️ **No `item_status` is written on that arm**: the handler did not READ
  *    one, and writing a status it invented is precisely the legacy defect.
  * 3. `get_item_violation_info` — best-effort ({@link lerViolacoes}).
@@ -622,29 +597,18 @@ interface EfeitoDeAviso {
  *    — there is exactly one `violations` comparison in this folder. Everything
  *    else in the patch is unconditional: this arm re-fetches rather than diffing,
  *    so it always writes its reading.
- * 5. The aviso, exactly one of:
- *    - a `kind: 'status'` row, or `banido`/`removido` ⇒ raise `violacao` with the
- *      FIRST `violation_type` and the FIRST `fix_deadline_time`;
- *    - otherwise a `deboost` ⇒ raise `deboost`;
- *    - `ativo` && no deboost && no rows ⇒ **resolve** `anuncio-normalizado`.
- *      ⚠️ This arm exists because push 18 fires on deboost transitions in BOTH
- *      directions: a listing whose deboost lifted delivers a code 16 with
- *      `deboost: false`, and reading that as "nothing to do" leaves the aviso
- *      standing for ever.
- *    - anything else (a clean reading that is not live — `em_revisao`,
- *      `pausado`, `agendado`, `desconhecido`) ⇒ the patch lands and the aviso is
- *      left EXACTLY as it stands.
+ * 5. The `acao` is named by {@link acaoDaLeitura}. ⚠️ Push 18 fires on deboost
+ *    transitions in BOTH directions, so a code 16 with nothing wrong in it is a
+ *    listing that recovered, and its patch is what closes the row.
  *
  * ## Code 27, and what it can honestly say
  *
  * Same link resolution and the same authoritative read, then
- * `{ item_status, estadoAnuncio, deboost, agendamentoFalhouEm, ultimaModificacao }`
- * and an aviso with motivo `agendamento-falhou` and **no `prazo`**.
+ * `{ item_status, estadoAnuncio, deboost, agendamentoFalhouEm, ultimaModificacao }`.
  *
  * ⚠️ **The push carries NO reason** — three fields in `data`, none of them an
- * error code or a message, and no page connects `add_item`'s error list to it. So
- * the aviso says exactly that and points at the listing; inventing a cause would
- * be worse than none. What `item_status` and `scheduled_publish_time` hold after
+ * error code or a message, and no page connects `add_item`'s error list to it, so
+ * none is stored. What `item_status` and `scheduled_publish_time` hold after
  * a failed scheduled publish is UNVERIFIED and load-bearing: whatever the read
  * says is written, and nothing is inferred.
  *
@@ -659,9 +623,8 @@ interface EfeitoDeAviso {
  * survives as a BOOLEAN on the diagnostic log (`temAgendamento`) and nowhere
  * else.
  *
- * **Idempotence is by re-fetch.** A replayed delivery re-reads the same state,
- * produces an identical patch, and the aviso's own event-clock watermark answers
- * `ignorado`.
+ * **Idempotence is by re-fetch.** A replayed delivery re-reads the same state and
+ * produces an identical patch.
  */
 export async function tratarPushDeAnuncio(
   db: Firestore,
@@ -683,8 +646,6 @@ export async function tratarPushDeAnuncio(
       violacoes: 0,
       descartadas: 0,
       violacoesLidas: false,
-      avisoResultado: null,
-      avisoResolvido: false,
       avisoReceitaKit: null,
       detail: `${ACAO_PUSH_ANUNCIO.ignoradoSemVinculo}:item ${String(itemId)} sem vínculo nesta conta`,
     });
@@ -723,12 +684,6 @@ export async function tratarPushDeAnuncio(
       ESTADO_ANUNCIO_SHOPEE.removido,
       deps,
     );
-    const resolvido = await resolverAvisoDeAnuncio(
-      db,
-      { integracaoId, produtoId: link.produtoId },
-      MOTIVO_RESOLUCAO_ANUNCIO.removido,
-      { nowMs },
-    );
     return registrar(alvo, {
       acao: ACAO_PUSH_ANUNCIO.ignoradoRemovido,
       produtoId: link.produtoId,
@@ -737,8 +692,6 @@ export async function tratarPushDeAnuncio(
       violacoes: 0,
       descartadas: 0,
       violacoesLidas: false,
-      avisoResultado: null,
-      avisoResolvido: resolvido,
       avisoReceitaKit,
       detail: `${ACAO_PUSH_ANUNCIO.ignoradoRemovido}:a Shopee não tem mais o item ${String(itemId)}`,
     });
@@ -771,17 +724,8 @@ export async function tratarPushDeAnuncio(
     // Step 19: a READ that folds to `removido` (a kit Shopee deleted, still
     // readable) re-evaluates the recipe aviso too. `null` on any other estado.
     const avisoReceitaKit = await reavaliarKitSeRemovido(db, alvo, link, estado, deps);
-    const efeito = await levantar(db, alvo, link, {
-      motivo: MOTIVO_AVISO_ANUNCIO.agendamentoFalhou,
-      acao: ACAO_PUSH_ANUNCIO.agendamentoRegistrado,
-      // ⚠️ No `violacaoTipo` and no `prazo`: the push carries neither, and
-      // `avisoAnuncio.ts` supplies its own pt-BR phrase.
-      violacaoTipo: null,
-      prazoMs: null,
-      deps,
-    });
     return registrar(alvo, {
-      ...efeito,
+      acao: ACAO_PUSH_ANUNCIO.agendamentoRegistrado,
       produtoId: link.produtoId,
       estadoAnuncio: estado,
       deboost,
@@ -826,15 +770,10 @@ export async function tratarPushDeAnuncio(
   // to `removido` on a native-kit link.
   const avisoReceitaKit = await reavaliarKitSeRemovido(db, alvo, link, estado, deps);
 
-  const efeito = await efeitoDaViolacao(db, alvo, link, {
-    estado,
-    deboost,
-    violacoes,
-    deps,
-  });
+  const acao = acaoDaLeitura(estado, deboost, violacoes);
 
   return registrar(alvo, {
-    ...efeito,
+    acao,
     produtoId: link.produtoId,
     estadoAnuncio: estado,
     deboost,
@@ -842,130 +781,35 @@ export async function tratarPushDeAnuncio(
     descartadas,
     violacoesLidas: leituraViolacoes.lidas,
     avisoReceitaKit,
-    detail: `${efeito.acao}:${estado}`,
+    detail: `${acao}:${estado}`,
   });
 }
 
 /**
- * Which aviso a code-16 reading deserves — ONE row, one motivo.
+ * What a code-16 reading amounts to, for the log and the task outcome.
  *
- * ⚠️ **`violacao` WINS over `deboost` when both hold.** Design W1 §8.4 lists the
- * deboost arm first and the two arms genuinely overlap (a `BANNED` delivery may
- * carry `deboost: true`), so one of them has to take precedence and the choice is
- * not cosmetic: the motivo picks the operator's REMEDY — a violation is fixed in
- * Seller Centre, a deboost by moving the listing's category — and labelling a
- * takedown "rebaixamento na busca" sends them to the wrong place while the
- * listing is dead. Over-naming a demotion as a violation is the cheap direction;
- * under-naming a takedown is not.
+ * A takedown wins over a deboost when both hold: a `BANNED` delivery may carry
+ * `deboost: true`, and the listing is dead, not demoted.
  */
-async function efeitoDaViolacao(
-  db: Firestore,
-  alvo: AlvoDePushDeAnuncioShopee,
-  link: LinkDeAnuncio,
-  p: {
-    readonly estado: EstadoAnuncioShopee;
-    readonly deboost: boolean;
-    readonly violacoes: readonly ShopeeViolacao[];
-    readonly deps: TratarPushDeAnuncioDeps;
-  },
-): Promise<EfeitoDeAviso> {
+function acaoDaLeitura(
+  estado: EstadoAnuncioShopee,
+  deboost: boolean,
+  violacoes: readonly ShopeeViolacao[],
+): AcaoPushAnuncio {
   const derrubado =
-    p.estado === ESTADO_ANUNCIO_SHOPEE.banido || p.estado === ESTADO_ANUNCIO_SHOPEE.removido;
-  const temStatus = p.violacoes.some((v) => v.kind === 'status');
-  const primeira = p.violacoes[0] ?? null;
-
-  if (derrubado || temStatus) {
-    return levantar(db, alvo, link, {
-      motivo: MOTIVO_AVISO_ANUNCIO.violacao,
-      acao: ACAO_PUSH_ANUNCIO.violacaoRegistrada,
-      // The FIRST `violation_type` only — never `violation_reason` and never
-      // `suggestion`, which are provider PROSE about a seller's listing and are
-      // on the redaction denylist. `params` renders straight into the inbox.
-      violacaoTipo: primeira?.violation_type ?? null,
-      // ALREADY MILLISECONDS (`violacoesAnuncio.ts` converted it once). Never
-      // multiplied again, and `null` is a legitimate reading: push 16 documents
-      // the field as "Empty if no deadline".
-      prazoMs: primeira?.fix_deadline_time ?? null,
-      deps: p.deps,
-    });
+    estado === ESTADO_ANUNCIO_SHOPEE.banido || estado === ESTADO_ANUNCIO_SHOPEE.removido;
+  if (derrubado || violacoes.some((v) => v.kind === 'status')) {
+    return ACAO_PUSH_ANUNCIO.violacaoRegistrada;
   }
-
-  if (p.deboost) {
-    return levantar(db, alvo, link, {
-      motivo: MOTIVO_AVISO_ANUNCIO.deboost,
-      acao: ACAO_PUSH_ANUNCIO.deboostRegistrado,
-      violacaoTipo: null,
-      prazoMs: primeira?.fix_deadline_time ?? null,
-      deps: p.deps,
-    });
-  }
-
-  if (p.estado === ESTADO_ANUNCIO_SHOPEE.ativo && p.violacoes.length === 0) {
-    const resolvido = await resolverAvisoDeAnuncio(
-      db,
-      { integracaoId: alvo.integracaoId, produtoId: link.produtoId },
-      MOTIVO_RESOLUCAO_ANUNCIO.normalizado,
-      { nowMs: alvo.nowMs },
-    );
-    return {
-      acao: ACAO_PUSH_ANUNCIO.anuncioNormalizado,
-      avisoResultado: null,
-      avisoResolvido: resolvido,
-    };
-  }
-
-  // A clean reading that is not LIVE — `em_revisao` above all, which is exactly
-  // where a listing sits between a seller's fix and Shopee's decision. The patch
-  // has landed; closing the row would tell the operator the problem went away
-  // while the listing is still not selling.
-  return {
-    acao: ACAO_PUSH_ANUNCIO.anuncioNormalizado,
-    avisoResultado: null,
-    avisoResolvido: false,
-  };
-}
-
-/** Raise (or refresh) the one aviso row, with the shared µs-free seam. */
-async function levantar(
-  db: Firestore,
-  alvo: AlvoDePushDeAnuncioShopee,
-  link: LinkDeAnuncio,
-  p: {
-    readonly motivo: MotivoAvisoAnuncio;
-    readonly acao: AcaoPushAnuncio;
-    readonly violacaoTipo: string | null;
-    readonly prazoMs: number | null;
-    readonly deps: TratarPushDeAnuncioDeps;
-  },
-): Promise<EfeitoDeAviso> {
-  const { resultado } = await avisarAnuncioComViolacao(
-    db,
-    {
-      integracaoId: alvo.integracaoId,
-      // ⚠️ The PRODUTO id is the aviso entity, never the `item_id`: a listing
-      // republished under a new id has to collapse onto the row the operator
-      // already knows.
-      produtoId: link.produtoId,
-      itemId: alvo.itemId,
-      motivo: p.motivo,
-      violacaoTipo: p.violacaoTipo,
-      prazoMs: p.prazoMs,
-      // Spread-or-nothing — see `AlvoDePushDeAnuncioShopee.carimboMs`.
-      ...(alvo.carimboMs === null ? {} : { relogioEventoMs: alvo.carimboMs }),
-    },
-    {
-      increment: p.deps.increment ?? ((by: number) => FieldValue.increment(by)),
-      nowMs: alvo.nowMs,
-    },
-  );
-  return { acao: p.acao, avisoResultado: resultado, avisoResolvido: false };
+  return deboost ? ACAO_PUSH_ANUNCIO.deboostRegistrado : ACAO_PUSH_ANUNCIO.anuncioNormalizado;
 }
 
 /* -------------------------------------------------------------------------- */
 /*                                  the log                                   */
 /* -------------------------------------------------------------------------- */
 
-interface LinhaDeResultado extends EfeitoDeAviso {
+interface LinhaDeResultado {
+  readonly acao: AcaoPushAnuncio;
   readonly produtoId: string | null;
   readonly estadoAnuncio: EstadoAnuncioShopee | null;
   readonly deboost: boolean;
@@ -1017,8 +861,6 @@ function registrar(alvo: AlvoDePushDeAnuncioShopee, r: LinhaDeResultado): Result
     // and this line is ids, counts, enum tokens and booleans by rule.
     temAgendamento: alvo.agendadoParaMs !== null,
     temCarimbo: alvo.carimboMs !== null,
-    avisoResultado: r.avisoResultado,
-    avisoResolvido: r.avisoResolvido,
     avisoReceitaKit: r.avisoReceitaKit,
   });
 
@@ -1031,8 +873,6 @@ function registrar(alvo: AlvoDePushDeAnuncioShopee, r: LinhaDeResultado): Result
     deboost: r.deboost,
     violacoes: r.violacoes,
     violacoesLidas: r.violacoesLidas,
-    avisoResultado: r.avisoResultado,
-    avisoResolvido: r.avisoResolvido,
     detail: r.detail,
   };
 }

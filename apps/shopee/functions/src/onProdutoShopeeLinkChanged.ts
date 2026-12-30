@@ -7,6 +7,7 @@ import {
   planejarMudancaDeLinkShopee,
   removerContaShopeeSeOrfa,
 } from '../../lib/shopee/anuncios/integracoesComProdutoShopee';
+import { tratarProblemaDoLink } from '../../lib/shopee/anuncios/problemaDoAnuncio';
 import { getDb } from './lib/admin';
 
 /**
@@ -64,11 +65,14 @@ import { getDb } from './lib/admin';
  * status). The overwhelming majority of invocations must cost zero reads and
  * zero writes.
  *
- * A malformed document can never throw here: both folds are total over an
+ * Second arm: the listing's row in `problemasAnuncio` (`problemaDoAnuncio.ts`),
+ * gated on the payload the same way. It runs whatever the first arm did.
+ *
+ * A malformed document can never throw here: every fold is total over an
  * unvalidated snapshot body, because a throw inside the fast path would ride
  * the redelivery for ever.
  *
- * No loop risk: it writes ONE key on `produtos`, and `integracoesComProduto` is
+ * No loop risk: besides `problemasAnuncio`, it writes ONE key on `produtos`, and `integracoesComProduto` is
  * already in `onProdutoChanged`'s `PRODUTO_HISTORY_IGNORE_FIELDS` — denorm
  * churn is not an operator edit.
  */
@@ -94,12 +98,10 @@ export const onProdutoShopeeLinkChanged = onDocumentWritten(
       : null;
 
     const plano = planejarMudancaDeLinkShopee(before, after);
-    if (plano.add.length === 0 && plano.check.length === 0) return; // 0 reads, 0 writes
 
-    const db = getDb();
-
+    // Both arms decide from the payload: a routine write never reaches `getDb()`.
     for (const integracaoId of plano.add) {
-      const escrito = await adicionarContaShopee(db, produtoId, integracaoId);
+      const escrito = await adicionarContaShopee(getDb(), produtoId, integracaoId);
       logger.info('[shopee] onProdutoShopeeLinkChanged add', {
         produtoId,
         linkId,
@@ -109,7 +111,7 @@ export const onProdutoShopeeLinkChanged = onDocumentWritten(
     }
 
     for (const integracaoId of plano.check) {
-      const removido = await removerContaShopeeSeOrfa(db, produtoId, integracaoId);
+      const removido = await removerContaShopeeSeOrfa(getDb(), produtoId, integracaoId);
       logger.info('[shopee] onProdutoShopeeLinkChanged check', {
         produtoId,
         linkId,
@@ -117,5 +119,10 @@ export const onProdutoShopeeLinkChanged = onDocumentWritten(
         removido,
       });
     }
+
+    await tratarProblemaDoLink(getDb, { produtoId, linkDocId: linkId }, before, after, {
+      nowMs: Date.now(),
+      logger,
+    });
   },
 );

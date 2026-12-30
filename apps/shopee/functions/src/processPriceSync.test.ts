@@ -136,6 +136,18 @@ afterEach(() => {
 });
 
 describe('as opções declaradas do processShopeePriceSync (M47)', () => {
+  it('roda em 1/3 de vCPU: gcf_gen1 COM 512 MiB e uma requisição por instância', () => {
+    expect(endpoint.cpu).toBe('gcf_gen1');
+    // CPU fracionada exige concorrência 1, e a fila já despacha uma por vez.
+    expect(endpoint.concurrency).toBe(1);
+    expect(gatilho.rateLimits?.maxConcurrentDispatches).toBe(1);
+    // ⚠️ QUASE-IGUAL: `gcf_gen1` com 256 MiB é 1/6 de vCPU — abaixo do que o job
+    // usou (12–17 % de uma vCPU em 2026-12-29). A memória é fixada na função,
+    // não herdada do padrão da codebase.
+    expect(endpoint.availableMemoryMb).toBe(512);
+    expect(endpoint.availableMemoryMb).not.toBe(256);
+  });
+
   it('timeoutSeconds 300 e a escada {3, 30, 300, 2} fecha em 1500 s', () => {
     // ⚠️ 300, e NÃO os 540 da fila de preço do Mercado Livre — e a asserção
     // precisa ser uma que DISTINGA os dois. A invariante que `index.test.ts`

@@ -14,6 +14,7 @@ import {
 } from '@delfrance/schemas';
 import { mlStrictChart } from '@delfrance/schemas/mercado-livre';
 import {
+  arquivoCollection,
   categoriaCollection,
   fotoReferenciaCollection,
   grupoDeVariacoesCollection,
@@ -274,6 +275,45 @@ it('applies every part of a complete edit with one approval, each part on top of
     ),
   ).toBe(proposal.id);
 });
+
+it('replaces the gallery of six colours with 54 photos in one approval', async () => {
+  const c = await cenario();
+  const id = await c.familia();
+  const grupoId = randomUUID();
+  const cores = ['azul', 'verde', 'preto', 'branco', 'rosa', 'cinza'];
+  await grupoDeVariacoesCollection.docRef(db, {}, grupoId).set({
+    nome: 'Cor',
+    tipo: TIPO_VARIACAO.cor,
+    variacoes: cores.map((cor) => ({ id: cor, nome: cor, codigo: '-' + cor })),
+  });
+  const variacoesUid = cores.map((cor) => varianteFakePath(grupoId, cor));
+  await produto(id).update({ variacoesUid });
+  const variations = variacoesUid.flatMap((uid) => Array.from({ length: 9 }, () => uid));
+  const envios = await Promise.all(
+    variations.map((_, i) => foto('rgb(' + String(i * 4) + ', 20, 90)')),
+  );
+  const proposal = await propor(EDIT, {
+    produtoId: id,
+    fotos: { uploadIds: envios.map((e) => e.uploadId), variations, remover: [0, 1] },
+  });
+  expect(proposal).toMatchObject({ status: 'review', blocked: [] });
+  expect(await aprovar(proposal)).toMatchObject({ status: 'applied' });
+  const { fotos } = z
+    .object({ fotos: z.array(z.object({ arquivoOuterRef: z.string(), variantePath: z.string() })) })
+    .parse(await ler(id));
+  expect(fotos).toEqual(
+    envios.map(({ hash }, i) => ({
+      arquivoOuterRef: 'documents/arquivos/' + id + '_' + hash,
+      variantePath: variations[i],
+    })),
+  );
+  const arquivos = await db.getAll(
+    ...envios.map(({ hash }) => arquivoCollection.docRef(db, {}, id + '_' + hash)),
+  );
+  expect(arquivos.filter((a) => !a.get('url'))).toEqual([]);
+  const guardadas = await fotoReferenciaCollection.ref(db, { produtoId: id }).get();
+  expect(guardadas.docs.map((d) => d.id).sort()).toEqual([id + '_antiga', id + '_fica']);
+}, 60_000);
 
 it('lets the other parts use the variations the same proposal creates', async () => {
   const c = await cenario();

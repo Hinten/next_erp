@@ -59,7 +59,7 @@
  *      `resp` describes a MEMBER while `linkDocId` names the FAMILY, so its
  *      status is not the family's to publish (#1252).
  *
- * Gate (9), the per-item checkpoint, belongs to the caller: the manual push has
+ * Gate (9), the job checkpoint, belongs to the caller: the manual push has
  * no job document to checkpoint into.
  *
  * Every outcome — every rung above, both surfaces — writes ONE structured log

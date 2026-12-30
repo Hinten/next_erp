@@ -54,6 +54,7 @@
     "migrate:outer-ref-formato": "dotenv -e ../../.env.local -- tsx src/2026-12-outer-ref-formato/migrate.ts",
     "migrate:pedido-itens-chaves": "dotenv -e ../../.env.local -- tsx src/2026-12-pedido-itens-chaves/migrate.ts",
     "migrate:pedido-pagamento-micros": "dotenv -e ../../.env.local -- tsx src/2026-06-pedido-pagamento-micros/migrate.ts",
+    "migrate:problemas-anuncio": "dotenv -e ../../.env.local -- tsx src/2026-12-problemas-anuncio/migrate.ts",
     "migrate:produto-sem-variacoes": "dotenv -e ../../.env.local -- tsx src/2026-09-produto-sem-variacoes/migrate.ts",
     "migrate:produto-ultima-modificacao": "dotenv -e ../../.env.local -- tsx src/2026-08-produto-ultima-modificacao/migrate.ts",
     "migrate:shopee-rastreios": "dotenv -e ../../.env.local -- tsx src/2026-12-shopee-rastreios/migrate.ts",

@@ -51,6 +51,7 @@ describe('produto section (tab) order', () => {
       'Vídeos',
       'Anexos',
       'Amazon',
+      'Loja Integrada',
       'Shopee',
       'Mercado Livre',
       ...(ERP_MCP_ENABLED ? ['Contexto MCP'] : []),

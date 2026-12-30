@@ -57,6 +57,8 @@
  * target with {@link decidirAlvo}, or {@link decidirFamiliaLi} for a listing.
  * The first flow on it is the status write-back (`rastreio`, master-plan step 7).
  */
+import { MODO_LI, type ModoLi } from '@delfrance/schemas';
+
 import {
   type CampoLogLi,
   type OpcoesRegistroLi,
@@ -99,13 +101,7 @@ export const CANARIO_ENV_LI = {
 /** The read switch: only the exact `on` lets this code call Loja Integrada. */
 export const CHAMADAS_ENV_LI = 'LOJA_INTEGRADA_CHAMADAS';
 
-export type ModoLi = 'off' | 'dry-run' | 'on';
-
-export const MODO_LI = {
-  off: 'off',
-  dryRun: 'dry-run',
-  on: 'on',
-} as const satisfies Record<string, ModoLi>;
+export { MODO_LI, type ModoLi };
 
 /** The canary value that widens to every target. Exactly this, nothing trimmed. */
 export const CANARIO_TODOS = '*';

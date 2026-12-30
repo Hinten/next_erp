@@ -11,6 +11,7 @@ import {
   type RespostaRotaEtiquetaLi,
 } from '@delfrance/schemas';
 
+import { RegistroNaoConferidoError } from '@/lib/data/lerDocConferido';
 import { rotearEtiquetaLi } from '@/lib/loja-integrada/rotaEtiqueta';
 
 import { resolverIntFrete } from '../intFrete';
@@ -187,7 +188,7 @@ export function createLojaIntegradaRouterProvider(
       } catch (err) {
         // The route already wrote: the pedido IS routed, and a reprint from
         // "Outros Checkouts" or the row picks it up.
-        if (!(err instanceof FirebaseError)) throw err;
+        if (!(err instanceof FirebaseError || err instanceof RegistroNaoConferidoError)) throw err;
         return {
           status: 'error',
           message: `Transportadora definida, mas não foi possível lê-la: ${err.message}`,

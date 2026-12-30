@@ -275,6 +275,23 @@ describe('Enviar — a family the store does not have', () => {
       },
     ]);
   });
+
+  it('a size chart gone from the ERP after the start ⇒ `conferencia` saying so, nothing sent', async () => {
+    const raiz = { tabelaDeMedidasModaUid: 'tabMedi/tab-1' };
+    const rig = novaFamilia({ familia: { descricao: '<p>texto</p>', raiz } });
+    rig.db.seed('tabMedi/tab-1', { nome: 'Camisas', descricao: '<p>P: 50</p>' });
+    await rig.iniciarEnviar();
+    await ateCriar(rig);
+    sobreOProduto(rig, RAIZ_ENVIAR_LI, { tabelaDeMedidasModaUid: 'tabMedi/tab-9' });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(rig.registroDosPosts).toEqual([]);
+    const codigo = CODIGO_RECUSA_ANUNCIO_LI.tabelaMedidasAusente;
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.conferencia });
+    expect(rig.lido().problemas).toEqual([
+      { produtoId: RAIZ_ENVIAR_LI, codigo, mensagem: mensagemRecusaAnuncioLi(codigo, {}) },
+    ]);
+  });
 });
 
 describe('Enviar — what the POSTs of a new family carry, and what its links record', () => {
@@ -306,6 +323,34 @@ describe('Enviar — what the POSTs of a new family carry, and what its links re
       largura: raiz.largura,
       profundidade: raiz.profundidade,
     }).toEqual(medidas);
+  });
+
+  it.each([
+    ['only a size chart', null, '<p>P: 50</p>', '<p>P: 50</p>'],
+    [
+      'NEIGHBOUR: the ERP’s text and a size chart',
+      '<p>texto</p>',
+      '<p>P: 50</p>',
+      '<p>texto</p><br/><br/><p>P: 50</p>',
+    ],
+    ['NEAR-MISS: only a size chart that shows nothing', null, '<p>&nbsp;</p>', ''],
+  ])('the main product’s description, %s', async (_caso, descricao, tabela, enviada) => {
+    const raiz = { tabelaDeMedidasModaUid: 'tabMedi/tab-1' };
+    const rig = novaFamilia({ familia: { descricao, raiz } });
+    rig.db.seed('tabMedi/tab-1', { nome: 'Camisas', descricao: tabela });
+    await enviar(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.registroDosPosts[0]?.corpo.descricao_completa).toBe(enviada);
+  });
+
+  it('a blank text typed on the card is no text: the size chart still goes alone', async () => {
+    const raiz = { tabelaDeMedidasModaUid: 'tabMedi/tab-1' };
+    const rig = novaFamilia({ familia: { descricao: null, raiz } });
+    rig.db.seed('tabMedi/tab-1', { nome: 'Camisas', descricao: '<p>P: 50</p>' });
+    await rig.iniciarEnviar({ ficha: { ...FICHA_ENVIAR_LI, descricao: ' ' } });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(rig.registroDosPosts[0]?.corpo.descricao_completa).toBe('<p>P: 50</p>');
   });
 
   it('a variation: its own name and slug, the brand, the main product’s measures', async () => {

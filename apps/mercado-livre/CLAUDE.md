@@ -503,7 +503,7 @@ statically and the round trip uses a no-delay topic. Also uncovered: the nested
 `functions/` **Firestore triggers** (the lane loads them but drives none), composite
 **index declaration** (the emulator
 auto-creates them; that is guard C/D in `notificationGuardrails.test.ts` — the staging suite
-observes READINESS for the #1200 audit's two queries only), Firestore
+observes READINESS for the #1200 audit's two queries and the price job's anchors page only), Firestore
 rules (the Admin SDK bypasses them — `ci-rules.yml` owns those), the Enterprise Pipelines
 API (the emulator is Standard edition and still exposes `db.pipeline()`), and the ML API
 itself. ML has **no sandbox** and its `refresh_token` is single-use and rotating, so no
@@ -1306,20 +1306,21 @@ Logic: `lib/marketplace/anuncios/categoriaAnuncio.ts`; producer:
   created in `categorias`, the fee preview) is best-effort: an ML failure degrades
   to ids, never loses the aviso.
 
-### ML paused a listing the seller can fix: the `anuncioComViolacao` aviso
+### ML stopped, demoted or removed a listing: its `problemasAnuncio` row
 
-Producer and rules: `lib/marketplace/anuncios/avisoModeracao.ts`, called by the two
-link triggers (`functions/src/on{Produto,Variacao}MercadoLivreLinkChanged.ts`).
+Producer: `lib/marketplace/anuncios/problemaDoAnuncio.ts`, called by the two link
+triggers (`functions/src/on{Produto,Variacao}MercadoLivreLinkChanged.ts`). The
+operator reads it on `/produtos/problemas`; the bell shows nothing about listings.
 
-- **Raised only for `moderacaoAguardaCorrecao`** (`under_review` + `waiting_for_patch` /
-  `pending_documentation`): states that wait on ML, `forbidden`, and a penalised live
-  listing raise nothing.
+- **What a link says is `problemaDoLinkMl`** (`@delfrance/schemas`): `parado`,
+  `penalizado` or `removido`. A state that waits on ML opens nothing and closes nothing.
 - ⚠️ **One row per ML ITEM, not per produto.** A family parent's folded status hides one
   paused member, so members speak for themselves and the parent only for an item no
   member link holds.
 - **Closes itself** when the listing leaves that state or its link goes away. It decides
   again after every write, so replayed and concurrent events converge.
-- Listings already paused at the first deploy raise nothing until ML's verdict changes.
+- Only a CHANGE opens a row. Listings already in trouble at the first deploy come from
+  `tools/migrations/src/2026-12-problemas-anuncio`.
 
 ## Env
 
