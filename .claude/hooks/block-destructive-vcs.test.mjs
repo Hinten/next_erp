@@ -66,6 +66,10 @@ after(() => {
   for (const directory of CHECKOUTS) rmSync(directory, { recursive: true, force: true });
 });
 
+// The hook allows more in a cloud session, so a case says so itself: the suite
+// must give the same answers when it runs inside one.
+delete process.env.CLAUDE_CODE_REMOTE;
+
 function run(command, cwd = TASK_CHECKOUT, tool = 'Bash', env = {}) {
   const output = execFileSync(process.execPath, [SCRIPT], {
     input: JSON.stringify({ tool_name: tool, cwd, tool_input: { command } }),
@@ -79,6 +83,11 @@ function run(command, cwd = TASK_CHECKOUT, tool = 'Bash', env = {}) {
 /** The same command line as PowerShell reads it. */
 function runPowerShell(command, cwd = TASK_CHECKOUT) {
   return run(command, cwd, 'PowerShell');
+}
+
+/** The same command line in a cloud session (Claude Code on the web). */
+function runInCloud(command, tool = 'Bash') {
+  return run(command, TASK_CHECKOUT, tool, { CLAUDE_CODE_REMOTE: 'true' });
 }
 
 describe('force-push and main mutation', () => {
@@ -517,6 +526,169 @@ describe('workflow dispatch and merge, wherever the flags sit', () => {
       null,
     );
   });
+});
+
+// A cloud session's GitHub proxy refuses GraphQL, so `gh pr create` and the
+// review thread mutations fail there and three REST calls stand in for them.
+describe('pull request writes in a cloud session', () => {
+  const CREATE = "gh api repos/o/r/pulls -f title='feat: x' -f head=claude/task -f base=main";
+  const REPLY = 'gh api repos/o/r/pulls/12/comments/34/replies';
+  const RESOLVE = 'gh api repos/o/r/pulls/12/ccr/comments/34/resolve';
+
+  for (const command of [
+    CREATE,
+    `${CREATE} -F draft=true -F body=@/tmp/pr.md --jq '"\\(.number) \\(.html_url)"'`,
+    `${CREATE} -f body='fixes -X DELETE'`,
+    `${CREATE} -X POST`,
+    'gh api /repos/Some-Org/next_erp.js/pulls -ftitle=x -fhead=y -fbase=production',
+    `${REPLY} -f body='Fixed in abc123'`,
+    `${REPLY} -F body=@reply.md --method POST`,
+    `${RESOLVE} -X POST`,
+    `${RESOLVE} --method=POST`,
+  ]) {
+    it(`allows ${command}`, () => deepStrictEqual(runInCloud(command), null));
+    it(`blocks ${command} on the desktop`, () => match(run(command), /may only read through/));
+  }
+
+  it('reads the calls the same way from PowerShell', () => {
+    deepStrictEqual(runInCloud(CREATE, 'PowerShell'), null);
+    match(runPowerShell(CREATE), /may only read through/);
+  });
+
+  // Only the session's own environment counts, and only the value `true`.
+  for (const command of [
+    `CLAUDE_CODE_REMOTE=true ${CREATE}`,
+    `export CLAUDE_CODE_REMOTE=true; ${CREATE}`,
+    `env CLAUDE_CODE_REMOTE=true ${RESOLVE} -X POST`,
+  ]) {
+    it(`blocks ${command} on the desktop`, () => match(run(command), /may only read through/));
+  }
+  for (const value of ['', 'false', '0', '1']) {
+    it(`is no cloud session with CLAUDE_CODE_REMOTE=${value || '(empty)'}`, () =>
+      match(
+        run(CREATE, TASK_CHECKOUT, 'Bash', { CLAUDE_CODE_REMOTE: value }),
+        /may only read through/,
+      ));
+  }
+
+  for (const command of [
+    // Other writes on a pull request.
+    'gh api repos/o/r/pulls/12/merge -X PUT',
+    'gh api repos/o/r/pulls/12/ccr/auto_merge -X PUT',
+    'gh api repos/o/r/pulls/12/ccr/ready_for_review -X POST',
+    'gh api repos/o/r/pulls/12/ccr/comments/34/unresolve -X POST',
+    'gh api repos/o/r/pulls/12/reviews -f event=APPROVE',
+    'gh api repos/o/r/pulls/12/comments -f body=hi -F in_reply_to=34',
+    'gh api repos/o/r/pulls/12 -X PATCH -f title=x',
+    'gh api repos/o/r/pulls/12 -f title=x -f head=y -f base=main',
+    // Other writes.
+    'gh api repos/o/r/issues/12/comments -f body=hi',
+    'gh api repos/o/r/issues -f title=x -f head=y -f base=main',
+    'gh api repos/o/r/merges -f base=main -f head=y',
+    'gh api repos/o/r/git/refs -f ref=refs/heads/x -f sha=1',
+    'gh api repos/o/r/actions/workflows/deploy.yml/dispatches -f ref=production',
+    // Another method on an accepted path; the last method given is the one sent.
+    `${CREATE} -X PUT`,
+    `${REPLY} -X DELETE -f body=x`,
+    `${RESOLVE} -X DELETE`,
+    `${RESOLVE} -X POST -X DELETE`,
+    // Fields: an unknown one, a missing one, one hidden in a file.
+    `${CREATE} -f issue=5`,
+    `${CREATE} -F maintainer_can_modify=true`,
+    'gh api repos/o/r/pulls -f title=x -f head=y',
+    'gh api repos/o/r/pulls -f title=x -f base=main',
+    'gh api repos/o/r/pulls -f head=y -f base=main',
+    'gh api repos/o/r/pulls --input pr.json',
+    `${CREATE} --input pr.json`,
+    `${REPLY} -X POST`,
+    `${REPLY} -f body=x -f commit_id=1`,
+    `${RESOLVE} -f body=x`,
+    // The path, read whole: no query string, no longer path, no second path,
+    // no other host, and numbers that are written out.
+    "gh api 'repos/o/r/pulls?x=1' -f title=x -f head=y -f base=main",
+    'gh api repos/o/r/pulls/ -f title=x -f head=y -f base=main',
+    'gh api x/repos/o/r/pulls -f title=x -f head=y -f base=main',
+    'gh api repos/../r/pulls -f title=x -f head=y -f base=main',
+    'gh api repos/o/../pulls -f title=x -f head=y -f base=main',
+    'gh api https://api.github.com/repos/o/r/pulls -f title=x -f head=y -f base=main',
+    `${CREATE} repos/o/r/merges`,
+    `${REPLY}/5 -f body=x`,
+    `${RESOLVE}/x -X POST`,
+    'gh api x/repos/o/r/pulls/12/comments/34/replies -f body=x',
+    'gh api x/repos/o/r/pulls/12/ccr/comments/34/resolve -X POST',
+    'gh api repos/o/r/pulls/$PR/comments/34/replies -f body=x',
+    'gh api repos/o/r/pulls/12/comments/$ID/replies -f body=x',
+    'gh api repos/o/r/pulls/$PR/ccr/comments/34/resolve -X POST',
+    'gh api repos/o/r/pulls/12/ccr/comments/$ID/resolve -X POST',
+    'for id in 34 35; do gh api repos/o/r/pulls/12/ccr/comments/$id/resolve -X POST; done',
+  ]) {
+    it(`still blocks ${command}`, () => match(runInCloud(command), /may only read through/));
+  }
+
+  it('still blocks the other refused commands', () => {
+    match(runInCloud('gh pr merge 12'), /must not merge/);
+    match(runInCloud('git push origin HEAD:production'), /Direct pushes to `production`/);
+    match(runInCloud('git push --force origin HEAD'), /Force-pushing/);
+  });
+
+  // Reading CI and the threads needs no exception.
+  for (const command of [
+    'gh api "repos/o/r/commits/abc123/check-runs?per_page=100"',
+    'gh api repos/o/r/pulls/12/ccr/review_threads',
+    'gh api repos/o/r/actions/jobs/1/logs',
+    'gh run view 1 --log-failed',
+  ]) {
+    it(`allows ${command}`, () => {
+      deepStrictEqual(runInCloud(command), null);
+      deepStrictEqual(run(command), null);
+    });
+  }
+
+  // A hint names a command the hook lets through where the hint is given.
+  const filled = (text) =>
+    text
+      .replaceAll('OWNER/REPO', 'o/r')
+      .replaceAll('NUMBER', '12')
+      .replaceAll('COMMENT_ID', '34')
+      .replaceAll('BRANCH', 'claude/task')
+      .replaceAll('FILE', 'pr.md');
+  const suggested = (reason) =>
+    [...reason.matchAll(/`(gh (?:api repos\/OWNER\/REPO|pr create)[^`]*)`/g)]
+      .map(([, command]) => filled(command))
+      .filter((command) => !command.includes('per_page'));
+
+  for (const [command, count] of [
+    ['gh api repos/o/r/pulls --input pr.json', 1],
+    ['gh api repos/o/r/pulls -X POST', 1],
+    ['gh api repos/o/r/pulls/12/comments -f body=hi -F in_reply_to=34', 3],
+    [`${REPLY} --input reply.json`, 3],
+    [`${RESOLVE} -f body=x`, 3],
+  ]) {
+    it(`names the allowed form when it refuses ${command}`, () => {
+      const reason = runInCloud(command);
+      // Neither GraphQL nor `gh pr create`, which is GraphQL, works there.
+      ok(!/GraphQL|gh pr create/.test(reason), reason);
+      const commands = suggested(reason);
+      deepStrictEqual(commands.length, count, reason);
+      for (const allowed of commands) deepStrictEqual(runInCloud(allowed), null, allowed);
+    });
+  }
+
+  it('names the desktop forms on the desktop', () => {
+    deepStrictEqual(suggested(run(CREATE)), ['gh pr create']);
+    match(run(`${RESOLVE} -X POST`), /resolveReviewThread/);
+  });
+
+  for (const command of [
+    'gh api repos/o/r/pulls/12 -X PATCH -f title=x',
+    'gh api repos/o/r/issues/12/comments -f body=hi',
+    'gh api repos/o/r/pulls/12/ccr/comments/34/unresolve -X POST',
+  ]) {
+    it(`gives ${command} no hint`, () => {
+      deepStrictEqual(suggested(runInCloud(command)), []);
+      deepStrictEqual(suggested(run(command)), []);
+    });
+  }
 });
 
 describe('other destructive operations', () => {
