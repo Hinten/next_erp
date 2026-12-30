@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { FirebaseError } from 'firebase/app';
-import { getDoc, type Firestore } from 'firebase/firestore';
+import type { Firestore } from 'firebase/firestore';
 import {
   keepPreviousData,
   skipToken,
@@ -46,10 +46,12 @@ import {
 } from '@delfrance/schemas';
 import { buildQuery, limit, whereEqual } from '@delfrance/data';
 import { useDocSnapshot, useSnapshot } from '@delfrance/data/hooks';
+import { useRecordPresence } from '@delfrance/ui';
 
 import { CATEGORIAS_SHOPEE_STALE_MS } from '@/components/shopee/ShopeeCategoriaBrowser';
 import { usePermission } from '@/lib/auth';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
+import { lerDocConferido } from '@/lib/data/lerDocConferido';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { produtoExtraDataCollection } from '@/lib/data/produtoExtraDataCollection';
 import { produtoShopeeLinkCollection } from '@/lib/data/produtoShopeeLinkCollection';
@@ -434,12 +436,12 @@ function contaShopeeDoDoc(id: string, dados: Integracao): ContaShopee {
 
 /**
  * The contas the links name that the live query did NOT return, read BY ID —
- * `getDoc` on each document, no query. `null` = no SHOPEE conta has that id: the
- * document does not exist, or it is another channel's `integracao` — the
+ * one read of each document, no query. `null` = no SHOPEE conta has that id: the
+ * SERVER says it does not exist, or it is another channel's `integracao` — the
  * query's own `tipo` filter, applied to the one document, so a by-id read never
  * counts a conta the query would not.
  *
- * No `catch`: a failed read (offline with nothing cached, a permission change)
+ * No `catch`: a failed read (offline with nothing cached, a damaged cache, a permission change)
  * fails the whole lookup, and the tab shows the error instead of calling a conta
  * it could not read "não encontrada".
  */
@@ -449,9 +451,8 @@ async function lerContasPorId(
 ): Promise<ReadonlyMap<string, ContaShopee | null>> {
   const lidas = await Promise.all(
     ids.map(async (id) => {
-      const snap = await getDoc(integracaoCollection.docRef(db, {}, id));
-      const dados = snap.data();
-      const ehShopee = dados !== undefined && dados.tipo === INTEGRACAO_TIPO.shopee;
+      const dados = await lerDocConferido(integracaoCollection.docRef(db, {}, id));
+      const ehShopee = dados !== null && dados.tipo === INTEGRACAO_TIPO.shopee;
       return [id, ehShopee ? contaShopeeDoDoc(id, dados) : null] as const;
     }),
   );
@@ -694,6 +695,12 @@ export function fraseDosLimitesNaoLidosShopee(causa: string): string {
 export const FRASE_DESCRICAO_DO_PRODUTO_NAO_LIDA_SHOPEE =
   'Publicar fica indisponível: a descrição salva do produto (aba Descrição) não pôde ser lida — ' +
   'recarregue a página.';
+
+/** The stored description exists, but this browser's damaged cache reports it as missing: a reload does not help. */
+export const FRASE_DESCRICAO_DO_PRODUTO_FORA_DO_CACHE_SHOPEE =
+  'Publicar fica indisponível: a descrição do produto está salva, mas o cache deste navegador ' +
+  'está desatualizado e não a mostra. Não a escreva de novo: use «Limpar cache» → «Limpeza ' +
+  'completa», no menu lateral.';
 
 /**
  * An uncertain kit create as this page holds it: the stored wait and body, plus
@@ -1003,18 +1010,29 @@ function EditorShopee({
     [db, ehRaiz, tabelaDocId],
   );
   const tabelaSnap = useDocSnapshot(tabelaDocRef);
+  const presencaDaTabela = useRecordPresence(tabelaSnap, tabelaDocRef);
   const tabelaMedidas = useMemo<TabelaMedidasDoProduto>(() => {
     if (refTabela.tipo === 'sem-tabela') return { estado: 'sem-tabela' };
     if (refTabela.tipo === 'ref-invalida') return { estado: 'ref-invalida', ref: refTabela.ref };
-    if (tabelaSnap.data === undefined) return { estado: 'carregando' };
-    if (tabelaSnap.data === null) return { estado: 'ausente', id: refTabela.id };
-    return {
-      estado: 'tabela',
-      id: refTabela.id,
-      nome: tabelaSnap.data.data.nome,
-      entradasShopee: tabelaSnap.data.data.tabelasMedidasShopee,
-    };
-  }, [refTabela, tabelaSnap.data]);
+    if (tabelaSnap.data != null) {
+      return {
+        estado: 'tabela',
+        id: refTabela.id,
+        nome: tabelaSnap.data.data.nome,
+        entradasShopee: tabelaSnap.data.data.tabelasMedidasShopee,
+      };
+    }
+    if (presencaDaTabela === 'unanswered' || presencaDaTabela === 'outdated') {
+      return {
+        estado: 'nao-conferida',
+        id: refTabela.id,
+        existe: presencaDaTabela === 'outdated',
+      };
+    }
+    return tabelaSnap.data === null && presencaDaTabela === 'missing'
+      ? { estado: 'ausente', id: refTabela.id }
+      : { estado: 'carregando' };
+  }, [refTabela, tabelaSnap.data, presencaDaTabela]);
 
   // R2: which listings have their "Variações" open, by link doc id.
   const [modelosAbertos, setModelosAbertos] = useState<ReadonlySet<string>>(() => new Set());
@@ -1600,17 +1618,24 @@ function EditorShopee({
     [db, produtoId, ehRaiz],
   );
   const extraDataSnap = useDocSnapshot(extraDataDocRef);
+  // A produto without this document has no description, which is a pendência. One that this
+  // browser merely cannot find is unread: it must not send the operator to write it again.
+  const presencaDoExtraData = useRecordPresence(extraDataSnap, extraDataDocRef);
+  // `!= null` first: a re-listen keeps its data while the presence reads `loading` (R1).
+  const extraDataLido =
+    extraDataSnap.data != null ||
+    (extraDataSnap.data === null && presencaDoExtraData === 'missing');
   const textosDoProduto = useMemo<TextosDoProdutoRascunhoShopee | null>(() => {
     // Either document unread ⇒ no pendência from missing knowledge. A soft-read
     // may hand over a raw document: anything but a string is "none".
-    if (produtoSnap.data === undefined || extraDataSnap.data === undefined) return null;
+    if (produtoSnap.data === undefined || !extraDataLido) return null;
     const nome: unknown = produtoSnap.data?.data.nome;
     const descricao: unknown = extraDataSnap.data?.data.descricao;
     return {
       nomeProduto: typeof nome === 'string' ? nome : null,
       descricaoProduto: typeof descricao === 'string' ? descricao : null,
     };
-  }, [produtoSnap.data, extraDataSnap.data]);
+  }, [produtoSnap.data, extraDataSnap.data, extraDataLido]);
 
   // R2: each draft's last sentence and the three draft confirmations — never
   // inside a block (the drafts being edited, `edicoes`, are declared above).
@@ -1909,8 +1934,9 @@ function EditorShopee({
    *    disponível quando os limites … forem lidos», a promise nothing keeps;
    *  - `atributos-desconhecidos` after the attribute tree read FAILED (#1911
    *    P13): the same, in the tree's words (`fraseDosAtributosNaoLidosShopee`);
-   *  - `carregando` after the stored produto description's listener FAILED
-   *    (the pendências need it): the listener re-subscribes only on a reload.
+   *  - `carregando` after the stored produto description (the pendências need it)
+   *    could not be read: its listener FAILED, which re-subscribes only on a
+   *    reload, or it found nothing and the server did not confirm that.
    */
   function falhaDaLeituraDoBloco(
     entrada: BlocoDoEditor,
@@ -1934,12 +1960,14 @@ function EditorShopee({
         relendo: leitura.relendo,
       };
     }
-    if (decisao.impedimento === 'carregando' && extraDataSnap.error != null) {
-      return {
-        mensagem: FRASE_DESCRICAO_DO_PRODUTO_NAO_LIDA_SHOPEE,
-        lerDeNovo: null,
-        relendo: false,
-      };
+    if (decisao.impedimento === 'carregando') {
+      const mensagem =
+        presencaDoExtraData === 'outdated'
+          ? FRASE_DESCRICAO_DO_PRODUTO_FORA_DO_CACHE_SHOPEE
+          : extraDataSnap.error != null || presencaDoExtraData === 'unanswered'
+            ? FRASE_DESCRICAO_DO_PRODUTO_NAO_LIDA_SHOPEE
+            : null;
+      if (mensagem !== null) return { mensagem, lerDeNovo: null, relendo: false };
     }
     return null;
   }

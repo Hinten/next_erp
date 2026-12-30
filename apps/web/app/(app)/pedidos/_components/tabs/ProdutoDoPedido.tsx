@@ -12,6 +12,7 @@ import {
   type ItemDoPedido,
 } from '@delfrance/schemas';
 import { useDocSnapshot } from '@delfrance/data/hooks';
+import { useRecordPresence } from '@delfrance/ui';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { dereferenceOuterRef } from '@/lib/data/dereferenceOuterRef';
@@ -56,21 +57,15 @@ export function useProdutoDoPedido(db: Firestore, produtoUid: string | null) {
     () => (produtoUid ? produtoCollection.docRef(db, {}, produtoUid) : null),
     [db, produtoUid],
   );
-  const { data: produtoDoc, fromCache: produtoFromCache } = useDocSnapshot(produtoRef);
-  const produto: Produto | null = produtoDoc?.data ?? null;
-  // ⚠️ FOUR states, and the badge below may fire on exactly one of them.
-  // `undefined` is "still loading, or the read failed"; `null` is "the latest
-  // emission carried no document" (packages/data/src/hooks/useSnapshot.ts) — and
-  // that is NOT the same as "the server says it is gone". This app runs
-  // `persistentLocalCache` (lib/firebase/client.ts), so a listener offline, or
-  // after the online state flips on a dropped stream, raises an EMPTY snapshot
-  // for a doc that merely is not in the local cache — a produto that is
-  // perfectly alive. Badging on `null` alone would paint "Produto removido"
-  // across the whole item table on a flaky connection.
-  //
-  // `useSnapshot` passes `includeMetadataChanges: true` precisely so the
-  // cache→server transition is delivered, so require the server emission.
-  const produtoAusente = produtoDoc === null && produtoFromCache === false;
+  const produtoSnap = useDocSnapshot(produtoRef);
+  const presence = useRecordPresence(produtoSnap, produtoRef);
+  const produto: Produto | null = produtoSnap.data?.data ?? null;
+  // ⚠️ Only `missing` may paint the badge below: the server was asked directly. An empty
+  // snapshot alone is not proof, with `fromCache: false` either — a damaged local cache
+  // reports a live produto that way. The question costs one read, and only for a line whose
+  // produto looks missing. Until it is answered the line keeps its link: the produto page
+  // says what is wrong with this browser.
+  const produtoAusente = produtoRef !== null && presence === 'missing';
   return { produto, produtoAusente };
 }
 
