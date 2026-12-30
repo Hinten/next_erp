@@ -177,11 +177,11 @@ const LEITURAS: readonly Leitura[] = [
     chaves: ([d]) => [`dia ${valorDe(d!)}`],
   },
   {
-    // "sai por 59", "fica vinte e cinco no pix".
+    // "sai por 59", "fica vinte e cinco no pix". Bounded, for the reason of MAIS_PALAVRAS.
     tipo: 'dinheiro',
     re: re(
       '(?<=(?<!\\p{L})(?:por|cust(?:a|am|ou)|sa(?:i|em|iu)|fic(?:a|am|ou|aria|ariam)|(?:sai|custa)riam?|faco|fazemos|vendemos|valor|precos?|total|frete(?: \\p{L}+){0,6}|pag\\p{L}+|cobr\\p{L}+)' +
-        '(?: (?:a|de|e|em|por|so|apenas|ate|fica|sera|no|do|da|total|cerca|cada|unidade|mais))*:? )' +
+        '(?: (?:a|de|e|em|por|so|apenas|ate|fica|sera|no|do|da|total|cerca|cada|unidade|mais)){0,6}:? )' +
         `(${QUANTIA_GRANDE})(?!\\d|[.,]\\d)${CONTA_COISAS}`,
     ),
     chaves: ([q]) => [String(valorDe(q!))],
