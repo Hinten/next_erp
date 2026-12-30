@@ -16,6 +16,7 @@ import {
 } from '@delfrance/schemas/mercado-livre';
 import { validateGuide } from './mlChartValidation';
 import { chartRead, editedGuide, importedGuide } from './mlCharts';
+import { categoryRead, type categoryView } from './mlCategories';
 import { applyAttributes, listingRead } from './mlListings';
 import { marketplaceTools } from './marketplace';
 import { prepareUptin, uptinRead, uptinReceipt } from './mlUptin';
@@ -755,5 +756,194 @@ describe('ML listing audit and edits', () => {
     await expect(
       call('propor_anuncio', { produtoId: 'p', linkDocId: 'a', motivo: 'Correção', title: 'Nova' }),
     ).rejects.toThrow(/título/);
+  });
+});
+
+describe('ML category research', () => {
+  const base = categoria.atributos[0]!;
+  const option = (prefix: string, n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      id: prefix + String(i),
+      name: 'Valor ' + String(i),
+    }));
+  const full: NonNullable<MlPreflightResult['categorias']>[number] = {
+    ...categoria,
+    caminho: ['Roupas', 'Camisetas'],
+    omitidos: [
+      { id: 'COLOR', motivo: 'bloqueado' },
+      { id: 'SIZE', motivo: 'bloqueado' },
+      { id: 'GTIN', motivo: 'bloqueado' },
+      { id: 'SELLER_SKU', motivo: 'derivado' },
+      { id: 'SIZE_GRID_ID', motivo: 'tabela-de-medidas' },
+      { id: 'INTERNAL_FLAG', motivo: 'oculto' },
+    ],
+    atributos: [
+      base,
+      { ...base, id: 'LANGUAGE', required: false, values: option('l', 103) },
+      { ...base, id: 'MODEL', valueType: 'string', values: option('m', 60) },
+      {
+        ...base,
+        id: 'CAPACITY',
+        required: false,
+        valueType: 'number_unit',
+        values: [],
+        allowedUnits: [{ id: 'mL', name: 'mL' }],
+        defaultUnit: 'mL',
+      },
+      { ...base, id: 'LOCKED', readOnly: true },
+    ],
+  };
+  const research = (f: ReturnType<typeof fixture>, extra: Partial<MlPreflightResult>) => {
+    f.ctx.remote = { sellerId: 7, modeloUP: false, ...extra };
+    return f;
+  };
+
+  it('asks for a text, one category or the roots, with no product, never both filters', () => {
+    const read = (fields: Record<string, unknown>) =>
+      categoryRead('buscar_categorias_ml', { integracaoId, ...fields });
+    expect(read({})).toEqual({ tipo: 'categorias', termo: null, categoria: null });
+    expect(read({ termo: ' vestido ' })).toMatchObject({ termo: 'vestido', categoria: null });
+    expect(read({ categoria: 'MLB2' })).toMatchObject({ termo: null, categoria: 'MLB2' });
+    for (const wrong of [
+      { termo: 'vestido', categoria: 'MLB2' },
+      { termo: 'v' },
+      { categoria: '../evil' },
+      { produtoId: 'p' },
+    ])
+      expect(() => read(wrong), JSON.stringify(wrong)).toThrow();
+    expect(categoryRead('auditar_anuncios', { integracaoId })).toBeUndefined();
+  });
+  it('shows each suggestion with its full path, and only says final when it is known', async () => {
+    const f = research(fixture(), {
+      navegacao: {
+        caminho: null,
+        itens: [
+          {
+            category_id: 'MLB2',
+            nome: 'Camisetas',
+            caminho: ['Roupas', 'Camisetas'],
+            leaf: true,
+          },
+          { category_id: 'MLB3', nome: 'Camisetas', caminho: null, leaf: null },
+        ],
+      },
+    });
+    const { preview } = await f.call('buscar_categorias_ml', { termo: 'camiseta' });
+    expect(preview.categorias).toEqual([
+      { category_id: 'MLB2', nome: 'Camisetas', caminho: 'Roupas > Camisetas', final: true },
+      { category_id: 'MLB3', nome: 'Camisetas' },
+    ]);
+    expect(preview.aviso).toMatch(/caminho completo/);
+    research(f, { navegacao: { caminho: null, itens: [] } });
+    expect((await f.call('buscar_categorias_ml', { termo: 'xyz' })).preview.aviso).toMatch(
+      /Nenhuma sugestão/,
+    );
+  });
+  it('refuses another seller, an inactive account and an answer with no metadata', async () => {
+    const f = research(fixture(), { sellerId: 8, categorias: [full] });
+    await expect(f.call('buscar_categorias_ml', { categoria: 'MLB1234' })).rejects.toThrow(/conta/);
+    research(f, { categorias: [full] });
+    f.docs['integracao/acc'] = { ...f.docs['integracao/acc'], ativo: false };
+    await expect(f.call('buscar_categorias_ml', { categoria: 'MLB1234' })).rejects.toThrow(
+      /inativa/,
+    );
+    await expect(research(fixture(), {}).call('buscar_categorias_ml', {})).rejects.toThrow(
+      /metadados/,
+    );
+  });
+  it('keeps a closed list whole, cuts a long free-text list and says where the rest is edited', async () => {
+    const f = research(fixture(), { categorias: [full] });
+    const { preview } = await f.call('buscar_categorias_ml', { categoria: 'MLB1234' });
+    const view = preview.categoria as ReturnType<typeof categoryView>;
+    expect(view).toMatchObject({ caminho: 'Roupas > Camisetas', final: true, usaGuia: true });
+    const by = new Map(view.atributos.map((a) => [a.id, a]));
+    expect([...by.keys()]).toEqual(['GENDER', 'LANGUAGE', 'MODEL', 'CAPACITY']);
+    expect(by.get('GENDER')).toEqual({
+      id: 'GENDER',
+      nome: 'Gênero',
+      obrigatorio: true,
+      tipo: 'lista',
+      opcoes: [{ id: '1', nome: 'Adulto' }],
+    });
+    expect(by.get('LANGUAGE')?.opcoes).toHaveLength(103);
+    expect(by.get('LANGUAGE')).not.toHaveProperty('totalOpcoes');
+    expect(by.get('MODEL')).toMatchObject({ tipo: 'texto', totalOpcoes: 60 });
+    expect(by.get('MODEL')?.opcoes).toHaveLength(50);
+    expect(by.get('CAPACITY')).toMatchObject({ tipo: 'numeroComUnidade', unidades: ['mL'] });
+    expect(view.naoEditaveis).toEqual([{ id: 'LOCKED', nome: 'Gênero', obrigatorio: true }]);
+    // Hidden attributes are ML's business. BRAND is in neither list ML's projection gives.
+    expect(JSON.stringify(view)).not.toContain('INTERNAL_FLAG');
+    const where = (id: string) => view.preenchidosPeloErp.find((g) => g.ids.includes(id))?.onde;
+    expect(where('COLOR')).toBe(where('SIZE'));
+    expect(where('COLOR')).toMatch(/variações/);
+    expect(where('GTIN')).toMatch(/GTIN/);
+    expect(where('SELLER_SKU')).toMatch(/SKU/);
+    expect(where('BRAND')).toMatch(/extraData\.marca/);
+    expect(where('SIZE_GRID_ID')).toMatch(/propor_vinculo_tabela/);
+  });
+  it('accepts by name an option left out of the shown list, storing the ML value', () => {
+    expect(applyAttributes(null, [{ id: 'MODEL', value_name: 'valor 59' }], full)).toEqual([
+      expect.objectContaining({ id: 'MODEL', value_id: 'm59', value_name: 'Valor 59' }),
+    ]);
+  });
+  it('refuses with every wrong attribute at once, naming where the product ones are edited', () => {
+    const attempt = () =>
+      applyAttributes(
+        null,
+        [
+          { id: 'GENDER', value_id: 'x' },
+          { id: 'COLOR', value_name: 'Azul' },
+          { id: 'BRAND', value_name: 'Marca' },
+          { id: 'INTERNAL_FLAG', value_name: 'x' },
+          { id: 'LOCKED', value_id: '1' },
+          { id: 'CAPACITY', value_name: '325', unit_id: 'kg' },
+          { id: 'MODEL', value_name: 'Liso' },
+          { id: 'MODEL', value_name: 'Outro' },
+        ],
+        full,
+      );
+    for (const text of [
+      /Corrija os 7 problemas/,
+      /Opção inválida em GENDER/,
+      /Não envie COLOR no anúncio\. Vem das variações/,
+      /Não envie BRAND no anúncio\. Vem da marca/,
+      /não editável nesta categoria: INTERNAL_FLAG/,
+      /não editável nesta categoria: LOCKED/,
+      /Unidade inválida em CAPACITY/,
+      /Atributo repetido: MODEL/,
+    ])
+      expect(attempt).toThrow(text);
+    // One wrong attribute keeps its own message.
+    expect(() => applyAttributes(null, [{ id: 'GENDER', value_id: 'x' }], full)).toThrow(
+      /^Opção inválida em GENDER/,
+    );
+  });
+  it('reads a category for a product with no listing and proposes a draft with it', async () => {
+    const f = research(fixture(), { categorias: [full], anuncios: [] });
+    delete f.docs['produtos/p/produtoMercadoLivre/a'];
+    const audit = await f.call('auditar_anuncios', { produtoId: 'p', categoria: 'MLB1234' });
+    expect(audit.preview).toMatchObject({
+      anuncios: [],
+      categorias: [{ category_id: 'MLB1234', final: true }],
+    });
+    expect(audit.warnings?.join(' ')).toMatch(/buscar_categorias_ml.*novo = true/);
+    const proposal = {
+      produtoId: 'p',
+      novo: true,
+      motivo: 'Novo anúncio',
+      category_id: 'MLB1234',
+      attributes: [{ id: 'GENDER', value_id: '1' }],
+    };
+    const result = await f.call('propor_anuncio', proposal);
+    // ⚠️ Stored in the proposal and compared at approval: a new wording would turn
+    // every open listing proposal into a conflict.
+    expect(result.preview.pendencias).toEqual([
+      'Atributo obrigatório: MODEL',
+      'Atributo obrigatório: LOCKED',
+    ]);
+    expect(result.preview.depois).toMatchObject({ category_id: 'MLB1234' });
+    expect(f.tx.create).not.toHaveBeenCalled();
+    research(f, { categorias: [{ ...full, leaf: false, atributos: [] }], anuncios: [] });
+    await expect(f.call('propor_anuncio', proposal)).rejects.toThrow(/buscar_categorias_ml/);
   });
 });
