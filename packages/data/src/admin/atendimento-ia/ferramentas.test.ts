@@ -1,4 +1,3 @@
-import type { Firestore } from 'firebase-admin/firestore';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeEstoqueUid } from '@delfrance/schemas';
 import {
@@ -7,70 +6,7 @@ import {
   RecusaAtendenteError,
   type ContextoAtendente,
 } from '.';
-
-type Doc = Record<string, unknown>;
-
-/** Enough of Firestore for these reads: equality, `in`, the name range and `getAll`. */
-function banco(docs: Record<string, Doc>) {
-  const opcoes: unknown[] = [];
-  const snap = (path: string) => ({
-    id: path.slice(path.lastIndexOf('/') + 1),
-    exists: path in docs,
-    data: () => docs[path],
-    ref: ref(path),
-  });
-  function ref(path: string) {
-    const partes = path.split('/');
-    return {
-      path,
-      id: partes.at(-1),
-      parent: {
-        parent: partes.length > 2 ? { id: partes.at(-3), parent: { path: partes[0] } } : null,
-      },
-    };
-  }
-  type Filtro = (d: Doc) => boolean;
-  function consulta(aceita: (path: string) => boolean, filtros: Filtro[] = [], max = Infinity) {
-    return {
-      where(campo: string, op: string, valor: unknown) {
-        const f: Filtro = (d) => {
-          const v = d[campo];
-          if (op === '==') return v === valor;
-          if (op === 'in') return (valor as unknown[]).includes(v);
-          if (typeof v !== 'string') return false;
-          return op === '>=' ? v >= String(valor) : v <= String(valor);
-        };
-        return consulta(aceita, [...filtros, f], max);
-      },
-      orderBy: () => consulta(aceita, filtros, max),
-      limit: (n: number) => consulta(aceita, filtros, n),
-      ler() {
-        const achados = Object.keys(docs)
-          .filter((p) => aceita(p) && filtros.every((f) => f(docs[p]!)))
-          .slice(0, max)
-          .map(snap);
-        return { docs: achados, size: achados.length };
-      },
-    };
-  }
-  const tx = {
-    get: async (alvo: { path?: string; ler?: () => unknown }) =>
-      alvo.ler ? alvo.ler() : snap(alvo.path!),
-    getAll: async (...refs: { path: string }[]) => refs.map((r) => snap(r.path)),
-  };
-  const db = {
-    collection: (caminho: string) => ({
-      ...consulta((p) => p.slice(0, p.lastIndexOf('/')) === caminho),
-      doc: (id: string) => ref(`${caminho}/${id}`),
-    }),
-    collectionGroup: (nome: string) => consulta((p) => p.split('/').at(-2) === nome),
-    runTransaction: (fn: (t: typeof tx) => unknown, o: unknown) => {
-      opcoes.push(o);
-      return fn(tx);
-    },
-  };
-  return { db: db as unknown as Firestore, opcoes };
-}
+import { banco, type Doc } from './bancoDeTeste';
 
 const COR = 'documents/grupoDeVariacoes/cor/variacoes/';
 const TAM = 'documents/grupoDeVariacoes/tam/variacoes/';

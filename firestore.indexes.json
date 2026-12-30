@@ -3589,6 +3589,16 @@
       "queryScope": "COLLECTION",
       "fields": [
         {
+          "fieldPath": "nomeBusca",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "clientes",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
           "fieldPath": "userCliente",
           "order": "ASCENDING"
         }

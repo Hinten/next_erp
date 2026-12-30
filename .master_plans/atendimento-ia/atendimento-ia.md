@@ -104,7 +104,7 @@ Each AI tool has its own strict list of output fields, so a new catalogue field 
 **Confirming the customer before any order**
 1. `buscar_cliente` starts from the conversa's phone and widens with what the customer types. It uses the existing lookup rules in `packages/schemas/src/clienteIdentity.ts` and existing indexes.
 2. The AI **asks** for the data; it never reads out what is on file ("você é a Maria, do CEP…?" would hand Maria's data to a stranger).
-3. `confirmar_cliente` needs **two matching facts** among order number, delivery CEP, e-mail and full name, at least one of them not the name. The WhatsApp number finds a candidate but does not count, because numbers get recycled and shared.
+3. `confirmar_cliente` needs **two matching facts** among order number, delivery CEP, e-mail and full name, at least one of them not the name. A fact counts only when the customer wrote it in this session, the CEP only when an order was delivered there, and the number only when it is not a draft: the AI itself creates drafts and addresses. The WhatsApp number finds a candidate but does not count, because numbers get recycled and shared.
 4. The reply never says which fact was wrong. Three failed attempts → a person.
 5. Confirmation lives on the server, lasts for that session only, and ends on "Trocar cliente". `buscar_pedidos` and `solicitar_devolucao` refuse without it; the customer id never comes from the model.
 6. If the confirmed cliente differs from the one linked to the conversa (common for store orders), nothing is merged or relinked automatically. The seller sees a suggestion to use "Trocar cliente".
@@ -255,6 +255,7 @@ The repository is public: real chats, playbooks and prompts stay in Firestore or
 - A size or a policy has numbers in it, and the output check of step 6 blocks numbers the customer did not write. It must allow what `consultar_medidas` and `consultar_politica` returned this turn.
 - A product with no options is quoted by its parent's id. `criar_pedido` (10a) turns it into the unit that is sold, with `unidadeVendavel`.
 - The `melhor-envio` routes accept only user tokens. The internal route copies the Google service-token pattern in `apps/mercado-livre/app/api/internal/mcp/preflight/route.ts`.
+- An order the AI created for a customer nobody confirmed must not prove who that customer is (10a, 10c): its number and address came from the chat. `confirmar_cliente` ignores drafts; once `atendimentoIa` exists on the pedido, it must ignore those orders too, unless the session that made them was confirmed. The same for an e-mail the AI writes on a cliente.
 - Step 2 must be in production before step 6, or the function can start without its indexes.
 - New transactions go in `firestore-transaction-inventory.test.js`.
 
