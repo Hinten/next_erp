@@ -3,7 +3,7 @@
 import { Badge } from '@mantine/core';
 import { useContagemProblemas } from '@/lib/problemasAnuncio/useContagemProblemas';
 
-/** The open listing problems, beside the menu entry. Nothing at zero. */
+/** The listings to fix, beside the menu entry. Nothing at zero. */
 export function ContagemProblemas() {
   const total = useContagemProblemas();
   if (total === null || total === 0) return null;
@@ -13,7 +13,7 @@ export function ContagemProblemas() {
       size="sm"
       color="orange"
       variant="light"
-      aria-label={`${String(total)} em aberto`}
+      aria-label={`${String(total)} parados ou com menos exposição`}
       data-testid="contagem-problemas-anuncio"
     >
       {total > 99 ? '99+' : total}
