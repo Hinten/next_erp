@@ -31,9 +31,10 @@ describe('apuracaoSimplesNacional', () => {
     // every other schedule in this codebase already uses America/Sao_Paulo, so
     // a substring match would pass no matter what THIS function declares.
     //
-    // The 2nd, not the 1st: the competência apurada is the previous month, and
-    // running at the first instant of the new one races notes still being
-    // authorised over the turn.
+    // The 2nd, not the 1st: until 2026 the competência apurada is the previous
+    // month, and running at the first instant of the new one races notes still
+    // being authorised over the turn. From 2027 it is the current month, whose
+    // rate the notas already state, so the run has to be early in it.
     const trigger = endpointOf(apuracaoSimplesNacional).scheduleTrigger as {
       schedule?: string;
       timeZone?: string;

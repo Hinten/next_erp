@@ -1,5 +1,6 @@
 /**
- * The two pre-signed transfers of a `JSON_LISTINGS_FEED` submission: the
+ * The pre-signed transfers of a `JSON_LISTINGS_FEED` submission (and the download of a
+ * Reports API document, {@link baixarTextoRelatorioAmazon}, through the same steps): the
  * upload of the feed document to the URL `createFeedDocument` answered
  * ({@link enviarDocumentoFeedAmazon}), and the bounded download of the
  * processing report behind `getFeedDocument`'s URL
@@ -315,17 +316,15 @@ function decodificarUtf8(bytes: Uint8Array): string {
   }
 }
 
-/**
- * Download and read the processing report (module header, "The download").
- * Resolves with the parsed report.
- */
-export async function baixarRelatorioFeedAmazon(
+/** The bytes behind a pre-signed report URL, inflated and verified (module header, steps 1-2). */
+async function baixarBytes(
   url: string,
   opcoes: OpcoesDownloadRelatorioFeed,
-): Promise<RelatorioProcessamentoListings> {
+  funcao: string,
+): Promise<Uint8Array> {
   const alvo = urlDoDocumento(url);
   const { fetch: buscar, compressao, sinal } = opcoes;
-  exigirFetch(buscar, 'baixarRelatorioFeedAmazon');
+  exigirFetch(buscar, funcao);
   const gzip = compressao === COMPRESSAO_GZIP;
   if (!gzip && compressao !== null && compressao !== undefined) {
     throw new AmazonDocumentoFeedError('relatorio-invalido');
@@ -356,6 +355,37 @@ export async function baixarRelatorioFeedAmazon(
     },
   );
 
-  const texto = decodificarUtf8(gzip ? inflarVerificado(corpo) : corpo);
-  return lerRelatorioProcessamentoListings(texto);
+  return gzip ? inflarVerificado(corpo) : corpo;
+}
+
+/**
+ * Download and read the processing report (module header, "The download").
+ * Resolves with the parsed report.
+ */
+export async function baixarRelatorioFeedAmazon(
+  url: string,
+  opcoes: OpcoesDownloadRelatorioFeed,
+): Promise<RelatorioProcessamentoListings> {
+  const bytes = await baixarBytes(url, opcoes, 'baixarRelatorioFeedAmazon');
+  return lerRelatorioProcessamentoListings(decodificarUtf8(bytes));
+}
+
+/**
+ * Download the TEXT of a Reports API document (`relatorios.ts`): the same request,
+ * caps, gunzip and error class as the feed's processing report. Only the decoding
+ * differs: UTF-8 when the bytes are valid UTF-8, else windows-1252, which the BR
+ * returns report comes in.
+ */
+export async function baixarTextoRelatorioAmazon(
+  url: string,
+  opcoes: OpcoesDownloadRelatorioFeed,
+): Promise<string> {
+  const bytes = await baixarBytes(url, opcoes, 'baixarTextoRelatorioAmazon');
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch (err) {
+    // The fatal decoder's own refusal of a malformed sequence.
+    if (!(err instanceof TypeError)) throw err;
+    return new TextDecoder('windows-1252').decode(bytes);
+  }
 }

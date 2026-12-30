@@ -6,7 +6,8 @@
  * bypass the nightly mass gate, and may lower a price only with `permitirBaixar`. The run covers
  * every active conta with a depósito, stock included when the functions codebase has it on; only
  * the named conta gets the request. Next-free; `db`, the producer and the clock are parameters; no
- * Loja Integrada call, no credential read, no Firestore write (`estrutura.test.ts`).
+ * Loja Integrada call, no credential read, no Firestore write here (`estrutura.test.ts`; the route
+ * records the queued request for its progress, `andamentoPrecoLi.ts`).
  *
  * ## In order
  *
@@ -38,7 +39,8 @@
  * A run that takes the lease between step 1 and this run's first slice makes that slice drop
  * (`ocupado`): nothing retries it, because a retry would outwait nothing (the other run holds the
  * lease to its end). `despachoReconcile.ts` then writes ONE WARNING, `pedido-de-preco-perdido` —
- * no aviso —, and the 202's sentence says it may happen. The same line covers a functions codebase
+ * no aviso — and the request's progress record, so the screen shows it dropped; the 202's sentence
+ * says it may happen. The same line covers a functions codebase
  * whose price arm is inactive, and a conta the run does not price when it starts; a run that
  * carries this very request loses nothing, and writes none. `preco/README.md` has the sequences.
  *

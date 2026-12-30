@@ -31,6 +31,7 @@
  * | `enviarPrecos(corpo, opcoes)` | `POST …/enviar-precos` | `respostaEnvioPrecoLiSchema` |
  * | `resultadosPrecos(chaves, opcoes)` | `POST …/enviar-precos/resultados` | `respostaResultadosPrecoLiSchema` |
  * | `atualizarPrecos(id, corpo)` | `POST …/conta/[id]/preco/atualizar` | `respostaAtualizacaoPrecoLiSchema` |
+ * | `andamentoPrecos(id, execucaoId, opcoes)` | `GET …/conta/[id]/preco/atualizar/status` | `respostaAndamentoAtualizacaoPrecoLiSchema` |
  * | `mudarStatusAnuncio(corpo, opcoes)` | `POST …/anuncio-status` | `respostaAnuncioStatusLiSchema` |
  * | `anuncio(id, produtoId)` | `GET …/conta/[id]/anuncio/[produtoId]` | `respostaAnuncioLiSchema` |
  * | `desvincularAnuncio(corpo)` | `POST …/desvincular` | `respostaDesvincularLiSchema` |
@@ -78,7 +79,8 @@
  * `resultadosPrecos` then says what those queued sends did: a READ of the results
  * the price queue saved, by the keys the push's rows carried. A key with no result
  * yet is not in the answer. The dialog asks it every few seconds, so it is bounded
- * by {@link PRAZO_RESULTADO_PRECO_LI_MS} and by the caller's signal.
+ * by {@link PRAZO_RESULTADO_PRECO_LI_MS} and by the caller's signal. `andamentoPrecos` is its twin
+ * for "Atualizar preços na loja": how that run is going, read by the card in the rail.
  *
  * ## The listings (master plan step 11)
  *
@@ -159,7 +161,7 @@
  * | {@link PRAZO_CONFERENCIA_PAGAMENTO_LI_MS} | `conferirPagamento` | one paced read |
  * | {@link PRAZO_ENVIO_ESTOQUE_LI_MS} | `enviarEstoque` | no Loja Integrada call: Firestore reads and enqueues in rounds |
  * | {@link PRAZO_ENVIO_PRECO_LI_MS} | `enviarPrecos` | the same: Firestore reads and enqueues in rounds |
- * | {@link PRAZO_RESULTADO_PRECO_LI_MS} | `resultadosPrecos` | no Loja Integrada call: at most 30 Firestore documents by id |
+ * | {@link PRAZO_RESULTADO_PRECO_LI_MS} | `resultadosPrecos`, `andamentoPrecos` | no Loja Integrada call: at most 30 Firestore documents by id |
  * | {@link PRAZO_ATUALIZACAO_PRECO_LI_MS} | `atualizarPrecos` | no Loja Integrada call: a few Firestore reads and one enqueue |
  * | {@link PRAZO_ACAO_ANUNCIO_LI_MS} | `mudarStatusAnuncio`, `desvincularAnuncio` | no Loja Integrada call: Firestore reads, writes and enqueues in rounds |
  * | {@link PRAZO_CARTAO_ANUNCIO_LI_MS} | `anuncio` | no Loja Integrada call: the whole family's Firestore documents, in rounds |
@@ -203,6 +205,7 @@ import {
   type CorpoSalvarCredencialLi,
   OPCOES_IMPORTACAO_LI_PADRAO,
   type OpcoesImportacaoLi,
+  type RespostaAndamentoAtualizacaoPrecoLi,
   type RespostaAnuncioLi,
   type RespostaAnuncioStatusLi,
   type RespostaAtualizacaoPrecoLi,
@@ -233,6 +236,7 @@ import {
   corpoResultadosPrecoLiSchema,
   erroContaLojaIntegradaSchema,
   opcoesImportacaoLiSchema,
+  respostaAndamentoAtualizacaoPrecoLiSchema,
   respostaAnuncioLiSchema,
   respostaAnuncioStatusLiSchema,
   respostaAtualizacaoPrecoLiSchema,
@@ -751,6 +755,16 @@ export interface LojaIntegradaClient {
     corpo: CorpoAtualizacaoPrecoLi,
   ): Promise<RespostaAtualizacaoPrecoLi>;
   /**
+   * How an "Atualizar preços na loja" request is going (`PERM.integracao.write`):
+   * `execucaoId`'s, or the conta's newest when `null`. `atualizacao: null` when
+   * nothing is recorded. A read. Bounded by {@link PRAZO_RESULTADO_PRECO_LI_MS}.
+   */
+  andamentoPrecos(
+    integracaoId: string,
+    execucaoId: string | null,
+    opcoes?: OpcoesEnvioPrecoLi,
+  ): Promise<RespostaAndamentoAtualizacaoPrecoLi>;
+  /**
    * Pause the listings of the selected produtos on one conta, or show them again
    * (`PERM.integracao.write`): one row per MAIN product, `enfileirado` / `pulado` /
    * `falha`. The listing valve off rejects with `LI_ANUNCIO_DESLIGADO`, the read
@@ -1187,6 +1201,15 @@ export function createLojaIntegradaClient(config: {
         { prazoMs: PRAZO_ATUALIZACAO_PRECO_LI_MS },
       );
     },
+    andamentoPrecos: (integracaoId, execucaoId, opcoes) =>
+      call(
+        'GET',
+        `${caminhoDaConta(integracaoId)}/preco/atualizar/status` +
+          (execucaoId === null ? '' : `?execucaoId=${encodeURIComponent(execucaoId)}`),
+        respostaAndamentoAtualizacaoPrecoLiSchema,
+        undefined,
+        limitesComSinal(PRAZO_RESULTADO_PRECO_LI_MS, opcoes),
+      ),
     mudarStatusAnuncio: async (corpo, opcoes) => {
       // Rebuilt by name and parsed BEFORE the token is asked for (the header).
       const enviado = corpoAnuncioStatusLiSchema.parse({

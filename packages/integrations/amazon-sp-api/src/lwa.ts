@@ -1,20 +1,22 @@
 /**
- * The two Login with Amazon (LWA) token exchanges SP-API needs:
+ * The three Login with Amazon (LWA) token exchanges SP-API needs:
  *
  * - {@link trocarRefreshToken} — `grant_type=refresh_token`: the seller's
  *   long-lived refresh token for a one-hour access token.
  * - {@link trocarCodigoAutorizacao} — `grant_type=authorization_code`: the
  *   `spapi_oauth_code` the consent redirect delivered (single-use, valid five
  *   minutes) for the seller's refresh token and a first access token.
+ * - {@link trocarCredenciaisCliente} — `grant_type=client_credentials`: the
+ *   app's own pair for a GRANTLESS access token, scoped to the Notifications
+ *   API's destinations (`sellingpartnerapi::notifications`, the one scope it
+ *   asks for). No seller is involved. Its one consumer is the person-run W5
+ *   script in `apps/amazon` (master plan §4.26: `createDestination` is
+ *   grantless).
  *
- * Both are one `POST https://api.amazon.com/auth/o2/token`, form-encoded, with
- * the app's client id and secret in the BODY [D:connecting-to-the-selling-partner-api,
+ * All three are one `POST https://api.amazon.com/auth/o2/token`, form-encoded,
+ * with the app's client id and secret in the BODY [D:connecting-to-the-selling-partner-api,
  * D:website-authorization-workflow]. There is no PKCE in this flow (`pkce:
- * 'nao'`). There is no `client_credentials` (grantless) grant: no pre-cutover
- * step calls a grantless operation from code (`createDestination` /
- * `createSubscription` are a manual action, master plan §4.26), and the first
- * planned consumer is P2's secret rotation, which adds it. Nothing here
- * precludes it.
+ * 'nao'`).
  *
  * ## The secrets
  *
@@ -138,6 +140,23 @@ export interface OpcoesTrocaCodigo extends OpcoesTrocaLwa {
   readonly redirectUri: string;
 }
 
+/**
+ * The one grantless scope this package asks LWA for: the Notifications API's
+ * destination operations [D:grantless-operations].
+ */
+export const ESCOPO_NOTIFICACOES_LWA = 'sellingpartnerapi::notifications';
+
+/** The closed type of the grantless scope: that literal, nothing else. */
+export type EscopoSemConcessaoLwa = typeof ESCOPO_NOTIFICACOES_LWA;
+
+export interface OpcoesTrocaCredenciaisCliente extends OpcoesTrocaLwa {
+  /**
+   * Names the scope at the type level only: the form reads the CONSTANT
+   * ({@link ESCOPO_NOTIFICACOES_LWA}), so a cast cannot widen the grant.
+   */
+  readonly escopo: EscopoSemConcessaoLwa;
+}
+
 export interface TokenAcessoLwa {
   /** For `x-amz-access-token`. Visible ASCII, checked. */
   readonly accessToken: string;
@@ -216,6 +235,35 @@ export async function trocarCodigoAutorizacao(
     true,
   );
   return { ...t.token, refreshToken: t.refreshToken };
+}
+
+/**
+ * Exchange the app's own pair for a GRANTLESS access token (module header):
+ * exactly four form fields, the scope always {@link ESCOPO_NOTIFICACOES_LWA}.
+ * Nothing about a seller is sent or returned. Any `refresh_token` an answer may
+ * carry is ignored. Classified exactly as the other two exchanges.
+ */
+export async function trocarCredenciaisCliente(
+  opts: OpcoesTrocaCredenciaisCliente,
+): Promise<TokenAcessoLwa> {
+  const operacao = 'trocarCredenciaisCliente';
+  validarComum(opts, operacao, []);
+  const segredos = [opts.aplicacao.clientSecret];
+  validarRefEAgente(opts, operacao, segredos);
+
+  const t = await trocar(
+    opts,
+    operacao,
+    segredos,
+    new URLSearchParams([
+      ['grant_type', 'client_credentials'],
+      ['scope', ESCOPO_NOTIFICACOES_LWA],
+      ['client_id', opts.aplicacao.clientId],
+      ['client_secret', opts.aplicacao.clientSecret],
+    ]),
+    false,
+  );
+  return t.token;
 }
 
 /**

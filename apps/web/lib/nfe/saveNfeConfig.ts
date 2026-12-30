@@ -67,13 +67,34 @@ export class NfeConfigConflictError extends Error {
   }
 }
 
+/**
+ * Thrown when this save would turn the Reforma Tributária on in a filial that
+ * already sends the Simples Nacional's IBS/CBS (NT 2026.005): the emission
+ * refuses the two together, so no nota with either would go out.
+ */
+export class NfeConfigSimplesLigadoError extends Error {
+  constructor() {
+    super(
+      'Não foi salvo: "Enviar IBS/CBS do Simples na NF-e" está ligado na aba Simples Nacional, e as duas opções juntas parariam a emissão.',
+    );
+    this.name = 'NfeConfigSimplesLigadoError';
+  }
+}
+
 export interface NfeConfigSavePort {
   /**
    * Re-read the config doc and apply `nextFor` to it atomically. `nextFor`
    * receives the CURRENT doc (null when absent) and returns the full document to
    * store. Throwing aborts the transaction.
+   *
+   * With `lerSimples`, `simplesLigado` is the filial's `enviarIbsCbsNaNfe`, read
+   * in the same transaction; without it, it is `false` and nothing more is read —
+   * a contingency change must not depend on another document.
    */
-  update(nextFor: (current: NFeConfig | null) => NFeConfig): Promise<void>;
+  update(
+    nextFor: (current: NFeConfig | null, simplesLigado: boolean) => NFeConfig,
+    opts: { readonly lerSimples: boolean },
+  ): Promise<void>;
   /** Millisecond clock — `timestamp` / `contingencia_dataInicio` are ms here. */
   now(): number;
 }
@@ -133,13 +154,19 @@ export async function saveNfeConfig(
   if (justificativa !== null) writes.add('contingencia_justificativa');
   if (rtc !== null) writes.add('emitirReformaTributaria');
 
-  await port.update((current) => {
+  const aplicar = (current: NFeConfig | null, simplesLigado: boolean): NFeConfig => {
     if (current === null) throw new NfeConfigMissingError();
 
     // Always. See the docblock: the re-baseline IS the override, so this must
     // keep running or a third write is swallowed.
     const overlap = remotelyChanged(baseline, current).filter((key) => writes.has(key));
     if (overlap.length > 0) throw new NfeConfigConflictError(current, overlap);
+
+    // Only turning it ON is refused. With both already on, a contingency edit —
+    // and turning this off — must still go through.
+    if (rtc === true && !current.emitirReformaTributaria && simplesLigado) {
+      throw new NfeConfigSimplesLigadoError();
+    }
 
     // ⚠️ Every value below is re-derived from `current` — the TX-FRESH doc —
     // never from the `cfg` the panel rendered with. That render-time snapshot
@@ -166,5 +193,6 @@ export async function saveNfeConfig(
       emitirReformaTributaria: nextRtc,
       timestamp: port.now(),
     };
-  });
+  };
+  await port.update(aplicar, { lerSimples: rtc === true });
 }

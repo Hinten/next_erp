@@ -577,6 +577,18 @@ test.describe('Theme readability — populated component states', () => {
               name: `Editar estoque ${id} ${fixtures.kit.depositoNome}`,
               exact: true,
             });
+          const available = (id: string) =>
+            page.getByLabel(`Disponível ${id} ${fixtures.kit.depositoNome}`, { exact: true });
+          // The rows appear as soon as the depósitos and the variations land,
+          // but each variation then subscribes to its OWN `estoques`. Until
+          // that listener answers, the row's Localização input and edit button
+          // are disabled by design, and an audit in that window reports the
+          // loading state as a disabled control. The seeded quantities (12 − 2
+          // and 7 − 1) are the populated state the audit is meant to measure.
+          await expect(available(fixtures.stock.childId)).toHaveText('10,00', { timeout: 20_000 });
+          await expect(available(fixtures.stock.unmatchedId)).toHaveText('6,00', {
+            timeout: 20_000,
+          });
           await audit(
             [
               filter,

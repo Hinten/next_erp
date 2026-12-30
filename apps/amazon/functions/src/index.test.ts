@@ -159,10 +159,13 @@ const {
   reprocessAmazonNotifications,
   sweepAmazonExpirations,
   sweepAmazonStock,
+  syncAmazonReturnCodes,
 } = modulo;
 const notificacao = await import('../../lib/amazon/notificacoes/notificacao');
 const destinos = await import('../../lib/amazon/notificacoes/destinos');
 const expiracao = await import('../../lib/amazon/conta/expiracaoSweep');
+const { ORCAMENTO_DEVOLUCOES_MS } =
+  await import('../../lib/amazon/devolucoes/sincronizarDevolucoes');
 
 afterAll(() => {
   if (originalFunctionsRegion === undefined) delete process.env.FUNCTIONS_REGION;
@@ -180,6 +183,7 @@ const AGENDAMENTOS = {
   reprocessAmazonNotifications,
   sweepAmazonExpirations,
   sweepAmazonStock,
+  syncAmazonReturnCodes,
 } as const;
 
 /**
@@ -875,6 +879,21 @@ describe('reconcileAmazonStock — the options (step 12, PR 12-f)', () => {
   });
 });
 
+describe('syncAmazonReturnCodes — the options', () => {
+  it('runs DAILY at 05:19 America/Sao_Paulo, retries nothing and binds the LWA secret alone', () => {
+    expect(gatilhoDe(syncAmazonReturnCodes).schedule).toBe('19 5 * * *');
+    expect(gatilhoDe(syncAmazonReturnCodes).timeZone).toBe('America/Sao_Paulo');
+    expect(gatilhoDe(syncAmazonReturnCodes).retryConfig?.retryCount).toBe(0);
+    expect(segredosDe(syncAmazonReturnCodes)).toEqual([SEGREDO_LWA]);
+  });
+
+  it('★ its timeout leaves a minute after the wait for the report ends', () => {
+    const limiteS = endpointOf(syncAmazonReturnCodes).timeoutSeconds;
+    expect(limiteS).toBe(540);
+    expect(540_000 - ORCAMENTO_DEVOLUCOES_MS).toBeGreaterThanOrEqual(60_000);
+  });
+});
+
 describe('sweepAmazonExpirations', () => {
   it('runs DAILY at 07:15 America/Sao_Paulo', () => {
     expect(gatilhoDe(sweepAmazonExpirations).schedule).toBe('15 7 * * *');
@@ -1467,7 +1486,7 @@ describe('onProdutoAmazonLinkChanged (step 9b)', () => {
 describe('every trigger of the codebase', () => {
   const TODOS = { ...AGENDAMENTOS, ...FILAS, ...GATILHOS };
 
-  it('every onSchedule export is in AGENDAMENTOS — and there are exactly five', () => {
+  it('every onSchedule export is in AGENDAMENTOS — and there are exactly six', () => {
     expect(exportadosCom('scheduleTrigger')).toEqual(Object.keys(AGENDAMENTOS).sort());
     expect(exportadosCom('scheduleTrigger')).toEqual([
       'pollAmazonOrders',
@@ -1475,6 +1494,7 @@ describe('every trigger of the codebase', () => {
       'reprocessAmazonNotifications',
       'sweepAmazonExpirations',
       'sweepAmazonStock',
+      'syncAmazonReturnCodes',
     ]);
   });
 
@@ -1635,7 +1655,7 @@ describe('every trigger of the codebase', () => {
     },
   );
 
-  it('binds the LWA secret on the five queues, the reprocess and the poll, and NOTHING else anywhere', () => {
+  it('binds the LWA secret on the five queues, the reprocess, the poll and the return codes, and NOTHING else anywhere', () => {
     // The expiry sweep, the stock tick, the daily stock reconcile and the three
     // Firestore triggers make no Amazon call (D11): a declared secret missing
     // from Secret Manager would fail the whole deploy for a function that
@@ -1653,7 +1673,7 @@ describe('every trigger of the codebase', () => {
       expect(segredosDe(fn), nome).toEqual(esperado);
     }
     // ÂNCORA: the walk covers all three families.
-    expect(Object.keys(TODOS)).toHaveLength(13);
+    expect(Object.keys(TODOS)).toHaveLength(14);
   });
 
   it('runs in the inlined region (the bare options import, #1108) and caps instances at 10', () => {
@@ -1665,12 +1685,12 @@ describe('every trigger of the codebase', () => {
 
   it("the schedules are DISTINCT, and none is the half-hour cron other channels' sweeps use", () => {
     const crons = Object.values(AGENDAMENTOS).map((fn) => gatilhoDe(fn).schedule);
-    expect(crons).toHaveLength(5);
+    expect(crons).toHaveLength(6);
     expect(new Set(crons).size).toBe(crons.length);
     expect(crons).not.toContain('*/30 * * * *');
   });
 
-  it("★ no two schedules share a minute: the poll's four slots, the reprocess's six, the expiry's :15, the stock tick's twelve and the daily reconcile's :44", () => {
+  it("★ no two schedules share a minute: the poll's four slots, the reprocess's six, the expiry's :15, the stock tick's twelve, the daily reconcile's :44 and the return codes' :19", () => {
     const poll = minutosDoCron(gatilhoDe(pollAmazonOrders).schedule) ?? [];
     const reprocesso = minutosDoCron(gatilhoDe(reprocessAmazonNotifications).schedule) ?? [];
     // The expiry runs daily (`15 7 * * *`): its minute field is its first.
@@ -1694,6 +1714,7 @@ describe('every trigger of the codebase', () => {
       expiracao: [expiracao],
       estoque,
       reconciliacao: [reconciliacao],
+      devolucoes: [Number((gatilhoDe(syncAmazonReturnCodes).schedule ?? '').split(' ')[0])],
     };
     const nomes = Object.keys(familias);
     for (const [i, a] of nomes.entries()) {
@@ -1705,9 +1726,9 @@ describe('every trigger of the codebase', () => {
         ).toEqual([]);
       }
     }
-    // ÂNCORA: 4 + 6 + 1 + 12 + 1 minutes, none of them twice.
-    expect(Object.values(familias).flat()).toHaveLength(24);
-    expect(new Set(Object.values(familias).flat()).size).toBe(24);
+    // ÂNCORA: 4 + 6 + 1 + 12 + 1 + 1 minutes, none of them twice.
+    expect(Object.values(familias).flat()).toHaveLength(25);
+    expect(new Set(Object.values(familias).flat()).size).toBe(25);
   });
 
   it("imports './options' FIRST and ALONE — the global options precede every trigger", () => {

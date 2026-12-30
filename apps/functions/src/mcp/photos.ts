@@ -14,6 +14,7 @@ import {
 import { putArquivoAdmin } from '@delfrance/storage/admin';
 import {
   arquivoIdDaRefDeMidia,
+  arquivoObjectName,
   docIdSchema,
   buildFotoRefsFromArquivoId,
   deriveFotosArquivosIds,
@@ -34,7 +35,7 @@ import {
 } from '@delfrance/schemas';
 import { getAdminApp } from '../lib/admin';
 import { authorize, denied, digest, expiry, type Principal } from './auth';
-import { PRODUTO_INEXISTENTE } from './catalogBase';
+import { PRODUTO_INEXISTENTE, projetar } from './catalogBase';
 import { McpError, type Claim, type Tool, type ToolContext, type ToolResult } from './types';
 
 export const photoBits =
@@ -283,11 +284,14 @@ async function namedPhoto(db: Firestore, tx: Transaction, a: z.infer<typeof view
 /** The object path of an arquivo, or null when unusable or still private staging. */
 function arquivoPath(data: unknown) {
   const file = z
-    .object({ filepath: z.string().nullish(), filename: z.string().min(1) })
+    .object({
+      filepath: z.string().nullish(),
+      filename: z.string().min(1),
+      url: z.string().nullish().catch(null),
+    })
     .safeParse(data);
-  if (!file.success) return null;
-  const path = (file.data.filepath ? file.data.filepath + '/' : '') + file.data.filename;
-  return path.startsWith('mcp-staging/') ? null : path;
+  const path = file.success ? arquivoObjectName(file.data) : null;
+  return path?.startsWith('mcp-staging/') ? null : path;
 }
 
 /**
@@ -370,7 +374,7 @@ export async function originalPhoto(db: Firestore, actor: Principal, raw: unknow
 
 /** The most staged photos one `organizar_fotos` call, or one `promote` call, takes. */
 export const PHOTOS_PER_CALL = 10;
-const organize = z.strictObject({
+export const organize = z.strictObject({
   owner,
   id: docIdSchema.max(180),
   uploadIds: z.array(z.uuid()).max(PHOTOS_PER_CALL),
@@ -462,7 +466,8 @@ async function organizePhotos(ctx: ToolContext, raw: Record<string, unknown>) {
   const product = a.owner === 'product';
   const { db, tx } = ctx;
   const ref = ownerRef(db, a.owner, a.id);
-  const current = (await tx.get(ref)).data();
+  const stored = (await tx.get(ref)).data();
+  const current = stored && product ? projetar(ctx, a.id, stored) : stored;
   if (!current) throw new McpError(product ? PRODUTO_INEXISTENTE : 'Cadastro não encontrado.');
   const before = z.array(fotoSchema).parse(current.fotos ?? []);
   const removed = new Set(a.remover ?? []);
@@ -525,6 +530,7 @@ async function organizePhotos(ctx: ToolContext, raw: Record<string, unknown>) {
     restauradas.push({ arquivoId, arquivoOuterRef: photo.arquivoOuterRef, variantePath });
   }
   const fotos = orderPhotos(photos.length, a.order).map((i) => photos[i]!);
+  const fotosArquivosIds = deriveFotosArquivosIds(fotos);
   // A product photo that leaves every gallery of the product is kept, never lost:
   // the agent has no way to delete one. Charts have no references.
   const remaining = new Set(fotos.map((f) => arquivoIdDaRefDeMidia(f.arquivoOuterRef)));
@@ -568,10 +574,11 @@ async function organizePhotos(ctx: ToolContext, raw: Record<string, unknown>) {
         );
       tx.update(ref, {
         fotos,
-        fotosArquivosIds: deriveFotosArquivosIds(fotos),
+        fotosArquivosIds,
         ultimaModificacao: Date.now(),
       });
     },
+    projeta: [{ id: a.id, data: { fotos, fotosArquivosIds } }],
   };
 }
 
