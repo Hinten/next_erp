@@ -1,3 +1,4 @@
+import { FieldValue } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions/v2';
 import { onTaskDispatched } from 'firebase-functions/v2/tasks';
 import { ZodError } from 'zod';
@@ -7,11 +8,17 @@ import { TASK_MAX_ATTEMPTS } from '@delfrance/data/admin/notifications';
 import {
   ORIGEM_TAREFA_PRECO_LI,
   TIPO_TAREFA_PRECO_LI,
+  DESFECHO_ENVIO_ATUALIZACAO_LI,
+  type DesfechoEnvioAtualizacaoLi,
   type TarefaPrecoLi,
   tarefaPrecoLiSchema,
 } from '@delfrance/schemas';
 
 import { FILA_PRECO_LI, idDaTarefaPrecoLi } from '../../lib/lojaIntegrada/preco/agendadorPreco';
+import {
+  contarEnvioDaAtualizacaoPrecoLi,
+  desfechoDoEnvioPrecoLi,
+} from '../../lib/lojaIntegrada/preco/andamentoPrecoLi';
 import type { PrecosComparadosLi } from '../../lib/lojaIntegrada/preco/planoPrecoLi';
 import {
   type ResultadoPrecoLi,
@@ -97,16 +104,24 @@ function detalheDoResultado(r: ResultadoPrecoLi): string | number | null {
   }
 }
 
-/** The task of an operator's push — the only origem anyone asks the result of — else `null`. */
-function tarefaManual(dados: unknown): TarefaPrecoLi | null {
+/** The task whose result a screen shows — an operator's push, or a send of "Atualizar preços" —
+ * else `null`. */
+function tarefaComResultado(dados: unknown): TarefaPrecoLi | null {
   const lida = tarefaPrecoLiSchema.safeParse(dados);
-  return lida.success && lida.data.origem === ORIGEM_TAREFA_PRECO_LI.manual ? lida.data : null;
+  if (!lida.success) return null;
+  const { origem } = lida.data;
+  return origem === ORIGEM_TAREFA_PRECO_LI.manual || origem === ORIGEM_TAREFA_PRECO_LI.atualizacao
+    ? lida.data
+    : null;
 }
 
 /**
  * Save one attempt's result under the task's own id, recomputed from the payload (the id the push
  * answered). ⚠️ A failure here is contained, one WARNING: the send already happened or already
  * failed, and rethrowing would run it again (or hide its own error) over a row on a screen.
+ *
+ * A send of "Atualizar preços" is COUNTED with its result, in one batch (`preco/andamentoPrecoLi.ts`),
+ * and only at its end: `desfecho` is `null` for an attempt the queue will repeat, which saves nothing.
  */
 async function guardarResultado(
   tarefa: TarefaPrecoLi,
@@ -116,23 +131,32 @@ async function guardarResultado(
     readonly codigo: string;
     readonly motivo: string | null;
     readonly precos: PrecosComparadosLi | null;
+    readonly desfecho: DesfechoEnvioAtualizacaoLi | null;
   },
 ): Promise<void> {
-  const { texto, codigo, motivo, precos } = resultado;
+  const { texto, codigo, motivo, precos, desfecho } = resultado;
+  const daAtualizacao = tarefa.origem === ORIGEM_TAREFA_PRECO_LI.atualizacao;
+  if (daAtualizacao && desfecho === null) return;
+  const campos = {
+    ...texto,
+    codigo,
+    motivo,
+    antes: precos?.antes ?? null,
+    alvo: precos?.alvo ?? null,
+    tentativa,
+  };
   try {
+    if (daAtualizacao && desfecho !== null) {
+      await contarEnvioDaAtualizacaoPrecoLi(getDb(), tarefa, campos, desfecho, {
+        agoraMs: Date.now(),
+        increment: (by) => FieldValue.increment(by),
+      });
+      return;
+    }
     await salvarResultadoPrecoLi(
       getDb(),
       idDaTarefaPrecoLi(tarefa),
-      {
-        contaId: tarefa.contaId,
-        produtoId: tarefa.produtoId,
-        ...texto,
-        codigo,
-        motivo,
-        antes: precos?.antes ?? null,
-        alvo: precos?.alvo ?? null,
-        tentativa,
-      },
+      { contaId: tarefa.contaId, produtoId: tarefa.produtoId, ...campos },
       Date.now(),
     );
   } catch (err) {
@@ -151,7 +175,8 @@ async function guardarResultado(
  * else. The ids on the line are read off the RAW data, one by one, as short strings, numbers,
  * booleans or `null` — so they survive a payload the run refused — never a spread of the data. A
  * run that THROWS writes no line here: the queue retries it, and the platform logs the failure.
- * An operator's push also has its result saved, whichever way the run ended.
+ * An operator's push also has its result saved, whichever way the run ended, and a send of "Atualizar
+ * preços" is counted at its end.
  */
 async function despachar(
   dados: unknown,
@@ -171,7 +196,7 @@ async function despachar(
   };
 
   if (campo(dados, 'tipo') === TIPO_TAREFA_PRECO_LI) {
-    const manual = tarefaManual(dados);
+    const comResultado = tarefaComResultado(dados);
     const comparados: { precos: PrecosComparadosLi | null } = { precos: null };
     let r: ResultadoPrecoLi;
     try {
@@ -182,24 +207,28 @@ async function despachar(
         },
       });
     } catch (err) {
-      if (manual !== null) {
-        await guardarResultado(manual, tentativa, {
+      if (comResultado !== null) {
+        await guardarResultado(comResultado, tentativa, {
           texto: textoDaFalhaPrecoLi(tentativa),
           codigo: CODIGO_TENTATIVA_FALHOU_PRECO_LI,
           motivo: null,
           ...comparados,
+          // Every earlier attempt is repeated by the queue: only the last one is the send's end.
+          desfecho:
+            tentativa >= TASK_MAX_ATTEMPTS - 1 ? DESFECHO_ENVIO_ATUALIZACAO_LI.falhas : null,
         });
       }
       throw err;
     }
     const detail = detalheDoResultado(r);
     logger.info(LINHA_DA_TAREFA, { ...comum, kind: r.kind, detail });
-    if (manual !== null) {
-      await guardarResultado(manual, tentativa, {
+    if (comResultado !== null) {
+      await guardarResultado(comResultado, tentativa, {
         texto: textoDoResultadoPrecoLi(r, comparados.precos, tentativa),
         codigo: r.kind,
         motivo: detail === null ? null : String(detail),
         ...comparados,
+        desfecho: desfechoDoEnvioPrecoLi(r),
       });
     }
     return;
@@ -271,7 +300,9 @@ async function despachar(
  * cannot finish either THROWS (the queue retries, every attempt re-deriving from a fresh read) or
  * DROPS with a line. This handler then saves the RESULT of an operator's push (`origem: manual`),
  * one document per send, for the /produtos dialog (`preco/resultadosPrecoLi.ts`): one write per
- * attempt, none for any other origem, and never a reason to run the send again. Until the window a
+ * attempt. It counts a send of "Atualizar preços" (`origem: atualizacao`) once, at its end, with its
+ * result, for the progress card (`preco/andamentoPrecoLi.ts`): two writes per send. None for any
+ * other origem, and never a reason to run the send again. Until the window a
  * run makes NO Loja Integrada call: the price valve is unset (`off`: the run returns `desligado`
  * before any read), and at `dry-run` or `on` the read switch — also unset — stops the run at its
  * write context, before any client exists (no call to the store before the cutover).

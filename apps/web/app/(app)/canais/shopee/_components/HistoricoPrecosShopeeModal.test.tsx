@@ -141,9 +141,17 @@ describe('HistoricoPrecosShopeeModal', () => {
 
     expect(await screen.findByText('Concluída')).not.toBeNull();
     expect(screen.getByText('20/08/2026 15:30')).not.toBeNull();
-    expect(screen.getByText(/12 \/ 40 enviados · 20 pulados · 1 falhas/)).not.toBeNull();
+    expect(screen.getByText('12 preços enviados · 20 pulados · 1 falha')).not.toBeNull();
     expect(screen.getByRole('button', { name: 'Baixar CSV' })).not.toBeNull();
     expect(screen.queryByRole('button', { name: 'Acompanhar' })).toBeNull();
+  });
+
+  it('⭐ an old run with more prices than listings says what each number counts', async () => {
+    setClient([{ ...CONCLUIDO, planejados: 150, enviados: 900, pulados: 2100, falhas: 0 }]);
+    renderModal();
+
+    expect(await screen.findByText('900 preços enviados · 2100 pulados · 0 falhas')).not.toBeNull();
+    expect(screen.getByText('Um preço por variação · 150 anúncios planejados')).not.toBeNull();
   });
 
   it('⭐ a RUNNING row offers "Acompanhar" (no CSV) and hands its jobId to the rail', async () => {

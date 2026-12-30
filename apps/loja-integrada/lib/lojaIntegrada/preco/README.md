@@ -140,6 +140,8 @@ in any mode. A send run then stops at its write context, and a reconcile run doe
 | `envioManualPrecoLi.ts`                    | the operator's push: the price adapter of the shared engine `../produtos/envioManualLi.ts` (section 21) |
 | `textoResultadoPrecoLi.ts`                 | pure: what the operator reads about a send that ran: the situation and one sentence per outcome         |
 | `resultadosPrecoLi.ts`                     | the saved results of the `manual` sends: the queue's writer, the results route's reader (section 21)    |
+| `andamentoPrecoLi.ts`                      | an "Atualizar preços" request's progress and the count of its sends: the writes (section 21)            |
+| `situacaoPrecoLi.ts`                       | what that request is doing: the status route's reader and its pure decision (section 21)                |
 | `contaDoPrecoLi.ts`                        | the two routes' conta gate: one uncached read, the normal tabela, the depósito when asked               |
 | `atualizacaoPrecoLi.ts`                    | "Atualizar preços": the lease, the drain, ONE named run carrying its request (section 21)               |
 | `avisosDoPedidoPrecoLi.ts`                 | a leaf: which avisos such a request answers, and what an open one is                                    |
@@ -327,7 +329,9 @@ read less after the links). Writes and enqueues are 0 unless stated.
 | a PUT refused on the LAST attempt (`recusado`)                                                                                                                            | 6/3/2, 1 aviso write | 5/3/2, 1 aviso write |
 
 An OPEN refusal row adds one write on a resolving outcome. A `manual` task adds the QUEUE's own
-write of its result, one per attempt (and one read when an earlier attempt left one). The worst run is
+write of its result, one per attempt (and one read when an earlier attempt left one). An `atualizacao`
+task adds TWO writes and no read, in one batch at its end: its result and the run's counter (section
+21). The worst run is
 `PIOR_EXECUCAO_PRECO_LI_MS` = 68 s (the deciding GET 4 s + 20 s, the PUT 20 s, the read-back 4 s +
 20 s), measured by the run's timed grid; the PUT starts at most 24 s after the dispatch began.
 
@@ -604,7 +608,13 @@ None of this is an agent's to run (root `CLAUDE.md` rule 8):
 - the saved results (section 21) add ONE TTL policy, `resultadosPrecoLojaIntegrada.expiraEm`
   (`firestore.indexes.json`), which CI does not deploy. Without it nothing breaks: the documents
   only never expire. No new function, queue, secret, environment variable, index or rule. The
-  functions and App Hosting ship before the web that asks for results.
+  functions and App Hosting ship before the web that asks for results;
+- the progress of "Atualizar preços" (section 21) adds TWO TTL policies
+  (`atualizacoesPrecoLojaIntegrada.expiraEm`, `contagensEnvioPrecoLojaIntegrada.expiraEm`) and ONE
+  index (`atualizacoesPrecoLojaIntegrada (contaId ASC, pedidoEmMs DESC)`): without it the card of a
+  ticked conta scans that whole small collection at each refresh. In order: the indexes, functions,
+  App Hosting, web. Any other order is safe: a web ahead of the route falls back to the receipt, a
+  route ahead of the functions calls a request stopped after 30 minutes with no sign of life.
 
 ## 14. Staging measurements to record
 
@@ -1068,7 +1078,8 @@ days): the situation, the outcome's code and motivo, the pt-BR sentence, and the
 compared (`deps.aoCompararPrecos`). So the strict task payload carries nothing new.
 
 - **Only `origem: manual`** is saved (the listing Enviar's price step is `manual` too; nobody reads
-  its rows). An "Atualizar preços" run and a `deriva` follow-up save nothing.
+  its rows). An "Atualizar preços" send saves its LAST outcome only, counted with it (below); a
+  `deriva` follow-up saves nothing.
 - **The first final result wins.** A thrown attempt saves `tentando`, which the retry replaces; the
   queue's LAST attempt saves `falha`. A duplicate dispatch, which finds the store already changed,
   never turns an `enviado` into an "already equal".
@@ -1121,11 +1132,39 @@ ERP side works with it off.
 - **The copy** speaks of this request and of this backend only: never of what the functions
   codebase will send, nor of what another request, a push or a price event may lower.
 
+### How that run is going: `GET …/conta/[id]/preco/atualizar/status`
+
+`?execucaoId=` names the request (the 202's id); without it, the conta's newest one, which is how a
+reloaded page finds it. `PERM.integracao.write`, no valve and no switch, at most three documents by
+id or index, no store call. The contract is `packages/schemas/src/andamentoPrecoLojaIntegrada.ts`.
+
+| document (admin-only, 30 days)                      | written by                                                                                                               |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `atualizacoesPrecoLojaIntegrada/{execucaoId}`       | the POST (the request), the first slice (the take, or the drop), then each slice's checkpoint: a merge of its own fields |
+| `contagensEnvioPrecoLojaIntegrada/{janela}-{conta}` | the price queue: +1 per `atualizacao` send, in the batch that CREATES its `resultadosPrecoLojaIntegrada` document        |
+
+- **Counted once** (root rule 7, tier 0). The result's id is the task's own, so a retried or
+  duplicated task fails the whole batch with `ALREADY_EXISTS` and adds nothing. Only a send's END
+  counts: an answer, or the throw of the queue's last attempt. The counter's id is the run's window
+  and conta, which is all the ids-only payload shares with the run.
+- **Units.** The conferência counts VARIAÇÕES, the sends PREÇOS. The sends' total is fixed when the
+  conta's queueing starts (every price queued, given up on or still listed), so it never grows.
+- **The situation** is decided at each read from those facts (`situarAtualizacaoPrecoLi`): `aguardando`,
+  `lendo`, `enviando`, `concluida`, `descartada` (with the causa of "A lost request") or `parada` —
+  no sign of life for 30 minutes past the last instant a send was due.
+- **The end foreseen** (`previstoAteMs`) is the last send's scheduled instant, or now plus one
+  interval per price still without a result when the sends run behind it.
+- ⚠️ **It only observes.** Nothing that decides or sends a price reads it, and a failed progress write
+  is ONE WARNING (`andamento da atualização de preços não salvo`). Residual: a count that could not be
+  saved leaves its price without a result, so the request ends as `parada`; the queue's log line is
+  the record.
+- Cost: one write per request, one per slice that serves it, two per send.
+
 ### A lost request
 
 Another run can take the lease between the route's read and the first slice; that slice then drops
 (`ocupado`). Nothing stores or retries the request — the other run holds the lease to its end — and
-`despachoReconcile.ts` writes ONE WARNING instead of the INFO:
+`despachoReconcile.ts` marks the request's progress dropped and writes ONE WARNING instead of the INFO:
 `[loja-integrada/preco] reconcile pedido de atualização de preços descartado`, `motivo:
 'pedido-de-preco-perdido'`, `causa: 'outra-execucao'`, `emCurso` naming the run. No aviso is raised.
 The operator's way out is to ask again once that run ended. The likeliest sequence: save a

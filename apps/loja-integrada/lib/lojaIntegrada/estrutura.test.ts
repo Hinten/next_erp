@@ -483,6 +483,11 @@ const ROTAS_SEM_CHAMADA_LI: readonly (readonly [string, string])[] = [
     'app/api/marketplace/loja-integrada/enviar-precos/resultados/route.ts',
     'lib/lojaIntegrada/preco/resultadosPrecoLi.ts',
   ],
+  // How an "Atualizar preços" request is going: at most three documents.
+  [
+    `${PASTA_DA_CONTA}/preco/atualizar/status/route.ts`,
+    'lib/lojaIntegrada/preco/situacaoPrecoLi.ts',
+  ],
 ];
 
 /** The product import's dispatch (step 9): one slice of a job, run by the reads queue. */
@@ -1950,9 +1955,10 @@ describe('lib/lojaIntegrada layout', () => {
       ),
     ).toEqual([]);
     // Anti-vacuity: the scan found the four catalogue routes and the import's start, the import's
-    // four job routes (status, cancel, report, tax-review list), and the three credential ones.
+    // four job routes (status, cancel, report, tax-review list), the manual order's status, the price
+    // request's status, and the three credential ones.
     expect(naPasta.filter((p) => listadas.has(p))).toHaveLength(5);
-    expect(naPasta.filter((p) => semChamada.has(p))).toHaveLength(5);
+    expect(naPasta.filter((p) => semChamada.has(p))).toHaveLength(6);
     expect(naPasta.filter((p) => daCredencial.has(p))).toHaveLength(3);
     // The operator's stock reconcile (step 12, PR 12-h) and "Atualizar preços" (step 13, PR 13-g);
     // the two pushes live outside the conta folder.

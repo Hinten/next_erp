@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { deepStrictEqual, match, ok } from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -16,8 +16,8 @@ const CHECKOUTS = [];
 
 /**
  * A repository with one commit, checked out on `branch` after `previous`
- * (so `@{-1}` is `previous`). It has the local branches listed in `locals`
- * and a remote-tracking `origin/production`.
+ * (so `@{-1}` is `previous`). It has the local branches listed in `locals`,
+ * a remote-tracking `origin/production` and an `apps/web` directory.
  */
 function checkoutOn(branch, { previous, locals }) {
   const directory = mkdtempSync(join(tmpdir(), 'vcs-hook-')).replaceAll('\\', '/');
@@ -46,6 +46,7 @@ function checkoutOn(branch, { previous, locals }) {
   git('update-ref', 'refs/remotes/origin/production', 'HEAD');
   git('checkout', '--quiet', previous);
   git('checkout', '--quiet', branch);
+  mkdirSync(join(directory, 'apps/web'), { recursive: true });
   CHECKOUTS.push(directory);
   return directory;
 }
@@ -255,6 +256,52 @@ describe('GitHub API writes', () => {
   ]) {
     it(`blocks ${command}`, () => match(run(command), /sent as a POST/));
   }
+
+  // A refused REST answer to a review thread says which call is allowed. The
+  // desktop app's review-comment message names the REST form, so without the
+  // hint an agent reads "may only read" and leaves the thread unanswered.
+  const HINTED_COMMAND = /`(gh api graphql -f query='mutation[^`]*)`/;
+  for (const command of [
+    'gh api repos/o/r/pulls/1/comments/2/replies -f body=done',
+    'gh api repos/o/r/pulls/1/comments/2/replies -F body=@reply.md',
+    'gh api -X POST repos/o/r/pulls/1/comments/2/replies -f body=done',
+    'gh api --method POST /repos/o/r/pulls/1/comments/2/replies --input reply.json',
+    'gh api repos/o/r/pulls/1/comments --field body=hi --field in_reply_to=2',
+    'gh api repos/o/r/pulls/1/comments -f body=hi -F in_reply_to=2 -X POST',
+  ]) {
+    it(`points ${command} at the review thread mutations`, () => {
+      const reason = run(command);
+      match(reason, /may only read through `gh api`/);
+      match(reason, /resolveReviewThread/);
+      // The command it suggests is one the hook lets through.
+      const [, suggested] = reason.match(HINTED_COMMAND) ?? [];
+      ok(suggested, 'the refusal holds a command to copy');
+      match(suggested, /addPullRequestReviewThreadReply/);
+      deepStrictEqual(run(suggested), null);
+      deepStrictEqual(runPowerShell(suggested), null);
+    });
+  }
+
+  // Near misses: a refused write that answers no review thread gets no hint.
+  for (const command of [
+    'gh api repos/o/r/issues/1/comments -f body=hi',
+    'gh api repos/o/r/pulls/1/comments --field body=hi --field line=3',
+    'gh api -X POST repos/o/r/pulls/1/comments -f body=hi',
+    'gh api -X DELETE repos/o/r/pulls/comments/2',
+    'gh api -X PUT repos/o/r/pulls/1/merge',
+    'gh api repos/o/r/pulls/1/reviews -f event=APPROVE',
+    'gh api repos/o/r/issues/1/comments/2/replies -f body=hi',
+    'gh api repos/o/r/pulls/1/comments/2/reactions -f content=heart',
+  ]) {
+    it(`gives ${command} no review thread hint`, () => {
+      const reason = run(command);
+      match(reason, /may only read through `gh api`/);
+      ok(!/GraphQL/.test(reason), reason);
+    });
+  }
+
+  it('keeps sending a refused write that is no thread answer to the owner', () =>
+    match(run('gh api -X POST repos/o/r/issues'), /Ask the repository owner/));
 
   for (const command of [
     "gh api graphql -F query='mutation { a }'",
@@ -1733,6 +1780,816 @@ describe('flags whose value only looks like a flag', () => {
     ['git pull --rebase=falsey origin main', /pull --rebase/],
   ]) {
     it(`blocks ${command}`, () => match(run(command), reason));
+  }
+});
+
+describe('a directory change inside the same checkout', () => {
+  const OUTSIDE = dirname(TASK_CHECKOUT);
+
+  // The checkout belongs to the working tree, so it still holds after a `cd`
+  // that stays inside it, or that leaves it and comes back.
+  for (const [command, tool] of [
+    ['git checkout production && git merge main && cd apps/web && pnpm build && cd ../.. && git push', 'Bash'],
+    ['git checkout production && cd . && git push', 'Bash'],
+    ['git checkout production && cd apps/web && cd - && git push', 'Bash'],
+    ['git checkout production && pushd . && popd && git push', 'Bash'],
+    ['git checkout production && cd apps/web && git push origin HEAD', 'Bash'],
+    ['(cd apps/web && git checkout production) && git push', 'Bash'],
+    ['cd apps/web && git checkout production && cd ../.. && git push', 'Bash'],
+    [`git checkout production && cd "${OUTSIDE}" && ls && cd - && git push`, 'Bash'],
+    ['git checkout production; cd .; git push', 'PowerShell'],
+    ['git switch production; Set-Location apps/web; git push origin HEAD', 'PowerShell'],
+  ]) {
+    it(`blocks ${command} from a task checkout`, () =>
+      match(run(command, TASK_CHECKOUT, tool), /Direct pushes to `production`/));
+  }
+
+  for (const [command, tool] of [
+    ['git switch -c claude/x && cd apps/web && git status && git push -u origin HEAD', 'Bash'],
+    ['git checkout claude/task && cd apps/web && git push', 'Bash'],
+    ['git checkout -b claude/x && pushd apps/web && popd && git push -u origin HEAD', 'Bash'],
+    ['git switch -c claude/x; cd apps/web; git push -u origin HEAD', 'PowerShell'],
+  ]) {
+    it(`allows ${command} from a main checkout`, () =>
+      deepStrictEqual(run(command, MAIN_CHECKOUT, tool), null));
+  }
+
+  it('reads the branch of the checkout a subdirectory belongs to', () => {
+    match(run('cd apps/web && git push', PRODUCTION_CHECKOUT), /Direct pushes to `production`/);
+    deepStrictEqual(run('cd apps/web && git push'), null);
+  });
+
+  it('leaves a checkout with its working tree when the line moves elsewhere', () => {
+    deepStrictEqual(run(`git checkout production && cd "${OUTSIDE}" && git push`), null);
+    deepStrictEqual(
+      run(`git checkout production && cd "${TASK_CHECKOUT}/apps/web" && git push`, MAIN_CHECKOUT),
+      null,
+    );
+    match(
+      run(`git checkout claude/other && cd "${PRODUCTION_CHECKOUT}/apps/web" && git push`),
+      /Direct pushes to `production`/,
+    );
+  });
+
+  it('keeps the checkouts of two working trees apart', () => {
+    const command = `git -C "${PRODUCTION_CHECKOUT}" checkout claude/other && git checkout production && git -C "${PRODUCTION_CHECKOUT}" push`;
+    deepStrictEqual(run(command), null);
+    match(run(`${command}; git push`), /Direct pushes to `production`/);
+  });
+
+  it('remembers a checkout made where Git cannot answer, for that place only', () => {
+    match(
+      run('cd "$WORKTREE" && git checkout -B production && git push'),
+      /Direct pushes to `production`/,
+    );
+    deepStrictEqual(
+      run(
+        'cd "$WORKTREE" && git checkout -b claude/x && git push -u origin HEAD',
+        PRODUCTION_CHECKOUT,
+      ),
+      null,
+    );
+    deepStrictEqual(run('( cd "$WORKTREE" && git checkout -B production ) && git push'), null);
+  });
+});
+
+describe('a script handed to a shell on standard input', () => {
+  for (const [command, reason] of [
+    ["bash <<'EOF'\ngit status\ngit push origin main\nEOF", /Direct pushes to `main`/],
+    ['bash <<EOF\ngh pr merge 1\nEOF', /must not merge/],
+    ['sh -s <<EOF\ngh pr merge 1\nEOF', /must not merge/],
+    ["bash -s -- one two <<'EOF'\ngh pr merge 1\nEOF", /must not merge/],
+    ['bash -es <<EOF\ngh pr merge 1\nEOF', /must not merge/],
+    ['bash -euo pipefail <<EOF\ngh pr merge 1\nEOF', /must not merge/],
+    ['bash - <<EOF\ngh pr merge 1\nEOF', /must not merge/],
+    ['bash <<-EOF\n\tgh pr merge 1\n\tEOF', /must not merge/],
+    ["sudo bash <<'EOF'\ngh pr merge 1\nEOF", /must not merge/],
+    ['bash 2>&1 <<EOF\ngh pr merge 1\nEOF', /must not merge/],
+    ['bash > out.log <<EOF\ngh pr merge 1\nEOF', /must not merge/],
+    ["bash <<'EOF' | tee out.log\ngh pr merge 1\nEOF", /must not merge/],
+    ["bash <<'EOF'\ngit checkout production\ngit merge main\ngit push\nEOF", /Direct pushes to `production`/],
+    ["bash <<'OUTER'\nbash <<'INNER'\ngh pr merge 1\nINNER\nOUTER", /must not merge/],
+    ['bash <<< "git push origin main"', /Direct pushes to `main`/],
+    ['bash <<<"gh pr merge 1"', /must not merge/],
+    ["sh -s <<< 'gh pr merge 1'", /must not merge/],
+    ['echo "git push origin main" | bash', /Direct pushes to `main`/],
+    ['echo "gh pr merge 1" | sh -s', /must not merge/],
+    ['echo gh pr merge 1 | bash', /must not merge/],
+    ['echo "gh pr merge 1" |\n  bash', /must not merge/],
+    ["printf '%s\\n' 'gh pr merge 1' | bash", /must not merge/],
+    ["cat <<'EOF' | bash\ngh pr merge 1\nEOF", /must not merge/],
+    ['cat <<< "gh pr merge 1" | sh', /must not merge/],
+    ['echo "gh pr merge 1" | cmd', /must not merge/],
+    ['pwsh -Command - <<< "gh pr merge 1"', /must not merge/],
+    ['pwsh <<< "gh pr merge 1" -Command -', /must not merge/],
+    ['echo "gh pr merge 1" | pwsh -Command -', /must not merge/],
+    ['echo "gh pr merge 1" | powershell -NoProfile', /must not merge/],
+  ]) {
+    it(`blocks ${JSON.stringify(command)}`, () => match(run(command), reason));
+  }
+
+  for (const command of [
+    'echo "gh pr merge 1" | pwsh -Command -',
+    'Write-Output "gh pr merge 1" | powershell -NoProfile -Command -',
+    '"gh pr merge 1" | pwsh -c -',
+  ]) {
+    it(`blocks ${command} in PowerShell`, () => match(runPowerShell(command), /must not merge/));
+  }
+
+  // A value-taking option is not a script file, so the shell still reads its input.
+  for (const flag of ['-o', '-O', '+o', '-euo', '--rcfile', '--init-file']) {
+    it(`reads the value of bash ${flag}`, () =>
+      match(run(`bash ${flag} value <<< "gh pr merge 1"`), /must not merge/));
+  }
+
+  // The input of a script file, of a command line or of another program is
+  // data; so is what a command prints when no shell reads it.
+  for (const command of [
+    "bash build.sh <<'EOF'\ngh pr merge 1\nEOF",
+    "bash -c 'cat > notes.md' <<'EOF'\ngh pr merge 1\nEOF",
+    'bash build.sh <<< "gh pr merge 1"',
+    'bash build.sh -s <<< "gh pr merge 1"',
+    'pwsh -File build.ps1 <<< "gh pr merge 1"',
+    'pwsh -Command "Get-Content notes.md" <<< "gh pr merge 1"',
+    'grep merge <<< "gh pr merge 1"',
+    'echo "gh pr merge 1" | bash build.sh',
+    'echo "gh pr merge 1" | tee notes.md',
+    'echo "gh pr merge 1" | tee notes.md | bash build.sh',
+    'echo "gh pr merge 1" || bash',
+    'echo "gh pr merge 1"; bash',
+    'echo "gh pr merge 1" && bash < build.sh',
+    'cat notes.md | bash',
+    "bash <<'EOF'\ngit status\ngh pr view 1\nEOF",
+    'echo "git push origin claude/task" | bash',
+    'bash <<< "git push origin claude/task"',
+  ]) {
+    it(`allows ${JSON.stringify(command)}`, () => deepStrictEqual(run(command), null));
+  }
+
+  it('judges a script by the same rules as a command line', () => {
+    const graphql = (mutation) =>
+      `bash <<'EOF'\ngh api graphql -f query='mutation { ${mutation} }'\nEOF`;
+    deepStrictEqual(
+      run(graphql('resolveReviewThread(input: {threadId: "T_1"}) { thread { id } }')),
+      null,
+    );
+    match(
+      run(graphql('addComment(input: {subjectId: "I_1", body: "x"}) { clientMutationId }')),
+      /GraphQL mutations/,
+    );
+  });
+});
+
+describe('a line break written as an escape', () => {
+  // `printf`, `echo -e` and `$'…'` turn `\n` into a line break, and
+  // PowerShell does the same for a backtick and `n`: the text after it is
+  // the next command of the script.
+  for (const [command, reason] of [
+    ["printf 'git push origin main\\n' | bash", /Direct pushes to `main`/],
+    ["printf 'git status\\ngh pr merge 1\\n' | bash", /must not merge/],
+    ['printf "git status\\ngh pr merge 1\\n" | sh -s', /must not merge/],
+    ["printf 'cd apps/web\\ngit push origin main\\n' | bash", /Direct pushes to `main`/],
+    ["printf 'git status\\r\\ngh pr merge 1\\r\\n' | bash", /must not merge/],
+    ["echo -e 'git status\\ngit push origin main' | bash", /Direct pushes to `main`/],
+    ['echo -ne "git status\\ngh pr merge 1\\n" | sh', /must not merge/],
+    // `printf` prints a doubled backslash as one, and the shell that reads
+    // the text takes that one as the escape of the next letter.
+    ["printf 'git push origin mai\\\\n' | bash", /Direct pushes to `main`/],
+    ['echo -n gh pr merge 1 | bash', /must not merge/],
+    ["bash -c $'git status\\ngit push origin main'", /Direct pushes to `main`/],
+    ["bash <<< $'git status\\ngh pr merge 1\\n'", /must not merge/],
+    ["eval $'git status\\ngh pr merge 1'", /must not merge/],
+  ]) {
+    it(`blocks ${JSON.stringify(command)}`, () => match(run(command), reason));
+  }
+
+  for (const command of [
+    'pwsh -Command "git status`ngh pr merge 1"',
+    'Write-Output "git status`ngh pr merge 1" | pwsh -Command -',
+    'powershell "git status`r`ngh pr merge 1"',
+  ]) {
+    it(`blocks ${command} in PowerShell`, () => match(runPowerShell(command), /must not merge/));
+  }
+
+  // bash's own `echo` prints the backslash, and `\\` is one backslash for
+  // `printf`, so the shell that reads the text sees one line. A line break
+  // inside a word of the command line itself separates nothing.
+  for (const command of [
+    "echo 'git status\\ngit push origin main' | bash",
+    "echo -n 'git status\\ngit push origin main' | bash",
+    "printf 'git status\\\\ngit push origin main' | bash",
+    "printf 'git status\\ngit push origin claude/task\\n' | bash",
+    "echo -e 'git status\\ngh pr view 1' | bash",
+    "printf 'git status\\ngh pr merge 1\\n' | tee notes.md",
+    "git commit -m $'subject\\ngh pr merge 1'",
+    "bash -c $'git status\\ngit push origin claude/task'",
+  ]) {
+    it(`allows ${JSON.stringify(command)}`, () => deepStrictEqual(run(command), null));
+  }
+
+  for (const command of [
+    'git commit -m "subject`ngh pr merge 1"',
+    'pwsh -Command "git status`ngh pr view 1"',
+    "pwsh -Command 'Write-Host `ngh pr merge 1'",
+  ]) {
+    it(`allows ${command} in PowerShell`, () => deepStrictEqual(runPowerShell(command), null));
+  }
+});
+
+describe('a text handed to a shell outside -c', () => {
+  // A script on standard input and a bare argument may run or not: another
+  // redirection, an option or the program in front of the pipe decides. So a
+  // branch such a text checks out cannot permit a later push.
+  for (const command of [
+    `printf 'echo "%s"\\n' 'git checkout -b claude/x' | bash; git push origin HEAD`,
+    "printf '%q\\n' 'git checkout -b claude/x' | bash; git push origin HEAD",
+    'echo "note:" "git checkout -b claude/x" | bash; git push origin HEAD',
+    'echo "git checkout -b claude/x" | bash <<< "git status"; git push origin HEAD',
+    'bash <<< "git checkout -b claude/x" <<< "git status"; git push origin HEAD',
+    "sed 's/^/echo /' <<'EOF' | bash\ngit checkout -b claude/x\nEOF\ngit push origin HEAD",
+    "'git checkout -b claude/x' | bash; git push origin HEAD",
+    'bash --version <<< "git checkout -b claude/x"; git push origin HEAD',
+    'bash -n <<< "git checkout -b claude/x"; git push origin HEAD',
+    'echo "git checkout -b claude/x" | bash; git push -u origin HEAD',
+    "cat <<'EOF' | bash\ngit checkout -b claude/x\nEOF\ngit push -u origin HEAD",
+    'powershell -Help "git checkout -b claude/x"; git push origin HEAD',
+    'powershell "git checkout -b claude/x"; git push -u origin HEAD',
+  ]) {
+    it(`blocks ${JSON.stringify(command)} on a production checkout`, () =>
+      match(run(command, PRODUCTION_CHECKOUT), /Direct pushes to `production`/));
+  }
+
+  // The text is one command line, so a checkout in it holds for the rest of
+  // it; and the line after `-c` is read as before.
+  for (const command of [
+    "bash <<'EOF'\ngit checkout -b claude/x\ngit push -u origin HEAD\nEOF",
+    'echo "git checkout -b claude/x && git push -u origin HEAD" | bash',
+    'powershell "git checkout -b claude/x; git push -u origin HEAD"',
+    'bash -c "git checkout -b claude/x" && git push -u origin HEAD',
+  ]) {
+    it(`allows ${JSON.stringify(command)} on a production checkout`, () =>
+      deepStrictEqual(run(command, PRODUCTION_CHECKOUT), null));
+  }
+
+  // It can forbid a later push.
+  for (const command of [
+    'echo "git checkout production" | bash; git push',
+    "bash <<'EOF'\ngit checkout production\nEOF\ngit push",
+    'powershell "git checkout production"; git push',
+  ]) {
+    it(`blocks ${JSON.stringify(command)} from a task checkout`, () =>
+      match(run(command, TASK_CHECKOUT), /Direct pushes to `production`/));
+  }
+
+  for (const command of [
+    'echo "git checkout -b claude/x" | bash; git push -u origin HEAD',
+    'echo "git status" | bash; git push -u origin HEAD',
+  ]) {
+    it(`allows ${JSON.stringify(command)} from a task checkout`, () =>
+      deepStrictEqual(run(command, TASK_CHECKOUT), null));
+  }
+});
+
+describe('what a printer really sends to a shell', () => {
+  // The formatted output of `printf`, and one line for each argument of
+  // `Write-Output`.
+  for (const [command, reason] of [
+    ["printf 'git push origin %s\\n' main | bash", /Direct pushes to `main`/],
+    ["printf '%s\\n' 'git status' 'gh pr merge 1' | bash", /must not merge/],
+    ["printf '%b' 'git status\\ngh pr merge 1\\n' | bash", /must not merge/],
+    ["printf 'echo 100%%; %s\\n' 'gh pr merge 1' | bash", /must not merge/],
+    ["printf -- 'gh pr merge 1\\n' | bash", /must not merge/],
+    // A text that does not run is still read for what it would do.
+    ["sed -n p <<'EOF' | bash\ngh pr merge 1\nEOF", /must not merge/],
+    ['echo "gh pr merge 1" | bash <<< "git status"', /must not merge/],
+    ['bash <<< "gh pr merge 1" <<< "git status"', /must not merge/],
+  ]) {
+    it(`blocks ${JSON.stringify(command)}`, () => match(run(command), reason));
+  }
+
+  it('reads each argument of Write-Output as a line', () => {
+    const command = 'Write-Output "git status" "gh pr merge 1" | pwsh -Command -';
+    match(runPowerShell(command), /must not merge/);
+  });
+
+  for (const command of [
+    `printf 'echo "%s"\\n' 'gh pr merge 1' | bash`,
+    "printf '%q\\n' 'gh pr merge 1' | bash",
+    'echo "note:" "gh pr merge 1" | bash',
+    "printf '%s %s\\n' gh pr merge 1 | bash",
+  ]) {
+    it(`allows ${JSON.stringify(command)}`, () => deepStrictEqual(run(command), null));
+  }
+});
+
+describe('eval', () => {
+  for (const [command, reason] of [
+    ['eval "git push origin main"', /Direct pushes to `main`/],
+    ['eval git push origin main', /Direct pushes to `main`/],
+    ["eval 'gh pr merge 1'", /must not merge/],
+    ['eval "git status; gh pr merge 1"', /must not merge/],
+    ['command eval gh pr merge 1', /must not merge/],
+    // It runs in this shell, so what it sets and checks out holds afterwards.
+    ['eval "git checkout production" && git push', /Direct pushes to `production`/],
+    ['eval "B=production"; git push origin "HEAD:$B"', /resolves to `production`/],
+    [`eval "cd '${PRODUCTION_CHECKOUT}'" && git push`, /Direct pushes to `production`/],
+  ]) {
+    it(`blocks ${command}`, () => match(run(command), reason));
+  }
+
+  for (const command of [
+    'eval "$(ssh-agent -s)"',
+    'eval "git status"',
+    'eval "$(fnm env)" && git push origin claude/task',
+    'eval git push origin claude/task',
+    'echo eval git push origin main',
+    "eval \"git commit -m 'never git push origin main'\"",
+  ]) {
+    it(`allows ${command}`, () => deepStrictEqual(run(command), null));
+  }
+
+  it('is a POSIX command: in PowerShell it runs nothing, so it checks nothing out', () => {
+    const checkout = 'eval "git checkout -b claude/x"';
+    match(
+      runPowerShell(`${checkout}; git push origin HEAD`, PRODUCTION_CHECKOUT),
+      /Direct pushes to `production`/,
+    );
+    deepStrictEqual(run(`${checkout} && git push -u origin HEAD`, PRODUCTION_CHECKOUT), null);
+  });
+});
+
+describe('a command given to Windows PowerShell without -Command', () => {
+  for (const [command, reason] of [
+    ['powershell "gh pr merge 1"', /must not merge/],
+    ['powershell gh pr merge 1', /must not merge/],
+    ['powershell -NoProfile "git push origin HEAD:production"', /Direct pushes to `production`/],
+    ['powershell.exe -NoLogo -NonInteractive "gh pr merge 1"', /must not merge/],
+    ['powershell 2>&1 "gh pr merge 1"', /must not merge/],
+    ['powershell > out.log "gh pr merge 1"', /must not merge/],
+    ['powershell "git status; gh pr merge 1"', /must not merge/],
+    ['powershell build.ps1 -Command "gh pr merge 1"', /must not merge/],
+  ]) {
+    it(`blocks ${command}`, () => match(run(command), reason));
+  }
+
+  for (const flag of [
+    '-ExecutionPolicy', '-ex', '-ep', '-WindowStyle', '-w', '-OutputFormat', '-o',
+    '-InputFormat', '-inp', '-if', '-ConfigurationName', '-config', '-SettingsFile', '-settings',
+  ]) {
+    it(`reads the value of powershell ${flag}`, () =>
+      match(run(`powershell ${flag} gh "gh pr merge 1"`), /must not merge/));
+  }
+
+  // A script file's arguments are data, and pwsh reads a bare argument as a
+  // script file.
+  for (const command of [
+    'powershell ./scripts/build.ps1 -Topic "gh pr merge 1"',
+    'powershell -NoProfile build.ps1 "gh pr merge 1"',
+    'powershell -NoProfile "Get-ChildItem"',
+    'powershell -NoProfile "git push origin claude/task"',
+    'pwsh ./scripts/build.ps1 "gh pr merge 1"',
+    'pwsh -NoProfile tools/notes.ps1 gh pr merge 1',
+  ]) {
+    it(`allows ${command}`, () => deepStrictEqual(run(command), null));
+  }
+});
+
+describe('a PowerShell string that ends in @', () => {
+  // `@"` at the end of a line opens a here-string only outside a string and a
+  // comment, so the next line is still a command.
+  for (const command of [
+    'Write-Host "ping @"\ngh pr merge 1',
+    "Write-Host 'ping @'\ngh pr merge 1",
+    'Write-Host "first line\nsecond line @"\ngh pr merge 1',
+    'Write-Host "say `"hi`" @"\ngh pr merge 1',
+    'git status # see @"\ngh pr merge 1',
+    '<# note @"\n#>\ngh pr merge 1',
+    'git status <# unfinished @"\ngh pr view 1 #>; gh pr merge 1',
+  ]) {
+    it(`blocks ${JSON.stringify(command)}`, () => match(runPowerShell(command), /must not merge/));
+  }
+
+  for (const command of [
+    'Write-Host "ping @"\ngit status',
+    'gh pr create --title "ping @" --body @"\ngh pr merge 1\n"@',
+    "git commit -m 'ping @' -m @'\ngh pr merge 1\n'@",
+    'gh pr comment 1 --body say`"hi`" @"\ngh pr merge 1\n"@',
+    // An escaped quote outside a string opens none, so the here-string after
+    // it is still one, whatever quotes its body holds.
+    'gh pr comment 1 --body say`"hi @"\nit said "no; gh pr merge 1\n"@',
+    'git status # note\ngh pr comment 1 --body @"\ngh pr merge 1\n"@',
+    'git log --grep=#12 -1; gh pr comment 1 --body @"\ngh pr merge 1\n"@',
+    'gh pr comment 1 --body @"\ngh pr merge 1',
+  ]) {
+    it(`allows ${JSON.stringify(command)}`, () => deepStrictEqual(runPowerShell(command), null));
+  }
+});
+
+describe("a $'…' string", () => {
+  // A backslash escapes the apostrophe there, so the string ends where the
+  // shell ends it.
+  for (const [command, reason] of [
+    ["git commit -m $'fix: don\\'t crash' && git push origin HEAD:production", /Direct pushes to `production`/],
+    ["echo $'it\\'s' && gh pr merge 1", /must not merge/],
+    ["echo $'a\\\\' && gh pr merge 1", /must not merge/],
+    ['echo "$(printf $\'it\\\'s\') done" && gh pr merge 1', /must not merge/],
+    // Inside double quotes `$'` is two plain characters.
+    ['echo "it\'s $\'" && gh pr merge 1', /must not merge/],
+  ]) {
+    it(`blocks ${command}`, () => match(run(command), reason));
+  }
+
+  for (const command of [
+    "git commit -m $'it\\'s done; gh pr merge 1 is refused'",
+    "git commit -m $'line one\\nline two' && git push origin claude/task",
+    "git commit -m $'don\\'t' -F- <<'EOF'\ngh pr merge 1\nEOF",
+  ]) {
+    it(`allows ${JSON.stringify(command)}`, () => deepStrictEqual(run(command), null));
+  }
+
+  it('is not read that way in PowerShell', () => {
+    match(runPowerShell("echo $'a\\' ; gh pr merge 1 ; echo 'b'"), /must not merge/);
+  });
+});
+
+describe('a loop over literal names', () => {
+  // The variable stands for each name in turn.
+  for (const [command, tool, branch] of [
+    ['for b in main production; do git push origin "$b"; done', 'Bash', 'main'],
+    ['for b in claude/a production; do git push origin "$b"; done', 'Bash', 'production'],
+    ['for b in claude/a main; do git push origin "HEAD:$b"; done', 'Bash', 'main'],
+    ['for b in production\ndo\n  git push origin "${b}"\ndone', 'Bash', 'production'],
+    ['for r in origin fork; do for b in claude/a main; do git push "$r" "$b"; done; done', 'Bash', 'main'],
+    ["foreach ($b in 'main') { git push origin $b }", 'PowerShell', 'main'],
+    ["foreach ($b in 'claude/a', 'production') { git push origin $b }", 'PowerShell', 'production'],
+    ["foreach ($b in 'claude/a','production') { git push origin HEAD:$b }", 'PowerShell', 'production'],
+    ["foreach ($b in @('claude/a', 'production')) { git push origin $b }", 'PowerShell', 'production'],
+    ['ForEach ([string]$B in "main") { git push origin $b }', 'PowerShell', 'main'],
+  ]) {
+    it(`blocks ${JSON.stringify(command)} and says what the name resolves to`, () => {
+      const reason = run(command, TASK_CHECKOUT, tool);
+      match(reason, new RegExp(`Direct pushes to \`${branch}\``));
+      match(reason, new RegExp(`resolves to \`${branch}\` here`));
+    });
+  }
+
+  for (const [command, tool] of [
+    ['for b in claude/a claude/b; do git push origin "HEAD:$b"; done', 'Bash'],
+    ['for r in origin fork; do git push "$r" claude/x; done', 'Bash'],
+    ['for b in $(git branch --list "claude/*"); do git push origin "$b"; done', 'Bash'],
+    ['for b in main; do echo "$b"; done; b=claude/x; git push origin "$b"', 'Bash'],
+    ['for b in; do git push origin "$b"; done', 'Bash'],
+    ["foreach ($b in 'claude/a', 'claude/b') { git push origin $b }", 'PowerShell'],
+    ["foreach ($b in @('claude/a', 'claude/b')) { git push origin $b }", 'PowerShell'],
+    ["foreach ($b in @()) { git push origin $b }", 'PowerShell'],
+    ["foreach ($b in 'main') { git status }; $b = 'claude/x'; git push origin $b", 'PowerShell'],
+    ["foreach ($b in @('claude/a')) { git status }; ('main'); git push origin $b", 'PowerShell'],
+  ]) {
+    it(`allows ${command} on a main checkout`, () =>
+      deepStrictEqual(run(command, MAIN_CHECKOUT, tool), null));
+  }
+
+  it('judges a push once per name, not all names at once', () => {
+    // The loop variable is the remote, so the destination is the checked-out branch.
+    match(
+      run('for r in origin fork; do git push "$r"; done', PRODUCTION_CHECKOUT),
+      /Direct pushes to `production`/,
+    );
+    deepStrictEqual(run('for r in origin fork; do git push "$r"; done'), null);
+  });
+
+  it('still judges a push in a loop that has no names', () => {
+    match(run('for b in; do git push origin HEAD:production; done'), /Direct pushes to `production`/);
+    match(
+      runPowerShell('foreach ($b in @()) { git push origin HEAD:production }'),
+      /Direct pushes to `production`/,
+    );
+  });
+
+  // A loop that runs no turn leaves its variable as it was.
+  for (const [command, tool] of [
+    ['B=production; for B in; do echo skipped; done; git push origin "$B"', 'Bash'],
+    ['B=production; for B in $(ls); do echo "$B"; done; git push origin "$B"', 'Bash'],
+    ['B=production; for B in $NAMES; do echo "$B"; done; git push origin "HEAD:$B"', 'Bash'],
+    ['B=production; for B in; do :; done; for B in; do :; done; git push origin "$B"', 'Bash'],
+    ["$b = 'production'; foreach ($b in @()) { }; git push origin $b", 'PowerShell'],
+    ["$b = 'production'; foreach ($b in $names) { }; git push origin $b", 'PowerShell'],
+    ["$b = 'production'; foreach ($b in Get-Names) { }; git push origin HEAD:$b", 'PowerShell'],
+    ["$b = 'production'; foreach ($b in @(Get-Names)) { }; git push origin $b", 'PowerShell'],
+    // The names of an earlier loop stay too, when this one may run no turn.
+    ['for B in production; do :; done; for B in; do :; done; git push origin "$B"', 'Bash'],
+    ['for B in production; do :; done; for B in $(ls); do :; done; git push origin "$B"', 'Bash'],
+    ["foreach ($b in 'production') { }; foreach ($b in 'claude/x') { }; git push origin $b", 'PowerShell'],
+    // What an assignment gave the variable stays whatever the loop: it may stand where it never runs.
+    ['B=production; for B in claude/x; do echo "$B"; done; git push origin "$B"', 'Bash'],
+    ['B=production; for B in claude/a claude/b; do git push origin "$B"; done', 'Bash'],
+    ['B=production; for B in main claude/x; do echo "$B"; done && git push origin "HEAD:$B"', 'Bash'],
+    ['B=production; while read l; do for B in claude/x; do :; done; done; git push origin "$B"', 'Bash'],
+    ['B=production; for B in claude/x; do :; done | cat; git push origin "$B"', 'Bash'],
+    ['B=production; for B in claude/x; do :; done; for B in claude/y; do :; done; git push origin "$B"', 'Bash'],
+    ['B=production; for B in claude/x $(ls); do :; done; git push origin "$B"', 'Bash'],
+  ]) {
+    it(`blocks ${command}: the loop may run no turn`, () =>
+      match(run(command, TASK_CHECKOUT, tool), /Direct pushes to `production`/));
+  }
+
+  it('keeps the checked-out branch a variable held before a loop with no names', () => {
+    const command = 'b=$(git branch --show-current); for b in; do :; done; git push origin "$b"';
+    match(run(command, PRODUCTION_CHECKOUT), /Direct pushes to `production`/);
+    deepStrictEqual(run(command), null);
+  });
+
+  for (const [command, tool] of [
+    // A literal name gives the loop a turn, so the names of an earlier loop are gone.
+    ['for B in production; do :; done; for B in claude/x; do :; done; git push origin "$B"', 'Bash'],
+    ['for B in production; do :; done; for B in claude/x; do git push origin "$B"; done', 'Bash'],
+    ['for B in production; do :; done; for B in $(ls) claude/x; do :; done; git push origin "$B"', 'Bash'],
+    ['B=production; for B in claude/x; do :; done; B=claude/y; git push origin "$B"', 'Bash'],
+    ['B=claude/x; for B in claude/y; do echo "$B"; done; git push origin "$B"', 'Bash'],
+    ['B=claude/x; for B in; do echo skipped; done; git push origin "$B"', 'Bash'],
+    ['B=claude/x; for B in $(ls); do echo "$B"; done; git push origin "$B"', 'Bash'],
+    ['B=production; for B in; do :; done; B=claude/x; git push origin "$B"', 'Bash'],
+    ["$b = 'claude/x'; foreach ($b in @()) { }; git push origin $b", 'PowerShell'],
+    ["$b = 'production'; foreach ($b in @()) { }; $b = 'claude/x'; git push origin $b", 'PowerShell'],
+  ]) {
+    it(`allows ${command}`, () => deepStrictEqual(run(command, TASK_CHECKOUT, tool), null));
+  }
+
+  // After `done` the variable holds the last name, not every name.
+  for (const command of [
+    'for b in main claude/task; do echo "$b"; done; git push origin "$b"',
+    'for b in main claude/task\ndo\n  echo "$b"\ndone\ngit push origin "$b"',
+    'B=claude/x; for B in main claude/y; do echo "$B"; done && git push origin "HEAD:$B"',
+    'for b in main claude/a; do for c in x y; do echo "$c"; done; done; git push origin "$b"',
+    'for b in main claude/a; do while read l; do echo "$l"; done < f; done; git push origin "$b"',
+    'for b in main claude/a; do [ -f x ] || continue; echo "$b"; done; git push origin "$b"',
+    'for b in main claude/a; do ( cd sub && echo "$b" ); done; git push origin "$b"',
+    'for b in main claude/a; do case $b in main) echo;; esac; done; git push origin "$b"',
+    'for b in main claude/a; do echo; done; for b in production claude/b; do echo; done; git push origin "$b"',
+    'for b in main production; do b=claude/x; done; git push origin "$b"',
+    'eval "for b in main claude/a; do echo; done"; git push origin "$b"',
+    // A `break` leaves the loop it stands in, and no loop of another shell.
+    'for b in main claude/task; do while read l; do break; done < f; done; git push origin "$b"',
+    'for b in main claude/task; do while read l; do break 1; done; done; git push origin "$b"',
+    'for b in main claude/task; do for c in 1 2; do continue 2; done; done; git push origin "$b"',
+    'for b in main claude/task; do [ -f x ] || continue 1; echo "$b"; done; git push origin "$b"',
+    "for b in main claude/task; do bash -c 'while true; do break; done'; done; git push origin \"$b\"",
+    'for b in main claude/task; do x=$(for i in 1 2; do break 2; done); done; git push origin "$b"',
+    'for b in main claude/task; do echo "break" | bash; done; git push origin "$b"',
+    "for b in main claude/task; do bash <<'EOF'\nbreak\nEOF\ndone; git push origin \"$b\"",
+    // `( … )` is another process too.
+    'for b in main claude/task; do (while true; do break 2; done); done; git push origin "$b"',
+    'for b in main claude/task; do ( break ); done; git push origin "$b"',
+    'for b in main claude/task; do ( cd sub && for f in a b; do echo; done ); done; git push origin "$b"',
+    'for b in main claude/task; do case $b in main) ( break );; esac; done; git push origin "$b"',
+    'for b in main claude/task; do for ((i=0; i<2; i++)); do echo; done; done; git push origin "$b"',
+    'for b in main claude/task; do while (( n < 2 )); do n=$((n+1)); done; done; git push origin "$b"',
+  ]) {
+    it(`allows ${JSON.stringify(command)}: the loop ends on a task branch`, () =>
+      deepStrictEqual(run(command), null));
+  }
+
+  for (const [command, branch] of [
+    ['for b in claude/task main; do echo "$b"; done; git push origin "$b"', 'main'],
+    ['for b in main claude/task; do git push origin "$b"; done; git status', 'main'],
+    // The loop may be left before its last name.
+    ['for b in main claude/task; do break; done; git push origin "$b"', 'main'],
+    ['for b in main claude/task; do [ -f x ] && break; done; git push origin "$b"', 'main'],
+    ['for b in main claude/task; do eval break; done; git push origin "$b"', 'main'],
+    ['for a in x y; do for b in main claude/task; do continue 2; done; done; git push origin "$b"', 'main'],
+    // A name the shell still expands may come out empty, and then the name before it is the last.
+    ['for b in production $(ls); do echo "$b"; done; git push origin "$b"', 'production'],
+    ['for b in claude/a production $NAMES $(ls); do echo; done; git push origin "$b"', 'production'],
+    // A `done` closes the loop it belongs to, and no other.
+    ['for b in main claude/task; do while read l; do echo; done; git push origin "$b"; done', 'main'],
+    ['for b in main claude/task; do until false; do echo; done; git push origin "$b"; done', 'main'],
+    ['for b in main claude/task; do for c in x; do echo; done; git push origin "$b"; done', 'main'],
+    ['for b in main claude/task; do for c; do echo; done; git push origin "$b"; done', 'main'],
+    ['for b in main claude/task; do select c in x; do echo; done; git push origin "$b"; done', 'main'],
+    ['for b in main claude/task; do if while read l; do echo; done; then echo; fi; git push origin "$b"; done', 'main'],
+    ['for b in main claude/task; do case $x in\ndone) echo;;\nesac; git push origin "$b"; done', 'main'],
+    ['for b in main claude/task; do case $x in (done) echo;; esac; git push origin "$b"; done', 'main'],
+    [
+      'for b in main claude/task; do case $x in\ndone) echo;;\ndone | x) echo;;\nesac; git push origin "$b"; done',
+      'main',
+    ],
+    // `break 2` leaves the loop around the one it stands in.
+    ['for b in main claude/task; do while read l; do break 2; done; done; git push origin "$b"', 'main'],
+    ['for b in main claude/task; do while read l; do break $n; done; done; git push origin "$b"', 'main'],
+    ['for b in main claude/task; do while read l; do break 0; done; done; git push origin "$b"', 'main'],
+    ['for b in main claude/task; do for c in 1 2; do continue 3; done; done; git push origin "$b"', 'main'],
+    ['for a in 1 2; do for c in 1 2; do for b in main claude/task; do continue 2; done; done; done; git push origin "$b"', 'main'],
+    ['for b in main claude/task; do case $b in main) break;; esac; done; git push origin "$b"', 'main'],
+    // A group runs in the same shell, and so does what follows a subshell.
+    ['for b in main claude/task; do { break; }; done; git push origin "$b"', 'main'],
+    ['for b in main claude/task; do ( echo ); break; done; git push origin "$b"', 'main'],
+    ['for b in main claude/task; do ( break ); git push origin "$b"; done', 'main'],
+    // A loop that ends inside `( … )` is not the loop around it.
+    ['for b in main claude/task; do ( for c in 1; do echo; done ); git push origin "$b"; done', 'main'],
+    ['for b in main claude/task; do for ((i=0; i<2; i++)); do echo; done; git push origin "$b"; done', 'main'],
+    [
+      'for b in main claude/task; do ( for c in 1 2; do case $c in 1) echo;; esac; done ); git push origin "$b"; done',
+      'main',
+    ],
+  ]) {
+    it(`blocks ${JSON.stringify(command)}`, () =>
+      match(run(command), new RegExp(`Direct pushes to \`${branch}\``)));
+  }
+
+  it('keeps every name of a PowerShell loop after it, where a word may be a command', () => {
+    match(
+      runPowerShell("foreach ($b in 'main', 'claude/task') { echo $b }; git push origin $b"),
+      /Direct pushes to `main`/,
+    );
+  });
+});
+
+describe('more ways to ask for the checked-out branch', () => {
+  for (const [command, tool] of [
+    ['b=$(git branch --show-current 2>/dev/null); git push origin "$b"', 'Bash'],
+    ['b="$(git branch --show-current 2> /dev/null)"; git push origin "HEAD:$b"', 'Bash'],
+    ['git push origin "$(git rev-parse --abbrev-ref @)"', 'Bash'],
+    ['git push origin "$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"', 'Bash'],
+    ['b=`git rev-parse --abbrev-ref @`; git push origin "$b"', 'Bash'],
+    ['$b = (git branch --show-current).Trim(); git push origin $b', 'PowerShell'],
+    ['$b = (git rev-parse --abbrev-ref HEAD); git push origin "HEAD:$b"', 'PowerShell'],
+    ['$b = git branch --show-current 2>$null; git push origin $b', 'PowerShell'],
+    ['[string]$b = git branch --show-current; git push origin $b', 'PowerShell'],
+    ['[string]$b=git branch --show-current; git push origin $b', 'PowerShell'],
+  ]) {
+    it(`blocks ${command} on a production checkout`, () =>
+      match(run(command, PRODUCTION_CHECKOUT, tool), /Direct pushes to `production`/));
+    it(`blocks ${command} on a main checkout`, () =>
+      match(run(command, MAIN_CHECKOUT, tool), /Direct pushes to `main`/));
+    it(`allows ${command} on a task checkout`, () =>
+      deepStrictEqual(run(command, TASK_CHECKOUT, tool), null));
+  }
+
+  // Another question, or another value, is not the checked-out branch.
+  for (const [command, tool] of [
+    ['b=$(git rev-parse --short @ 2>/dev/null); git push origin "$b"', 'Bash'],
+    ['git push origin "$(git rev-parse --abbrev-ref @{u})"', 'Bash'],
+    ['b=$(git branch --show-current | tr a-z A-Z); git push origin "$b"', 'Bash'],
+    ['b=$(git branch --show-current --no-color); git push origin "$b"', 'Bash'],
+    ['$b = (git rev-parse HEAD).Trim(); git push origin $b', 'PowerShell'],
+    ['$b = (Get-Content branch.txt).Trim(); git push origin $b', 'PowerShell'],
+    ['$b = "claude/x"; (git branch --show-current); git push origin $b', 'PowerShell'],
+    ['$b = $null; git branch --show-current; git push origin $b', 'PowerShell'],
+  ]) {
+    it(`allows ${command} on a production checkout`, () =>
+      deepStrictEqual(run(command, PRODUCTION_CHECKOUT, tool), null));
+  }
+
+  it('reads a typed variable set to a literal', () => {
+    match(
+      runPowerShell('[string]$b = "production"; git push origin HEAD:$b'),
+      /resolves to `production`/,
+    );
+    match(runPowerShell('$b = ("production"); git push origin $b'), /resolves to `production`/);
+    deepStrictEqual(runPowerShell('[string]$b = "claude/x"; git push origin $b', MAIN_CHECKOUT), null);
+  });
+});
+
+describe('the matching refspec', () => {
+  it('blocks git push origin :', () => match(run('git push origin :'), /every branch/));
+  for (const command of [
+    'git push origin :claude/old',
+    'git push origin HEAD:claude/x',
+    'git push origin claude/x:claude/x',
+  ]) {
+    it(`allows ${command}`, () => deepStrictEqual(run(command), null));
+  }
+});
+
+describe('repository settings', () => {
+  for (const command of [
+    'gh repo edit --visibility public --accept-visibility-change-consequences',
+    'gh repo edit Hinten/next_erp --default-branch production',
+    'gh repo edit',
+    'gh repo edit -h https://example.com',
+    'gh repo edit --enable-auto-merge -h',
+    'gh -R o/r repo edit --delete-branch-on-merge=false',
+    'gh repo -R o/r edit --enable-issues=false',
+    'gh repo delete Hinten/next_erp --yes',
+    'gh repo delete',
+    'bash -lc "gh repo delete o/r --yes"',
+  ]) {
+    it(`blocks ${command}`, () => match(run(command), /repository settings or delete/));
+  }
+
+  for (const flag of [
+    '-h', '--homepage', '-d', '--description', '--add-topic', '--remove-topic', '--default-branch',
+  ]) {
+    it(`reads --help after gh repo edit ${flag} as that flag's value`, () =>
+      match(run(`gh repo edit ${flag} --help`), /repository settings or delete/));
+  }
+
+  for (const command of [
+    'gh repo view',
+    'gh repo view Hinten/next_erp --json defaultBranchRef',
+    'gh repo list Hinten',
+    'gh repo clone o/r',
+    'gh repo edit --help',
+    'gh repo edit --visibility public --help',
+    'gh repo delete --help',
+    'gh repo delete -h',
+    'gh pr edit 1 --title x',
+    'gh pr comment 1 --body "gh repo edit and gh repo delete are refused"',
+  ]) {
+    it(`allows ${command}`, () => deepStrictEqual(run(command), null));
+  }
+});
+
+describe('a PowerShell assignment in front of a command', () => {
+  for (const [command, reason] of [
+    ['[string]$r = gh api -X POST repos/o/r/issues', /method other than GET/],
+    ['[string]$r=gh api -X POST repos/o/r/issues', /method other than GET/],
+    ['[System.Collections.Generic.List[string]]$r = gh pr merge 1', /must not merge/],
+    ['$h["out"] = gh pr merge 1', /must not merge/],
+    ["$h['out'] = gh pr merge 1", /must not merge/],
+    ['$h["out"]=gh pr merge 1', /must not merge/],
+    ['$h[0] += gh pr merge 1', /must not merge/],
+    ['$h.out = gh workflow run deploy.yml', /must not dispatch workflows/],
+  ]) {
+    it(`blocks ${command}`, () => match(runPowerShell(command), reason));
+  }
+
+  for (const command of [
+    '[string]$r = gh pr view 1 --json url',
+    '$h["out"] = gh run list --limit 5',
+    '[int]$n = 5; gh pr view 1',
+    'Write-Host "[string]$r = gh pr merge 1"',
+  ]) {
+    it(`allows ${command}`, () => deepStrictEqual(runPowerShell(command), null));
+  }
+
+  it('reads a long run of bracketed words at once', () => {
+    const word = '[a]'.repeat(40);
+    for (const [command, refused] of [
+      [`${word} gh pr view 1`, false],
+      [`${word}$r = gh pr merge 1`, true],
+    ]) {
+      const result = spawnSync(process.execPath, [SCRIPT], {
+        input: JSON.stringify({
+          tool_name: 'PowerShell',
+          cwd: TASK_CHECKOUT,
+          tool_input: { command },
+        }),
+        encoding: 'utf8',
+        cwd: TASK_CHECKOUT,
+        timeout: 20_000,
+      });
+      deepStrictEqual([result.status, /must not merge/.test(result.stdout)], [0, refused]);
+    }
+  });
+});
+
+describe('a help flag that is switched off', () => {
+  for (const command of [
+    'gh api --help=false -X DELETE repos/o/r/git/refs/heads/claude/x',
+    'gh api --help=0 --method POST repos/o/r/issues',
+    'gh api -X DELETE repos/o/r/git/refs/heads/claude/x --help=False',
+  ]) {
+    it(`blocks ${command}`, () => match(run(command), /method other than GET/));
+  }
+  it('blocks a body flag after --help=false', () =>
+    match(run('gh api --help=false repos/o/r/issues -f title=x'), /sent as a POST/));
+
+  for (const command of [
+    'gh api --help=true -X DELETE repos/o/r',
+    'gh api --help=1 -X DELETE repos/o/r',
+    'gh api --help=false repos/o/r/pulls/1/comments',
+  ]) {
+    it(`allows ${command}`, () => deepStrictEqual(run(command), null));
+  }
+});
+
+describe('a push option glued to -o', () => {
+  // The rest of the word is the option's value, whatever letters it holds.
+  for (const command of [
+    'git push -ofoo origin claude/task',
+    'git push -oci.skip origin claude/task',
+    'git push -onotify origin claude/task',
+    'git push -uofoo origin claude/task',
+    'git push -uo foo origin claude/task',
+    'git push -o notify origin claude/task',
+    'git push -no ci.skip origin HEAD:production',
+    'git push "" origin claude/task',
+  ]) {
+    it(`allows ${command}`, () => deepStrictEqual(run(command), null));
+  }
+
+  for (const [command, reason] of [
+    ['git push -onotify origin HEAD:production', /Direct pushes to `production`/],
+    ['git push -uonotify origin HEAD:production', /Direct pushes to `production`/],
+    ['git push -uo -n origin HEAD:production', /Direct pushes to `production`/],
+    ['git push -o HEAD:claude/x origin HEAD:production', /Direct pushes to `production`/],
+    ['git push -ofoo', /Direct pushes to `production`/],
+    ['git push -fo ci.skip origin HEAD', /Force-pushing/],
+    ['git push -ofoo -f origin HEAD', /Force-pushing/],
+  ]) {
+    it(`blocks ${command} on a production checkout`, () =>
+      match(run(command, PRODUCTION_CHECKOUT), reason));
   }
 });
 
