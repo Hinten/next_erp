@@ -14,13 +14,31 @@ import {
   terminate,
 } from 'firebase/firestore';
 import { getAuth } from 'firebase-admin/auth';
+import { getFirestore } from 'firebase-admin/firestore';
 import { PERM, rulesClaimsFromBits } from '@delfrance/auth';
 import { ESTADO_PEDIDO } from '@delfrance/schemas';
-import { db, ensureTestUser, getApp } from '@delfrance/test-fixtures';
+import { ensureTestUser, getApp } from '@delfrance/test-fixtures';
 import { orderReportDateRange } from '../lib/reports/orderReportFilters';
 import { loadProductSalesReport } from '../lib/reports/productSales';
 import { e2ePrefix } from './_helpers/seed-data';
 import { readEmulatorAccessConfig } from './_helpers/verify-emulator-access';
+
+/**
+ * This spec's own emulator database. The report only reads, but its fixture is
+ * 510 pedidos, and in the `default` database every pedido write fires
+ * `onPedidoChanged` and `onPedidoEstoqueSync`: 2,040 executions for the seed
+ * plus the cleanup. The emulator delivers Firestore triggers ONE AT A TIME for
+ * the whole suite, so that backlog kept every other spec's trigger waiting
+ * behind it for about 40 seconds, and the 30-second polls of the specs that
+ * assert on trigger output expired (pedidos-pagamento-reconcile, produto-preco
+ * and produto-revert each failed their first test and passed on the retry).
+ *
+ * Every trigger is bound to `default`, so writes here fire none. The ruleset
+ * and the Enterprise edition are emulator-wide: the `permission-denied`
+ * assertion below fails if the rules stop applying here, and the pipeline
+ * itself fails if the edition does.
+ */
+const SALES_DB = 'e2e-product-sales';
 
 test('product sales reads the full period and counts each order once per product', async () => {
   test.setTimeout(120_000);
@@ -79,9 +97,9 @@ test('product sales reads the full period and counts each order once per product
   const app = initializeApp({ projectId: config.projectId, apiKey: config.apiKey }, prefix);
   const auth = initializeAuth(app, { persistence: inMemoryPersistence });
   connectAuthEmulator(auth, 'http://' + config.authHost + ':9099', { disableWarnings: true });
-  const firestore = initializeFirestore(app, { localCache: memoryLocalCache() }, 'default');
+  const firestore = initializeFirestore(app, { localCache: memoryLocalCache() }, SALES_DB);
   connectFirestoreEmulator(firestore, config.firestoreHost, 8080);
-  const admin = db();
+  const admin = getFirestore(getApp(), SALES_DB);
   const refs = orders.map((_, index) => admin.doc('pedidos/' + prefix + '-' + index));
   let authUid: string | undefined;
 
