@@ -16,7 +16,7 @@ import {
   Tooltip,
 } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
-import { PageHeader } from '@delfrance/ui';
+import { PageHeader, RecordUnansweredAlert, useRecordPresence } from '@delfrance/ui';
 import { useDocSnapshot } from '@delfrance/data/hooks';
 import {
   aplicarPlanoDeCopiaAoPatch,
@@ -66,7 +66,9 @@ export function EditarPedidoView() {
     [params.id],
   );
 
-  const { data, loading, error, fromCache } = useDocSnapshot(docRef);
+  const docSnap = useDocSnapshot(docRef);
+  const { data, error, fromCache } = docSnap;
+  const presence = useRecordPresence(docSnap, params.id);
 
   // Direction of the loaded doc (defaults to saída while loading — handlers
   // only run after the snapshot lands, so `cfg` is correct at call time).
@@ -342,7 +344,8 @@ export function EditarPedidoView() {
     }
   }
 
-  if (loading) {
+  if (presence === 'unanswered') return <RecordUnansweredAlert />;
+  if (presence === 'loading') {
     return (
       <Stack>
         <Skeleton height={32} width={240} />

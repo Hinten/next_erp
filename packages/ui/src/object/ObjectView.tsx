@@ -46,6 +46,8 @@ import {
 } from './ObjectViewTransactionDocuments';
 import { applyPrepareForSave, collectPrepareForSave } from './prepareForSave';
 import { RecordPager } from './RecordPager';
+import { useRecordPresence } from './recordPresence';
+import { RecordUnansweredAlert } from './RecordUnansweredAlert';
 import { SectionTabs } from './SectionTabs';
 import { nowForStamp, resolveStampFields, type StampFieldOverride } from './resolveStampFields';
 import {
@@ -454,6 +456,7 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
     [db, collection, internalId],
   );
   const docSnap = useDocSnapshot<Doc>(docRef);
+  const presence = useRecordPresence(docSnap, recordId);
 
   // Copy mode: in create mode, `?copyFrom=<id>` pre-fills the form from an
   // existing document. The id is the only thing carried across the redirect
@@ -1324,7 +1327,22 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
     }
   }
 
-  const loading = internalId && docSnap.loading;
+  // In genuine edit mode (a `recordId` was supplied) surface load errors and
+  // missing documents instead of rendering an empty, un-saveable form — saving
+  // would throw on `tx.update` for a non-existent doc. Gated on `recordId`, not
+  // `internalId`, so a freshly-created record (whose snapshot may briefly be
+  // empty right after the create save) never flashes "não encontrado".
+  //
+  // Only the SERVER may say the record is missing. An empty snapshot from the
+  // local cache reads as loading, then as unanswered; the form stays blocked
+  // through both, and the listener is still open to recover.
+  const editingExisting = recordId !== undefined;
+  const loadError = editingExisting && presence === 'resolved' ? docSnap.error : null;
+  const unanswered = editingExisting && presence === 'unanswered';
+  const notFound = editingExisting && presence === 'missing';
+  const loading = editingExisting ? presence === 'loading' : internalId && docSnap.loading;
+  const cachedAbsence = editingExisting && !docSnap.loading && !docSnap.data;
+  const blocked = Boolean(loadError) || cachedAbsence || unanswered;
 
   /**
    * Which snapshot is currently on screen: `pending` (nothing emitted yet — an
@@ -1350,16 +1368,6 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
    */
   const snapshotSource =
     docSnap.fromCache === undefined ? 'pending' : docSnap.fromCache ? 'cache' : 'server';
-
-  // In genuine edit mode (a `recordId` was supplied) surface load errors and
-  // missing documents instead of rendering an empty, un-saveable form — saving
-  // would throw on `tx.update` for a non-existent doc. Gated on `recordId`, not
-  // `internalId`, so a freshly-created record (whose snapshot may briefly be
-  // empty right after the create save) never flashes "não encontrado".
-  const editingExisting = recordId !== undefined;
-  const loadError = editingExisting ? docSnap.error : null;
-  const notFound = editingExisting && !docSnap.loading && !docSnap.data;
-  const blocked = Boolean(loadError) || notFound;
 
   return (
     // FormProvider exposes the RHF context so custom `renderInput` widgets can
@@ -1429,9 +1437,9 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
 
               {!loading && loadError && <Alert color="red">{loadError.message}</Alert>}
 
-              {!loading && !loadError && notFound && (
-                <Alert color="yellow">Registro não encontrado.</Alert>
-              )}
+              {unanswered && <RecordUnansweredAlert />}
+
+              {notFound && <Alert color="yellow">Registro não encontrado.</Alert>}
 
               {!loading &&
                 !blocked &&

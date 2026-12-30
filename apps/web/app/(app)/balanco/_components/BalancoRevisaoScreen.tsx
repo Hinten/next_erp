@@ -22,6 +22,7 @@ import { notifications } from '@mantine/notifications';
 import { useQuery } from '@tanstack/react-query';
 import { FirebaseError } from 'firebase/app';
 import { PERM } from '@delfrance/auth';
+import { RecordUnansweredAlert } from '@delfrance/ui';
 import { ESTADO_BALANCO_VISIVEL_LABELS, podeFinalizarBalanco } from '@delfrance/schemas';
 import { finalizarBalanco } from '@/lib/balanco/clientPort';
 import { saveBlob } from '@/lib/nfe/saveBlob';
@@ -59,7 +60,7 @@ function CorDiferenca({ valor }: { valor: number | null }) {
 export function BalancoRevisaoScreen({ balancoId }: { balancoId: string }) {
   const db = getFirebaseFirestore();
   const { allowed: podeEscrever } = usePermission(PERM.estoque.write);
-  const { balanco, estado, depositoId, loading, error } = useBalanco(balancoId);
+  const { balanco, estado, depositoId, presence, error } = useBalanco(balancoId);
   const [confirmando, setConfirmando] = useState(false);
   const [zerar, setZerar] = useState(false);
   const [enviando, setEnviando] = useState(false);
@@ -106,7 +107,8 @@ export function BalancoRevisaoScreen({ balancoId }: { balancoId: string }) {
     }
   }
 
-  if (loading) return <Loader />;
+  if (presence === 'loading') return <Loader />;
+  if (presence === 'unanswered') return <RecordUnansweredAlert />;
   if (error) return <Alert color="red">Não foi possível carregar o balanço: {error.message}</Alert>;
   if (!balanco) return <Alert color="red">Balanço não encontrado.</Alert>;
 

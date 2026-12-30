@@ -47,8 +47,10 @@ export interface SnapshotState<T> {
    * transaction may not have updated yet (transactions have no latency
    * compensation) — then a `fromCache: false` snapshot once the server
    * responds. Consumers that must seed from SERVER truth (e.g. an edit form)
-   * gate on `fromCache === false`. Left `undefined` by non-Firestore sources
-   * (the one-shot Pipelines hook), which are always authoritative.
+   * gate on `fromCache === false`; so must anything that declares a document
+   * MISSING, because the cached emission may be empty. Left `undefined` by
+   * non-Firestore sources (the one-shot Pipelines hook), which are always
+   * authoritative.
    *
    * ⚠️ That second emission only exists because both listeners below pass
    * `includeMetadataChanges: true`. WITHOUT it the SDK drops the cache -> server
@@ -155,7 +157,13 @@ function useSnapshotRows<T>(
 
 /**
  * Subscribe to a single Firestore document. `undefined` means not yet loaded;
- * `null` confirms absence. `documentPath` identifies the emitting reference.
+ * `null` means the LATEST emission carried no document. `documentPath`
+ * identifies the emitting reference.
+ *
+ * ⚠️ `null` alone does not confirm absence. The persistent cache raises an empty
+ * snapshot for a live document it does not hold, when the client is offline or
+ * the target has stored results, so tell the operator that a record is missing
+ * only when `fromCache !== true` (`useRecordPresence` in `@delfrance/ui`).
  */
 export function useDocSnapshot<T>(
   ref: DocumentReference<T> | null,
