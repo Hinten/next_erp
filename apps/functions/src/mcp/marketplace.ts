@@ -4,6 +4,7 @@ import {
   mlPreflightResult,
   type MlPreflight,
 } from '@delfrance/schemas/mercado-livre';
+import { problemTools } from './listingProblems';
 import { chartTools, chartRead } from './mlCharts';
 import { listingTools, listingRead } from './mlListings';
 import { uptinRead, uptinTools } from './mlUptin';
@@ -11,6 +12,7 @@ import { McpError, type Tool } from './types';
 
 export const marketplaceTools: Record<string, Tool> = {
   ...listingTools,
+  ...problemTools,
   ...chartTools,
   ...uptinTools,
 };
