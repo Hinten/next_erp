@@ -12,7 +12,7 @@ import type { ObservacaoProblemaAnuncio } from './transicao';
 const ALVO = { canal: 'mercadoLivre', contaId: 'c1', anuncioId: 'MLB1' } as const;
 const ID = idProblemaAnuncio(ALVO);
 const LINHA = `problemasAnuncio/${ID}`;
-const DONO = { produtoId: 'p1', sku: 'SKU-1' };
+const DONO = { produtoId: 'p1', sku: 'SKU-1', linkDocId: 'link-1' };
 
 function conteudo(over: Partial<ConteudoProblemaAnuncio> = {}): ConteudoProblemaAnuncio {
   return {
@@ -98,6 +98,7 @@ describe('gravarProblemaAnuncio', () => {
       situacao: 'aberto',
       produtoNome: 'Camiseta',
       sku: 'SKU-1',
+      linkDocId: 'link-1',
       detectadoEm: 1_000,
     });
     expect(await observar(db, problema(), 2_000)).toBe('inalterado');

@@ -13,6 +13,7 @@ import {
 export interface IdentidadeProblemaAnuncio {
   readonly produtoId: string;
   readonly sku: string | null;
+  readonly linkDocId: string | null;
 }
 
 /** A reading, or the news that the ERP no longer links this listing. */
@@ -77,6 +78,7 @@ export function transicaoDoProblema(
         ...observacao.conteudo,
         produtoId: identidade.produtoId,
         sku: identidade.sku,
+        linkDocId: identidade.linkDocId,
         emAnalise: false,
       };
       const abrir: Campos = {

@@ -125,6 +125,11 @@ export const problemaAnuncioSchema = z.object({
   produtoId: z.string().min(1).describe('Produto (id)'),
   produtoNome: z.string().nullable().default(null).describe('Produto'),
   sku: z.string().nullable().default(null).describe('SKU'),
+  /**
+   * The listing's link document under `produtoId`, which the "Reverificar" routes
+   * ask for. `null` = this channel has no such route (Amazon).
+   */
+  linkDocId: z.string().nullable().default(null).describe('Vínculo'),
 
   efeito: efeitoProblemaAnuncioSchema.describe('Efeito'),
   /** Sorted and unique — half of {@link assinaturaDoProblema}. */
