@@ -146,6 +146,11 @@ export interface AtributoDesenhadoAmazon {
   readonly ilegivel: AtributoIlegivelAmazon | null;
   /** Something is stored under this computed name. It is not shown nor sent: offer to discard it. */
   readonly sobra: boolean;
+  /**
+   * Nothing in the value drawn here. A value only in another language is not nothing. Of a computed
+   * one: the caller did not give its value, which may still be sent.
+   */
+  readonly vazio: boolean;
   readonly recolhido: boolean;
   /** Never empty. */
   readonly pecas: readonly PecaFichaAmazon[];
@@ -294,7 +299,7 @@ function semDescricao(chave: string, motivo: MotivoJsonFichaAmazon): NoFolhaAmaz
 }
 
 /** Only some `required` knows this name. */
-function ehSemEsquema(no: NoFichaAmazon | undefined): boolean {
+export function ehSemEsquemaAmazon(no: NoFichaAmazon | undefined): boolean {
   const controle = no?.tipo === 'folha' ? no.controle : null;
   return controle?.tipo === 'json' && controle.motivo === M.semEsquema;
 }
@@ -336,7 +341,7 @@ function desenharComo(traco: Traco, no: NoFichaAmazon, onde: Onde): readonly Pec
 function desenharGrupo(traco: Traco, no: NoGrupoAmazon, onde: Onde): readonly PecaFichaAmazon[] {
   const { valor, caminho } = onde;
   const temValor = !vazioFichaAmazon(no, valor);
-  const descritos = no.campos.filter((filho) => !ehSemEsquema(filho));
+  const descritos = no.campos.filter((filho) => !ehSemEsquemaAmazon(filho));
   const exigido = (filho: NoFichaAmazon): boolean => {
     if (traco.apontados.faltando.has(idDoCampoAmazon([...caminho, filho.chave ?? '']))) return true;
     if (filho.exigidoPeloPai) return temValor || onde.exigido;
@@ -499,6 +504,7 @@ export function desenharFichaAmazon(
         : valorCalculadoAmazon(calculados, atributo);
     const guardado = guardados.has(atributo);
     const sobra = calculo !== null && guardado;
+    const vazio = vazioFichaAmazon(no, valor);
     const semProblema = !apontados.atributos.has(atributo) && !comProblema.has(atributo);
     const semNo = guardado ? S.removido : S.indisponivel;
 
@@ -520,16 +526,19 @@ export function desenharFichaAmazon(
       obrigatorio === null &&
       ilegivel === null &&
       !sobra &&
-      vazioFichaAmazon(no, valor);
+      vazio;
     // Open, with every field folded, it would be a title with nothing under it.
     if (!recolhido && fechado) pecas = pecasDele(false);
     const { titulo, ajuda } = no;
-    return { atributo, titulo, ajuda, calculo, obrigatorio, ilegivel, sobra, recolhido, pecas };
+    return {
+      ...{ atributo, titulo, ajuda, calculo, obrigatorio, ilegivel },
+      ...{ sobra, vazio, recolhido, pecas },
+    };
   };
 
   /** A name only some `required` knows says nothing while nobody asks for it. */
   const aparece = (atributo: string): boolean => {
-    const semEsquema = ehSemEsquema(projecao.atributos.get(atributo));
+    const semEsquema = ehSemEsquemaAmazon(projecao.atributos.get(atributo));
     return !semEsquema || citados.has(atributo) || comProblema.has(atributo);
   };
 
