@@ -53,6 +53,14 @@ export const RETENCAO_HISTORICO_PRODUTO_DIAS = 365;
  */
 export const RETENCAO_HISTORICO_PEDIDO_ANOS = 6;
 
+/**
+ * Operação `historicoDeModificacoes` rows (the operação and its `regras`), in
+ * CALENDAR years. The pedido's six, for the same tax period: the rules in force
+ * when a nota was issued are rebuilt by undoing every LATER change, and each of
+ * those rows outlives the nota's own period. Deleted regras are kept.
+ */
+export const RETENCAO_HISTORICO_OPERACAO_ANOS = 6;
+
 /** Mercado Livre price-send runs (`enviosPrecoMercadoLivre`). Their report shards get a week more. */
 export const RETENCAO_ENVIO_PRECO_ML_DIAS = 180;
 
@@ -183,7 +191,8 @@ export const TTL_POLICIES: readonly TtlPolicy[] = [
   {
     collectionGroup: 'historicoDeModificacoes',
     motivo:
-      'apps/functions modification-history trigger: produto rows 365 days, pedido rows 6 calendar years; ' +
+      'apps/functions modification-history trigger: produto rows 365 days, pedido and operação rows ' +
+      '6 calendar years; ' +
       'delete rows and produto rows touching precos/custo are never stamped (#651, #648).',
   },
   {

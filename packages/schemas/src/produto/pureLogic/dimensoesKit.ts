@@ -436,7 +436,7 @@ export interface DimensoesEfetivasOptions {
   exigirCaixa?: boolean;
 }
 
-type MapaParaDimensoes = Readonly<Record<string, ProdutoParaDimensoes | null | undefined>>;
+export type MapaParaDimensoes = Readonly<Record<string, ProdutoParaDimensoes | null | undefined>>;
 
 function proprias(p: ProdutoMedidas): DimensoesKit {
   return {
@@ -573,9 +573,10 @@ export function dimensoesEfetivas(
  *
  * Besides what the reader itself needs, a NON-kit root's parent is asked for
  * under the PEDIDO rule only ({@link precisaDoPaiNoPedido}: both weights
- * null-or-zero, or the box incomplete) — the one consumer that reads a non-kit
- * root's parent is the pedido freight estimate (`pesoPedido`/`estimarDimensoes`
- * over {@link medidasEfetivasParaMapa}). The reader itself never does: a
+ * null-or-zero, or the box incomplete) — the two consumers that read a non-kit
+ * root's parent are the pedido freight estimate (`pesoPedido`/`estimarDimensoes`
+ * over {@link medidasEfetivasParaMapa}) and {@link faltasDoPacote}, which counts
+ * on this very rule. The reader itself never does: a
  * non-kit is `proprio`, with no parent fallback. ⚠️ The kit-COMPONENT rule
  * ({@link precisaDoPaiNoRollup}: EITHER weight `null`) still governs a
  * component's parent, inside the reader — the two are deliberately not folded,
@@ -655,6 +656,110 @@ export function medidasEfetivasParaMapa(mapa: MapaParaDimensoes): MedidasEfetiva
     }
   }
   return { medidas, recusas };
+}
+
+/** What {@link faltasDoPacote} found. */
+export interface FaltasDoPacote {
+  /** The produtos with no weight: the listing's own, or the components of a kit. */
+  readonly semPeso: readonly string[];
+  /** The produtos to measure. For a kit, every component: one box among them is enough. */
+  readonly semMedidas: readonly string[];
+  /** A kit that cannot be computed at all, and why. Then the other two are empty. */
+  readonly semCalculo: {
+    /** The produto itself, or the kit it is a variation of. */
+    readonly kitId: string;
+    readonly motivo:
+      | Extract<MotivoRecusaDimensoes, 'ciclo' | 'profundidade'>
+      /** A component was read, and is not there. */
+      | 'inexistente';
+  } | null;
+}
+
+/**
+ * Which produtos to fix before `id` has a REAL weight and box, for a channel that takes no default:
+ * {@link dimensoesEfetivas} gives a component with no weight 0.3 kg and says nothing. A stored `0` is
+ * no weight here, though a kit sums it as one.
+ *
+ * - A kit: the components at the bottom, through its sub-kits. Each has its own GROSS weight or its
+ *   parent's, as the sum reads them. It lacks a box only when no component has one.
+ * - Any other produto: a weight above zero, gross or net, its own or else its parent's, and a whole
+ *   box, its own or else its parent's. It loads what {@link idsFaltandoParaDimensoes} asks for.
+ *
+ * Whoever sends the package must read the weight by these same rules. A parent that is a kit gives its
+ * sum, and nobody can type a weight into it: what it lacks is what its components lack.
+ *
+ * `null`: not known yet. Something is not in `mapa`, or the produto does not exist.
+ */
+export function faltasDoPacote(id: string, mapa: MapaParaDimensoes): FaltasDoPacote | null {
+  const p = lerId(mapa, id);
+  if (p == null || idsFaltandoParaDimensoes([id], mapa).length > 0) return null;
+  const temPeso = (kg: number | null | undefined): boolean => (kg ?? 0) > 0;
+  const temCaixa = (d: DimensoesKit | null): boolean => d !== null && volumeDa(d) !== null;
+  /** The parent whose stored values count: not a kit's, which nobody maintains. */
+  const paiComum = (paiId: string | null | undefined): ProdutoParaDimensoes | null => {
+    const pai = paiId ? lerId(mapa, paiId) : null;
+    return pai && !temComposicaoDeKit(pai) ? pai : null;
+  };
+  /** What the kit it is a variation of lacks. */
+  const faltasDoKit = (paiId: string | null | undefined): FaltasDoPacote | null =>
+    paiId && temComposicaoDeKit(lerId(mapa, paiId)) ? faltasDoPacote(paiId, mapa) : null;
+  /** With no value of its own, nor of an ordinary parent: itself, or what the kit it varies lacks. */
+  const culpados = (
+    falta: 'semPeso' | 'semMedidas',
+    filhoId: string,
+    paiId: string | null | undefined,
+  ): readonly string[] => {
+    const doPai = faltasDoKit(paiId);
+    return doPai && doPai.semCalculo === null ? doPai[falta] : [filhoId];
+  };
+
+  if (!temComposicaoDeKit(p)) {
+    const fontes = [p, paiComum(p.paiId)];
+    const pesado = fontes.some((d) => temPeso(d?.pesoBrutoKg) || temPeso(d?.pesoLiquidoKg));
+    const medido = fontes.some(temCaixa);
+    const doKit = pesado && medido ? null : faltasDoKit(p.paiId);
+    if (doKit?.semCalculo) return doKit;
+    return {
+      semPeso: pesado ? [] : (doKit?.semPeso ?? [id]),
+      semMedidas: medido ? [] : (doKit?.semMedidas ?? [id]),
+      semCalculo: null,
+    };
+  }
+
+  type Motivo = NonNullable<FaltasDoPacote['semCalculo']>['motivo'];
+  const semCalculo = (motivo: Motivo): FaltasDoPacote => ({
+    ...{ semPeso: [], semMedidas: [], semCalculo: { kitId: id, motivo } },
+  });
+  const r = dimensoesEfetivas(id, mapa);
+  if (r.origem === 'recusado') {
+    return r.motivo === 'ciclo' || r.motivo === 'profundidade' ? semCalculo(r.motivo) : null;
+  }
+  const componentes = new Map<string, ProdutoParaDimensoes>();
+  /** Takes the components at the bottom. `false` = one of them does not exist. */
+  const descer = (kit: ProdutoParaDimensoes): boolean =>
+    componentesValidosDoKit(kit.componentesKit).every(([componenteId]) => {
+      const c = lerId(mapa, componenteId);
+      if (!c) return false;
+      if (temComposicaoDeKit(c)) return descer(c);
+      componentes.set(componenteId, c);
+      return true;
+    });
+  if (!descer(p)) return semCalculo('inexistente');
+  // The parent is asked only where the sum asks it, so what stops a loop there stops one here.
+  const semPeso = [...componentes].flatMap(([componenteId, { paiId, pesoBrutoKg }]) => {
+    if (pesoBrutoKg !== null) return temPeso(pesoBrutoKg) ? [] : [componenteId];
+    return temPeso(paiComum(paiId)?.pesoBrutoKg) ? [] : culpados('semPeso', componenteId, paiId);
+  });
+  const semMedidas = [...componentes].flatMap(([componenteId, c]) =>
+    culpados('semMedidas', componenteId, temCaixa(c) ? null : c.paiId),
+  );
+  // Each can have a weight, and the sum still rounds to nothing.
+  const pesado = semPeso.length > 0 || temPeso(r.dimensoes.pesoBrutoKg);
+  return {
+    semPeso: pesado ? [...new Set(semPeso)] : [...componentes.keys()],
+    semMedidas: temCaixa(r.dimensoes) ? [] : [...new Set(semMedidas)],
+    semCalculo: null,
+  };
 }
 
 function volumeDa(d: DimensoesKit): number | null {

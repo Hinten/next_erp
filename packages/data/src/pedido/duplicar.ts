@@ -51,6 +51,9 @@ import { PedidoConflictError } from './usecases';
  *    emission, surfacing only as a 409 `NFeBlockedError` at emit time.
  *  - `chNFePagamentoAntecipado` — the prepayment notas the ORIGIN settles
  *    (#331); a duplicate carrying them would settle the same prepayment twice.
+ *  - `marketplace` / `capturaComprador` — the importers' diaries of the ORIGIN.
+ *    Carried over, `marketplace` makes the copy read as an imported order
+ *    (`pedidoCriadoNoErp`), and it is refused a payment link.
  *  - `foiImpresso` — pairs with `dtImpressao`: carrying `true` over without a
  *    real print date would mark a never-printed draft as printed.
  *
@@ -69,6 +72,8 @@ export const DUPLICAR_PEDIDO_STRIP_KEYS = [
   'timestamp',
   'dataFinalExpedicao',
   'error',
+  'marketplace',
+  'capturaComprador',
   'chNFeReferenciadas',
   'chNFePagamentoAntecipado',
   'itensDevolvidos',

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CAMPO_HISTORICO_PRECO_CUSTO, expiraEmApos } from '@delfrance/schemas';
 
-import { PEDIDO_HISTORY_ROOT, PRODUTO_HISTORY_ROOT } from './historyRoots';
+import { OPERACAO_HISTORY_ROOT, PEDIDO_HISTORY_ROOT, PRODUTO_HISTORY_ROOT } from './historyRoots';
 import { buildModificationEntry, comRetencao, type ModificationEntry } from './modificationHistory';
 
 // The TTL retention of `historicoDeModificacoes`, run against the REAL roots:
@@ -91,6 +91,19 @@ describe('pedido history retention (6 calendar years)', () => {
   // Near-miss: the produto price/cost exemption must NOT leak into pedidos.
   it('stamps a pedido row touching precos', () => {
     expect(stamp(entry({ precos: 1 }, { precos: 2 })).expiraEm).toBeInstanceOf(Date);
+  });
+});
+
+describe('operação history retention (6 calendar years)', () => {
+  const stamp = (e: ModificationEntry) => comRetencao(e, OPERACAO_HISTORY_ROOT.retencao);
+
+  it('stamps an update six calendar years after the event', () => {
+    const stamped = stamp(entry({ cfop: '5102' }, { cfop: '5405' }));
+    expect(stamped.expiraEm?.toISOString()).toBe('2032-09-24T13:30:00.124Z');
+  });
+
+  it('keeps the delete row of a regra forever', () => {
+    expect('expiraEm' in stamp(entry({ cfop: '5102' }, undefined))).toBe(false);
   });
 });
 
