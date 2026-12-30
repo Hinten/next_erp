@@ -4,7 +4,9 @@ import type { SnapshotRow } from '@delfrance/data/hooks';
 import { pedidoMeta, pedidoSchema, type Pedido } from '@delfrance/schemas';
 import { extractFieldsFromSchema } from '@delfrance/ui';
 
-import { NFCell } from './PedidoCells';
+import type { Direcao } from './direcao';
+import type { IntegracaoLookup } from './integracaoLookup';
+import { ClienteCell, NFCell } from './PedidoCells';
 import { PEDIDO_ROW_LINK_COLUMN, pedidoVirtualColumns } from './PedidosListView';
 
 /**
@@ -26,7 +28,8 @@ describe('pedidos list column set', () => {
   // The factory's argument only feeds cell/chip CLOSURES; every key, `dependsOn`
   // and `filter` is declared unconditionally, which is what makes an empty
   // lookup a faithful stand-in here.
-  const columns = pedidoVirtualColumns({ rows: [], byId: new Map(), status: 'success' });
+  const lookup: IntegracaoLookup = { rows: [], byId: new Map(), status: 'success' };
+  const columns = pedidoVirtualColumns(lookup, 'saida');
   const virtualKeys = columns.map((c) => c.key);
 
   // TableView's OWN visibility rule, not `Object.keys(schema.shape)`: a listed
@@ -105,4 +108,20 @@ describe('pedidos list column set', () => {
     expect(cell.type).toBe(NFCell);
     expect(cell.props).toEqual({ pedidoId: 'p1', clientePedidoOuterRef: ref });
   });
+
+  it.each(['saida', 'entrada'] as const)(
+    'Cliente column hands its own direction to the card (%s)',
+    (direcao) => {
+      const cliente = pedidoVirtualColumns(lookup, direcao).find((c) => c.key === 'cliente');
+      const cell = cliente?.renderCell({
+        id: 'p1',
+        path: 'pedidos/p1',
+        data: { clientePedidoOuterRef: 'documents/clientes/cli-1' } as unknown as Pedido,
+      });
+      expect(isValidElement(cell)).toBe(true);
+      if (!isValidElement<{ direcao: Direcao }>(cell)) return;
+      expect(cell.type).toBe(ClienteCell);
+      expect(cell.props.direcao).toBe(direcao);
+    },
+  );
 });
