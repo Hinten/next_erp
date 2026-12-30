@@ -86,7 +86,7 @@ export interface AnexoManagerProps {
  * resized); the `Anexo` ref (`buildAnexo`) is appended to the form's `anexos`
  * array and persisted on save. Delete is staged (see `DELETE_MARK` / the
  * app-wide staged-deletion convention) and applied on save via the field's
- * `prepareForSave`; the eager reaper (`onProdutoMediaChanged`) then frees the
+ * `prepareForSave`; the eager reaper (`onProdutoChanged`'s media step) then frees the
  * arquivo doc + Storage object once the produto write drops the ref.
  */
 export function AnexoManager({

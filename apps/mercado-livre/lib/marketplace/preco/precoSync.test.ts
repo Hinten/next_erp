@@ -58,6 +58,7 @@ vi.mock('./precoPlan', () => ({
   PRICE_SYNC_MAX_PAUSES: 50,
   PLAN_PAGE_DRAFTS_CAP: 2000,
   fetchPrecoPage: vi.fn(),
+  lerMarcosDoPlano: vi.fn(),
   buildPrecoDrafts: vi.fn(),
   podeEnviarPreco: vi.fn(),
   precoPageLimit: vi.fn(),
@@ -341,6 +342,9 @@ function runDeps(
       tabelaNormalOuterRef: TAB_REF,
     }),
     fetchPage: vi.fn(async () => ({ rows: [], nextAfterAnchorId: null })),
+    // No boundary by default: every page is the tail, the paging every spec
+    // below was written against. The boundary cases override it.
+    lerMarcos: vi.fn(async () => []),
     // Stubbed by default so a test that flips the reconciliation flag can never
     // reach the real collection-group walk — this FakeDb has no
     // `collectionGroup`, so that would fail for the wrong reason.
@@ -525,6 +529,7 @@ describe('processPriceSyncJob — plan phase', () => {
     expect(deps.fetchPage).toHaveBeenCalledWith(deps.db, {
       integracaoId: CONTA,
       afterAnchorId: null,
+      ateAnchorId: null,
       pageLimit: 25,
     });
     expect(buildPrecoDrafts).toHaveBeenCalledWith(rowA, {
@@ -648,6 +653,7 @@ describe('processPriceSyncJob — plan phase', () => {
     expect(deps.fetchPage).toHaveBeenCalledWith(deps.db, {
       integracaoId: CONTA,
       afterAnchorId: 'anchor-A',
+      ateAnchorId: null,
       pageLimit: 25,
     });
     expect(db.docs(JOBS_PATH).get('jobCap2')).toMatchObject({
@@ -682,6 +688,193 @@ describe('processPriceSyncJob — plan phase', () => {
     expect(job.planejados).toBe(2200); // the over-cap family landed whole, NEXT held back
     expect(job.afterAnchorId).toBe('anchor-BIG');
     expect(job.planejamentoConcluido).toBe(false);
+  });
+});
+
+/**
+ * The page boundaries (`marcosDoPlano`): read once per job, each page a closed
+ * id range `(cursor, boundary]`. What these pin is the job's half — WHEN the
+ * list is read, which boundary a page gets, and what the cursor and the list
+ * become after each kind of page. That a closed range fetches only its own
+ * documents is `precoPlan.staging.test.ts`'s, on a real Firestore.
+ */
+describe('processPriceSyncJob — plan page boundaries', () => {
+  const row = (produtoId: string) => ({ produtoId }) as unknown as PrecoFamilyRow;
+  const payload = (jobId: string) => ({ jobId, integracaoId: CONTA });
+
+  it('reads the boundaries before the FIRST page, pages up to the first one, and persists the rest', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'jobM1');
+    const deps = runDeps(db, makeApi(), {
+      lerMarcos: vi.fn(async () => ['a25', 'a50']),
+      // A full page whose last anchor IS the boundary: the range is drained.
+      fetchPage: vi.fn(async () => ({ rows: [row('a01'), row('a25')], nextAfterAnchorId: 'a25' })),
+    });
+
+    const outcome = await processPriceSyncJob(deps, payload('jobM1'), 0);
+
+    expect(outcome).toBe('continued');
+    expect(deps.lerMarcos).toHaveBeenCalledTimes(1);
+    expect(deps.lerMarcos).toHaveBeenCalledWith(deps.db, { integracaoId: CONTA, pageLimit: 25 });
+    expect(deps.fetchPage).toHaveBeenCalledWith(deps.db, {
+      integracaoId: CONTA,
+      afterAnchorId: null,
+      ateAnchorId: 'a25',
+      pageLimit: 25,
+    });
+    expect(db.docs(JOBS_PATH).get('jobM1')).toMatchObject({
+      afterAnchorId: 'a25',
+      marcosDoPlano: ['a50'],
+      planejamentoConcluido: false,
+    });
+  });
+
+  it('never reads the boundaries again: a later page takes the first one still stored', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'jobM2', { afterAnchorId: 'a25', marcosDoPlano: ['a50', 'a75'] });
+    const deps = runDeps(db, makeApi(), {
+      fetchPage: vi.fn(async () => ({ rows: [row('a50')], nextAfterAnchorId: 'a50' })),
+    });
+
+    await processPriceSyncJob(deps, payload('jobM2'), 0);
+
+    expect(deps.lerMarcos).not.toHaveBeenCalled();
+    expect(deps.fetchPage).toHaveBeenCalledWith(deps.db, {
+      integracaoId: CONTA,
+      afterAnchorId: 'a25',
+      ateAnchorId: 'a50',
+      pageLimit: 25,
+    });
+    expect(db.docs(JOBS_PATH).get('jobM2')).toMatchObject({
+      afterAnchorId: 'a50',
+      marcosDoPlano: ['a75'],
+    });
+  });
+
+  it('a SHORT page inside a range drains the range — it does not conclude the plan', async () => {
+    // Anchors of the range lost the conta after the boundaries were read: the
+    // page comes back short with a null cursor, which on the TAIL means "plan
+    // over". Here it means only "this range is over".
+    const db = new FakeDb();
+    seedJob(db, 'jobM3', { afterAnchorId: 'a25', marcosDoPlano: ['a50', 'a75'] });
+    const deps = runDeps(db, makeApi(), {
+      fetchPage: vi.fn(async () => ({ rows: [row('a30')], nextAfterAnchorId: null })),
+    });
+
+    const outcome = await processPriceSyncJob(deps, payload('jobM3'), 0);
+
+    expect(outcome).toBe('continued');
+    expect(db.docs(JOBS_PATH).get('jobM3')).toMatchObject({
+      afterAnchorId: 'a50', // the BOUNDARY, never the short page's last row
+      marcosDoPlano: ['a75'],
+      planejamentoConcluido: false,
+    });
+  });
+
+  it('an EMPTY range is skipped the same way, and the job goes on', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'jobM4', { afterAnchorId: 'a25', marcosDoPlano: ['a50'] });
+    const deps = runDeps(db, makeApi(), {
+      fetchPage: vi.fn(async () => ({ rows: [], nextAfterAnchorId: null })),
+    });
+
+    const outcome = await processPriceSyncJob(deps, payload('jobM4'), 0);
+
+    expect(outcome).toBe('continued');
+    expect(db.docs(JOBS_PATH).get('jobM4')).toMatchObject({
+      afterAnchorId: 'a50',
+      marcosDoPlano: [],
+      planejamentoConcluido: false, // the tail after the last boundary is unread
+    });
+  });
+
+  it('a FULL page that stops before the boundary stays in the range', async () => {
+    // Produtos gained the conta after the boundaries were read (or the list was
+    // thinned): the range holds more than one page.
+    const db = new FakeDb();
+    seedJob(db, 'jobM5', { afterAnchorId: 'a25', marcosDoPlano: ['a50', 'a75'] });
+    const deps = runDeps(db, makeApi(), {
+      fetchPage: vi.fn(async () => ({ rows: [row('a40')], nextAfterAnchorId: 'a40' })),
+    });
+
+    await processPriceSyncJob(deps, payload('jobM5'), 0);
+
+    expect(db.docs(JOBS_PATH).get('jobM5')).toMatchObject({
+      afterAnchorId: 'a40',
+      marcosDoPlano: ['a50', 'a75'], // untouched: the next page is (a40, a50]
+    });
+  });
+
+  it('a mid-page stop parks the cursor inside the range and keeps its boundary', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'jobM6', { afterAnchorId: 'a25', marcosDoPlano: ['a50'] });
+    vi.mocked(buildPrecoDrafts).mockImplementation((r) => ({
+      // The second family alone is past the page cap, so it is held back.
+      drafts:
+        r.produtoId === 'a30'
+          ? [draft('S0')]
+          : Array.from({ length: 2200 }, (_, i) => draft(`G${i}`)),
+      skips: [],
+    }));
+    vi.mocked(precoItemsPerDispatch).mockReturnValue(1);
+    const api = makeApi();
+    api.getItem.mockImplementation(async (id: string) => mlItem(id, { base_price: 50, price: 50 }));
+    const deps = runDeps(db, api, {
+      fetchPage: vi.fn(async () => ({ rows: [row('a30'), row('a50')], nextAfterAnchorId: 'a50' })),
+    });
+
+    await processPriceSyncJob(deps, payload('jobM6'), 0);
+
+    expect(db.docs(JOBS_PATH).get('jobM6')).toMatchObject({
+      afterAnchorId: 'a30',
+      marcosDoPlano: ['a50'],
+      planejamentoConcluido: false,
+    });
+  });
+
+  it('with no boundary left the page is the TAIL, and only the tail concludes the plan', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'jobM7', { afterAnchorId: 'a50', marcosDoPlano: [] });
+    const deps = runDeps(db, makeApi(), {
+      fetchPage: vi.fn(async () => ({ rows: [row('a60')], nextAfterAnchorId: null })),
+    });
+
+    const outcome = await processPriceSyncJob(deps, payload('jobM7'), 0);
+
+    expect(outcome).toBe('done');
+    expect(deps.lerMarcos).not.toHaveBeenCalled(); // `[]` is "read, none left", not "unread"
+    expect(deps.fetchPage).toHaveBeenCalledWith(deps.db, {
+      integracaoId: CONTA,
+      afterAnchorId: 'a50',
+      ateAnchorId: null,
+      pageLimit: 25,
+    });
+    expect(db.docs(JOBS_PATH).get('jobM7')).toMatchObject({ planejamentoConcluido: true });
+  });
+
+  it('a job checkpointed BEFORE the boundaries existed keeps paging by its cursor alone', async () => {
+    // Boundaries read now would begin before this cursor: the first range would
+    // re-plan anchors already sent. `seedJob` stores no `marcosDoPlano` at all.
+    const db = new FakeDb();
+    seedJob(db, 'jobM8', { afterAnchorId: 'a25' });
+    const deps = runDeps(db, makeApi(), {
+      lerMarcos: vi.fn(async () => ['a25', 'a50']),
+      fetchPage: vi.fn(async () => ({ rows: [row('a50')], nextAfterAnchorId: 'a50' })),
+    });
+
+    await processPriceSyncJob(deps, payload('jobM8'), 0);
+
+    expect(deps.lerMarcos).not.toHaveBeenCalled();
+    expect(deps.fetchPage).toHaveBeenCalledWith(deps.db, {
+      integracaoId: CONTA,
+      afterAnchorId: 'a25',
+      ateAnchorId: null,
+      pageLimit: 25,
+    });
+    expect(db.docs(JOBS_PATH).get('jobM8')).toMatchObject({
+      afterAnchorId: 'a50',
+      marcosDoPlano: null,
+    });
   });
 });
 
@@ -1220,7 +1413,7 @@ describe('processPriceSyncJob — credential + infra failures', () => {
     expect(job.erro).toMatch(/reconecte/);
   });
 
-  it('rethrows a 5xx below the attempt cap — the prior item is already checkpointed', async () => {
+  it('rethrows a 5xx below the attempt cap — the prior item is checkpointed on the way out', async () => {
     const db = new FakeDb();
     seedJob(db, 'job16', { planejamentoConcluido: true, fila: [draft('OK'), draft('CRASH')] });
     const api = makeApi({ OK: mlItem('OK') });
@@ -1934,7 +2127,7 @@ describe('processPriceSyncJob — the durable per-item report', () => {
 
 // Every checkpoint rewrites two documents that grow with the run, and Firestore
 // bills each at its full size — so the COUNT of commits is the cost under test.
-describe('processPriceSyncJob — gate (9): skips share a checkpoint, a landed send never waits', () => {
+describe('processPriceSyncJob — gate (9): one dispatch, one checkpoint', () => {
   /** Already at the target price ⇒ gate 2 skips it. */
   const igual = (id: string) => mlItem(id, { price: 50, base_price: 50 });
   const linhas = (db: FakeDb, jobId: string): DocData[] =>
@@ -1979,35 +2172,81 @@ describe('processPriceSyncJob — gate (9): skips share a checkpoint, a landed s
     expect(db.commits).toBe(1);
   });
 
-  it('NEAR MISS: three landed sends commit three times — a crash may replay only one', async () => {
+  it('⭐ three landed sends commit ONCE, with all three recorded', async () => {
     const db = new FakeDb();
     seedJob(db, 'g9c', { fila: [draft('A'), draft('B'), draft('C')], planejamentoConcluido: true });
     const api = makeApi({ A: mlItem('A'), B: mlItem('B'), C: mlItem('C') });
 
     await rodar(db, api, 'g9c');
 
-    expect(db.docs(JOBS_PATH).get('g9c')).toMatchObject({ enviados: 3 });
-    expect(db.commits).toBe(3);
+    expect(db.docs(JOBS_PATH).get('g9c')).toMatchObject({
+      enviados: 3,
+      fila: [],
+      filaRestante: 0,
+      relatorioLinhas: 3,
+    });
+    expect(motivos(db, 'g9c')).toEqual(['enviado', 'enviado', 'enviado']);
+    expect(db.commits).toBe(1);
   });
 
-  it('NEAR MISS: a FAILURE commits at once too — it stamped the listing', async () => {
+  it('a FAILURE shares the dispatch commit too — the listing stamp is its own write', async () => {
     const db = new FakeDb();
     seedJob(db, 'g9d', { fila: [draft('SUMIU'), draft('B')], planejamentoConcluido: true });
     // `SUMIU` answers 404 ⇒ `falha`; `B` is a skip.
     await rodar(db, makeApi({ B: igual('B') }), 'g9d');
 
-    expect(db.docs(JOBS_PATH).get('g9d')).toMatchObject({ falhas: 1, pulados: 1 });
-    expect(db.commits).toBe(2);
+    expect(db.docs(JOBS_PATH).get('g9d')).toMatchObject({ falhas: 1, pulados: 1, fila: [] });
+    expect(db.commits).toBe(1);
   });
 
-  it('a send carries the skips before it, in order; the skip after it lands at the end', async () => {
+  it('a mixed dispatch commits once and keeps the rows in fila order', async () => {
     const db = new FakeDb();
     seedJob(db, 'g9e', { fila: [draft('A'), draft('B'), draft('C')], planejamentoConcluido: true });
 
     await rodar(db, makeApi({ A: igual('A'), B: mlItem('B'), C: igual('C') }), 'g9e');
 
-    expect(db.commits).toBe(2);
+    expect(db.commits).toBe(1);
     expect(motivos(db, 'g9e')).toEqual(['PRECO_ANTIGO_IGUAL', 'enviado', 'PRECO_ANTIGO_IGUAL']);
+  });
+
+  it('⚠️ an instance that dies before the commit replays the dispatch: landed prices read as already equal', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'g9j', { fila: [draft('A'), draft('B'), draft('C')], planejamentoConcluido: true });
+    // The store keeps what each PUT wrote, as Mercado Livre does.
+    const loja: Record<string, DocData> = { A: mlItem('A'), B: mlItem('B'), C: mlItem('C') };
+    const api = makeApi(loja);
+    api.updateItem.mockImplementation(async (id: string, body: Record<string, unknown>) => {
+      loja[id] = { ...loja[id]!, price: body.price, base_price: body.price };
+      return loja[id]!;
+    });
+
+    // Run 1: all three prices land, then the checkpoint never commits.
+    const batchReal = db.batch.bind(db);
+    db.batch = () =>
+      ({
+        set() {
+          return this;
+        },
+        commit: async () => {
+          throw new Error('instância morta');
+        },
+      }) as unknown as ReturnType<FakeDb['batch']>;
+    await expect(rodar(db, api, 'g9j')).rejects.toThrow('instância morta');
+    expect(api.updateItem).toHaveBeenCalledTimes(3);
+    expect(db.docs(JOBS_PATH).get('g9j')).toMatchObject({ enviados: 0 });
+    expect(db.docs(JOBS_PATH).get('g9j')!.fila).toHaveLength(3);
+
+    // Run 2 (the retry): nothing is sent twice, and the rows say "already equal".
+    db.batch = batchReal;
+    await rodar(db, api, 'g9j', 1);
+
+    expect(api.updateItem).toHaveBeenCalledTimes(3);
+    expect(db.docs(JOBS_PATH).get('g9j')).toMatchObject({ enviados: 0, pulados: 3, fila: [] });
+    expect(motivos(db, 'g9j')).toEqual([
+      'PRECO_ANTIGO_IGUAL',
+      'PRECO_ANTIGO_IGUAL',
+      'PRECO_ANTIGO_IGUAL',
+    ]);
   });
 
   it('⚠️ a rethrown 5xx records the skips before it — the retry starts at the item that threw', async () => {
@@ -2074,7 +2313,7 @@ describe('processPriceSyncJob — gate (9): skips share a checkpoint, a landed s
         },
       }) as unknown as ReturnType<FakeDb['batch']>;
 
-    // A skip, then the send whose own checkpoint is the one that fails.
+    // A skip and a send: the one checkpoint they share is the one that fails.
     await expect(rodar(db, makeApi({ A: igual('A'), B: mlItem('B') }), 'g9i')).rejects.toThrow(
       'commit falhou',
     );

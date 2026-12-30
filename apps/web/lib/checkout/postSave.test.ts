@@ -2,22 +2,28 @@ import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Pedido } from '@delfrance/schemas';
 
-const { ensureNfeMock, printDanfeMock, emitirEtiquetaMock, getDocMock, derefMock } = vi.hoisted(
-  () => ({
+const { ensureNfeMock, printDanfeMock, emitirEtiquetaMock, getDocMock, derefMock, servidor } =
+  vi.hoisted(() => ({
+    /** Whether the SERVER holds the int_frete, asked directly when it looks missing. */
+    servidor: { existe: false },
     ensureNfeMock: vi.fn(),
     printDanfeMock: vi.fn(),
     emitirEtiquetaMock: vi.fn(),
     getDocMock: vi.fn(),
     derefMock: vi.fn(),
-  }),
-);
+  }));
 
 vi.mock('./nfeFlow', () => ({
   ensureNfeAprovada: ensureNfeMock,
   printDanfeForCheckout: printDanfeMock,
 }));
 vi.mock('./etiqueta/registry', () => ({ emitirOuImprimirEtiqueta: emitirEtiquetaMock }));
-vi.mock('firebase/firestore', () => ({ getDoc: getDocMock }));
+vi.mock('firebase/firestore', () => ({
+  getDoc: getDocMock,
+  waitForPendingWrites: () => Promise.resolve(),
+  runTransaction: (_db: unknown, fn: (tx: unknown) => Promise<unknown>) =>
+    fn({ get: () => Promise.resolve({ exists: () => servidor.existe }) }),
+}));
 vi.mock('../data/dereferenceOuterRef', () => ({ dereferenceOuterRef: derefMock }));
 vi.mock('../print-agent/printJob', () => ({ printJob: vi.fn() }));
 
@@ -90,6 +96,34 @@ describe('runCheckoutPostSave', () => {
     });
     // The ML client threads through to the provider deps untouched.
     expect(emitirEtiquetaMock.mock.calls[0]![0].deps.mercadoLivreClient).toBe(mlClient);
+  });
+
+  it.each([
+    ['gone from the server', false, { status: 'no-integration' }, 1],
+    ['hidden by a damaged cache', true, { status: 'error' }, 0],
+  ])('an int_frete %s', async (_caso, existe, etiqueta, avisos) => {
+    servidor.existe = existe;
+    ensureNfeMock.mockResolvedValue({ ok: false, pending: true });
+    derefMock.mockReturnValue({});
+    getDocMock.mockResolvedValue({ exists: () => false });
+    const r = await runCheckoutPostSave({
+      db,
+      nfeClient,
+      freightClient: null,
+      mercadoLivreClient: null,
+      shopeeClient: null,
+      lojaIntegradaClient: null,
+      amazonClient: null,
+      pedido: pedidoWith({ integracaoFreteOuterRef: 'documents/int_frete/if-1', modalidade: '0' }),
+      pedidoId: 'p1',
+      formatoDanfe: 'retrato',
+      formatoEtiqueta: 'pdf',
+      ui,
+    });
+    // The checkout is already committed: the NF-e result must survive either way.
+    expect(r).toMatchObject({ nfe: { pending: true }, etiqueta });
+    expect(ui.notify).toHaveBeenCalledTimes(avisos);
+    expect(emitirEtiquetaMock).not.toHaveBeenCalled();
   });
 
   it('notifies + returns no-integration when the frete has no transportadora', async () => {

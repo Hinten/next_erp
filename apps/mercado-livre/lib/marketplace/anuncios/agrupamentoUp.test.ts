@@ -8,13 +8,14 @@ import {
   attrSkuPai,
   groupingFromFamily,
 } from '@delfrance/integrations-mercado-livre';
+import { mesmoValorDeAtributoMl } from '@delfrance/schemas/mercado-livre';
 
 import {
   type DivergenciaAgrupamento,
   type MembroParaAtualizar,
   divergenciasDoMembro,
   mensagensDeDivergencia,
-  mesmoValorDeAtributoMl,
+  mesmoValorDeEixo,
   prepararAgrupamento,
 } from './agrupamentoUp';
 
@@ -57,6 +58,7 @@ describe('mesmoValorDeAtributoMl', () => {
     ['a longer value', { value_name: 'Azul' }, { value_name: 'Azul Marinho' }],
     ['accents are NOT folded', { value_name: 'Pessego' }, { value_name: 'Pêssego' }],
     ['sizes', { value_name: 'P' }, { value_name: 'PP' }],
+    ['a hyphen — on a modelo it can be the edit', { value_name: 'X 1' }, { value_name: 'X-1' }],
     ['a decimal', { value_name: '38' }, { value_name: '38,5' }],
     ['a leading zero', { value_name: '01' }, { value_name: '1' }],
     [
@@ -90,6 +92,37 @@ describe('mesmoValorDeAtributoMl', () => {
   });
 });
 
+describe('mesmoValorDeEixo', () => {
+  it.each([
+    [
+      'the live refusal: ML respelled the colour and gave it an id',
+      { value_name: 'Azul Marinho' },
+      { value_id: '283161', value_name: 'Azul-marinho' },
+    ],
+    ['the final vowel', { value_name: 'Branca' }, { value_id: '52055', value_name: 'Branco' }],
+    ['what the strict rule accepts', { value_name: 'azul' }, { value_name: 'Azul' }],
+  ])('EQUAL pair: %s', (_l, enviado, atual) => {
+    expect(mesmoValorDeEixo(enviado, atual)).toBe(true);
+  });
+
+  it.each([
+    ['a longer value', { value_name: 'Azul' }, { value_name: 'Azul-marinho' }],
+    ['another colour', { value_name: 'Azul Marinho' }, { value_name: 'Azul-claro' }],
+    ['sizes', { value_name: 'P' }, { value_name: 'PP' }],
+    ['a decimal', { value_name: '38' }, { value_name: '38,5' }],
+    ['accents', { value_name: 'Pessego' }, { value_name: 'Pêssego' }],
+    [
+      'two ids, however alike the names',
+      { value_id: '1', value_name: 'Azul Marinho' },
+      { value_id: '283161', value_name: 'Azul-marinho' },
+    ],
+    ['ML holds nothing', { value_name: 'Azul Marinho' }, undefined],
+    ['ML holds an id only', { value_name: 'Azul Marinho' }, { value_id: '283161' }],
+  ])('⚠️ NEAR-MISS stays DISTINCT: %s', (_l, enviado, atual) => {
+    expect(mesmoValorDeEixo(enviado, atual)).toBe(false);
+  });
+});
+
 describe('divergenciasDoMembro', () => {
   const grouping = groupingFromFamily({
     attributes: [{ id: 'BRAND', hierarchy: 'PARENT_PK' }],
@@ -120,6 +153,30 @@ describe('divergenciasDoMembro', () => {
     // MATERIAL and SELLER_SKU differ — but they are not grouping, so they are an
     // ordinary edit the PUT still carries, never a refusal.
     expect(divergenciasDoMembro(membro, mlIgual, grouping)).toEqual([]);
+  });
+
+  it('⚠️ the loose spelling is for AXES only — a hyphen in a marca or parent sku is an edit', () => {
+    const grupo = { name: 'Estampa', value_name: 'Flor Azul' };
+    const comHifen: MembroParaAtualizar = {
+      ...membro,
+      pretendidos: [
+        { id: 'BRAND', value_name: 'Del France' },
+        attrSkuPai('SKU 1'),
+        attrColor('Azul Marinho'),
+        grupo,
+      ],
+      eixos: [attrColor('Azul Marinho'), grupo],
+    };
+    const ml = [
+      { id: 'BRAND', name: 'Marca', value_name: 'Del-France' },
+      { id: null, name: 'Código de referência', value_name: 'SKU-1' },
+      { id: 'COLOR', name: 'Cor', value_id: '283161', value_name: 'Azul-marinho' },
+      { id: null, name: 'Estampa', value_name: 'Flor-azul' },
+    ];
+    expect(divergenciasDoMembro(comHifen, ml, grouping).map((d) => d.atributo)).toEqual([
+      'Marca',
+      'Código de referência',
+    ]);
   });
 
   it('reports a PARENT_PK, a CHILD_PK and a custom that changed — by ML name', () => {

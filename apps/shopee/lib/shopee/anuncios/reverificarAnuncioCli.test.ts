@@ -64,7 +64,6 @@ function resultado(over: Partial<ResultadoReverificacao> = {}): ResultadoReverif
     ],
     violacoesLidas: true,
     modelos: { total: 2, atualizados: 1, ausentes: 0 },
-    avisoResolvido: false,
     avisoReceitaKit: 'nada',
     chamadasShopee: 3,
     ...over,
@@ -165,7 +164,6 @@ describe('resumoDaReverificacao / renderizarReverificacao', () => {
       [
         'acao',
         'avisoReceitaKit',
-        'avisoResolvido',
         'chamadasShopee',
         'deboost',
         'estadoAnuncio',

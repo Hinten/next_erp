@@ -135,8 +135,11 @@ const DETALHE: DetalheTabelaMedidasDto = {
   },
 };
 
+/** The app's retry count, so the predicate is exercised; only the backoff is dropped. */
 function novoQc(): QueryClient {
-  return new QueryClient({ defaultOptions: QUERY_DEFAULT_OPTIONS });
+  return new QueryClient({
+    defaultOptions: { queries: { ...QUERY_DEFAULT_OPTIONS.queries, retryDelay: 0 } },
+  });
 }
 
 type Alvo = Parameters<typeof EscolherTabelaShopeeModal>[0]['alvo'];
@@ -650,14 +653,10 @@ describe('EscolherTabelaShopeeModal — the list', () => {
     show();
     await escolherCamisetas();
     expect(
-      await screen.findByText(
-        'Não foi possível contatar a integração com a Shopee.',
-        {},
-        { timeout: 8000 },
-      ),
+      await screen.findByText('Não foi possível contatar a integração com a Shopee.'),
     ).toBeTruthy();
     expect(h.lista).toHaveBeenCalledTimes(3);
-  }, 12_000);
+  });
 });
 
 describe('EscolherTabelaShopeeModal — "Ver" draws the chart read-only', () => {

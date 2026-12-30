@@ -660,6 +660,33 @@ describe('registrarEventoAmazon', () => {
     expect(linhas.map((l) => l.meta?.evento)).toEqual(['devolucao', ...quase.map(() => INVALIDO)]);
   });
 
+  it('step 11 adds `anuncios-ao-vivo`: written as given; its near-misses are <invalido>', () => {
+    const { logger, linhas } = loggerEspiao();
+    const quase = [
+      'anuncio-ao-vivo',
+      'Anuncios-ao-vivo',
+      'anúncios-ao-vivo',
+      'anuncios',
+      'ao-vivo',
+    ];
+    for (const evento of ['anuncios-ao-vivo', ...quase]) {
+      registrarEventoAmazon(
+        logger,
+        evento as never,
+        'INFO',
+        'm',
+        {},
+        { fluxo: 'anuncios-ao-vivo' },
+      );
+    }
+    expect(linhas.map((l) => l.meta?.evento)).toEqual([
+      'anuncios-ao-vivo',
+      ...quase.map(() => INVALIDO),
+    ]);
+    // The flow's own grammar takes the word, so a call line can name it.
+    expect(new Set(linhas.map((l) => l.meta?.fluxo))).toEqual(new Set(['anuncios-ao-vivo']));
+  });
+
   it('step 10 adds `definicao`: written as given, with its `conta` and `fluxo`; its near-misses are <invalido>', () => {
     const { logger, linhas } = loggerEspiao();
     registrarEventoAmazon(

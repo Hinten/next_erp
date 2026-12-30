@@ -66,6 +66,7 @@ export {
 } from './oauthStateCollection';
 export { tokenDuravelCollection } from './tokenDuravelCollection';
 export { usuariosTesteCollection } from './usuariosTesteCollection';
+export { marcaShopeeCollection } from './marcaShopeeCollection';
 export {
   produtoMercadoLivreLinkCollection,
   variacaoMercadoLivreLinkCollection,
@@ -173,4 +174,5 @@ export {
   relatorioEnvioPrecoShopeeCollection,
 } from './envioPrecoShopeeCollection';
 export { avisoCollection } from './avisoCollection';
+export { problemaAnuncioCollection } from './problemaAnuncioCollection';
 export * from './whatsappContatoCollection';

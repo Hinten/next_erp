@@ -46,7 +46,7 @@ export interface ContaShopee {
 
 /**
  * The produto's tabela de medidas, as far as the tab knows it. `ausente` is a
- * produto that names a tabela whose document does not exist (publish reports
+ * produto that names a tabela whose document the SERVER says does not exist (publish reports
  * that dangling ref itself; the tab only says it).
  */
 export type TabelaMedidasDoProduto =
@@ -55,6 +55,8 @@ export type TabelaMedidasDoProduto =
   /** The ref names no `tabMedi` document (`lerRefTabelaDeMedidas`) — nothing was read. */
   | { readonly estado: 'ref-invalida'; readonly ref: string }
   | { readonly estado: 'ausente'; readonly id: string }
+  /** Not found, and not confirmed as gone. `existe`: the server HAS it, this browser cannot open it. */
+  | { readonly estado: 'nao-conferida'; readonly id: string; readonly existe: boolean }
   | {
       readonly estado: 'tabela';
       readonly id: string;

@@ -1313,7 +1313,7 @@ describe('o despacho — o DRENO', () => {
     expect(Object.keys(linhasDoShard(m))).toHaveLength(51);
   });
 
-  it('M32: o checkpoint é UM lote com o patch do job E o shard — um por item ENVIADO', async () => {
+  it('M32: o checkpoint é UM lote com o patch do job E o shard — um por DESPACHO, não por item', async () => {
     const m = mundo();
     semearJob(m, {
       fila: [itemSemModelo('a1', ITEM), itemSemModelo('a2', ITEM + 1)],
@@ -1322,16 +1322,18 @@ describe('o despacho — o DRENO', () => {
     m.banco.set('a1', precos(20));
     m.banco.set('a2', precos(30));
     expect(await rodar(m)).toBe('done');
-    expect(m.db.lotes).toHaveLength(2);
+    expect(m.db.lotes).toHaveLength(1);
     for (const lote of m.db.lotes) {
       expect(lote.map((e) => e.path)).toEqual([CAMINHO_DO_JOB, shard('0000')]);
       // Nunca um `status` no checkpoint — só a transação escreve status terminal.
       expect(Object.keys(lote[0]?.data ?? {})).not.toContain('status');
     }
-    expect(m.db.lotes.map((l) => (l[0]?.data['fila'] as unknown[]).length)).toEqual([1, 0]);
+    expect(m.db.lotes.map((l) => (l[0]?.data['fila'] as unknown[]).length)).toEqual([0]);
+    expect(jobNoBanco(m)).toMatchObject({ enviados: 2, relatorioLinhas: 2 });
+    expect(Object.keys(linhasDoShard(m))).toHaveLength(2);
   });
 
-  it('⚠️ C-p: uma queda no checkpoint do item 2 não grava NEM a linha NEM o consumo; o retry reenvia e o envio que pousou vira `preco-igual`', async () => {
+  it('⚠️ C-p: uma queda no checkpoint do despacho não grava NEM as linhas NEM o consumo; o retry repete o despacho e os envios que pousaram viram `preco-igual`', async () => {
     const m = mundo();
     semearJob(m, {
       fila: [itemSemModelo('a1', ITEM), itemSemModelo('a2', ITEM + 1)],
@@ -1339,20 +1341,22 @@ describe('o despacho — o DRENO', () => {
     });
     m.banco.set('a1', precos(20));
     m.banco.set('a2', precos(30));
-    // O commit 2 é o checkpoint do item 2 — o envio dele JÁ pousou na loja.
-    m.db.commitsQueFalham.set(2, Object.assign(new Error('UNAVAILABLE'), { code: 14 }));
+    // O commit 1 é o checkpoint do despacho — os DOIS envios JÁ pousaram na loja.
+    m.db.commitsQueFalham.set(1, Object.assign(new Error('UNAVAILABLE'), { code: 14 }));
     await expect(rodar(m, 0)).rejects.toThrow('UNAVAILABLE');
     let job = jobNoBanco(m);
-    expect(job.fila.map((i) => i.produtoId)).toEqual(['a2']);
-    expect(Object.keys(linhasDoShard(m))).toHaveLength(1);
+    expect(job.fila.map((i) => i.produtoId)).toEqual(['a1', 'a2']);
+    expect(job.enviados).toBe(0);
+    expect(Object.keys(linhasDoShard(m))).toHaveLength(0);
+    expect(m.loja.escritas.map((e) => e.itemId)).toEqual([ITEM, ITEM + 1]);
 
     expect(await rodar(m, 1)).toBe('done');
     // A loja recebeu UMA escrita por anúncio — o replay não escreveu de novo.
     expect(m.loja.escritas.map((e) => e.itemId)).toEqual([ITEM, ITEM + 1]);
     job = jobNoBanco(m);
-    expect(job).toMatchObject({ status: 'completed', enviados: 1, pulados: 1, fila: [] });
+    expect(job).toMatchObject({ status: 'completed', enviados: 0, pulados: 2, fila: [] });
     expect(motivosDoShard(m)).toEqual([
-      [null, 'enviado'],
+      ['preco-igual', 'pulado'],
       ['preco-igual', 'pulado'],
     ]);
   });
@@ -2012,7 +2016,7 @@ describe('J-1 / D-1 — um cancelamento para o lote DEPOIS do item em voo', () =
 
 // Cada checkpoint regrava dois documentos que crescem com o job, e o Firestore
 // cobra cada um pelo tamanho INTEIRO — o número de lotes é o custo sob teste.
-describe('os pulos dividem UM checkpoint; um envio que pousou nunca espera', () => {
+describe('um despacho, UM checkpoint — enviado, recusado ou pulado', () => {
   /** Um job de 3 anúncios; os de `iguais` já estão no preço-alvo na loja. */
   function tresAnuncios(m: Mundo, iguais: readonly number[]): void {
     semearJob(m, { fila: tresItens(), planejamentoConcluido: true });
@@ -2034,15 +2038,21 @@ describe('os pulos dividem UM checkpoint; um envio que pousou nunca espera', () 
     expect(motivosDoShard(m)).toEqual(Array.from({ length: 3 }, () => ['preco-igual', 'pulado']));
   });
 
-  it('QUASE-IGUAL: 3 envios ⇒ 3 lotes — uma queda só pode repetir UM', async () => {
+  it('⚠️ 3 envios ⇒ UM lote, com as 3 linhas e a `fila` vazia', async () => {
     const m = mundo();
     tresAnuncios(m, []);
     expect(await rodar(m)).toBe('done');
-    expect(m.db.lotes).toHaveLength(3);
-    expect(jobNoBanco(m).enviados).toBe(3);
+    expect(m.db.lotes).toHaveLength(1);
+    expect(jobNoBanco(m)).toMatchObject({
+      enviados: 3,
+      fila: [],
+      filaRestante: 0,
+      relatorioLinhas: 3,
+    });
+    expect(motivosDoShard(m)).toEqual(Array.from({ length: 3 }, () => [null, 'enviado']));
   });
 
-  it('QUASE-IGUAL: um anúncio com UM model enviado e o outro igual grava na hora', async () => {
+  it('um anúncio com UM model enviado e o outro igual divide o lote com o pulo seguinte', async () => {
     const m = mundo();
     semearJob(m, {
       fila: [itemComModelos('a1', ITEM), itemSemModelo('a2', ITEM + 1)],
@@ -2056,14 +2066,15 @@ describe('os pulos dividem UM checkpoint; um envio que pousou nunca espera', () 
     m.loja.precos.set(chaveDaLoja(ITEM + 1, 0), 20);
     expect(await rodar(m)).toBe('done');
     expect(jobNoBanco(m)).toMatchObject({ enviados: 1, pulados: 2 });
-    expect(m.db.lotes).toHaveLength(2);
+    expect(m.db.lotes).toHaveLength(1);
   });
 
-  it('um envio leva junto o pulo anterior; o pulo seguinte cai no fim do lote', async () => {
+  it('pulo, envio, pulo ⇒ UM lote, com as linhas na ordem da fila', async () => {
     const m = mundo();
     tresAnuncios(m, [ITEM, ITEM + 2]);
     expect(await rodar(m)).toBe('done');
-    expect(m.db.lotes.map((l) => (l[0]?.data['fila'] as unknown[]).length)).toEqual([1, 0]);
+    expect(m.db.lotes.map((l) => (l[0]?.data['fila'] as unknown[]).length)).toEqual([0]);
+    expect(jobNoBanco(m)).toMatchObject({ enviados: 1, pulados: 2 });
   });
 
   it('⚠️ um erro no item 2 grava o pulo do item 1 antes de relançar — o retry começa no 2', async () => {

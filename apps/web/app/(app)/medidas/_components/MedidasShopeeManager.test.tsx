@@ -248,7 +248,13 @@ beforeEach(() => {
 });
 
 function Providers({ children }: { children: ReactNode }) {
-  const [qc] = useState(() => new QueryClient({ defaultOptions: QUERY_DEFAULT_OPTIONS }));
+  // The app's retry count, so the predicate is exercised; only the backoff is dropped.
+  const [qc] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: { queries: { ...QUERY_DEFAULT_OPTIONS.queries, retryDelay: 0 } },
+      }),
+  );
   return (
     <MantineTestProvider>
       <QueryClientProvider client={qc}>{children}</QueryClientProvider>
@@ -505,12 +511,10 @@ describe('MedidasShopeeManager — cards and rows', () => {
     });
     show({ [CONTA]: [CAMISETAS] });
     const linha = linhaDe(CONTA, 0);
-    fireEvent.click(
-      await within(linha).findByRole('button', { name: 'Tentar de novo' }, { timeout: 8000 }),
-    );
+    fireEvent.click(await within(linha).findByRole('button', { name: 'Tentar de novo' }));
     expect(await within(linha).findByText('Sem nome')).toBeTruthy();
     expect(n).toBe(4);
-  }, 12_000);
+  });
 
   it('NEAR-MISS: a non-repeatable row failure (a rate limit) offers no "Tentar de novo"', async () => {
     show({ [CONTA]: [{ ...CALCAS, size_chart_id: ID_LIMITADO }] });

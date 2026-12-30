@@ -36,6 +36,14 @@ describe('alinharVariacaoNova', () => {
     expect(r).toEqual({ combos: [cor('Branca', '52055'), tam('G')], issues: [] });
   });
 
+  it('EQUAL pair: the spelling ML chose for its own colour is reused, case aside', () => {
+    const r = alinhar(
+      [cor('Azul Marinho'), tam('G')],
+      [publicada([cor('Azul Marinho'), tam('M')], [cor('Azul-marinho', '283161'), tam('M')])],
+    );
+    expect(r).toEqual({ combos: [cor('Azul-marinho', '283161'), tam('G')], issues: [] });
+  });
+
   it('⚠️ NEAR-MISS: a sibling whose live value is another colour is refused, never copied', () => {
     // The sibling was moved to another option in the ERP: copying its live value
     // would publish a blue shirt as black.

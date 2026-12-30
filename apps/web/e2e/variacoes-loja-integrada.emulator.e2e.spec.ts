@@ -78,6 +78,8 @@ async function stubCatalogo(
 ): Promise<StubCatalogo> {
   const stub: StubCatalogo = { leituras: [], inesperadas: [] };
   const base = `${CONTA_PATH}${encodeURIComponent(contaId)}/grades`;
+  // This spec's contas differ by their number alone.
+  const contasDaqui = `${CONTA_PATH}${contaId.replace(/\d+$/, '')}`;
   await page.route(
     (url) => url.pathname.startsWith(CONTA_PATH),
     async (route: Route) => {
@@ -94,6 +96,11 @@ async function stubCatalogo(
           contentType: 'application/json',
           body: JSON.stringify(corpo),
         });
+      // The database is shared: another spec's active conta has a block of its own on this page.
+      if (req.method() === 'GET' && !pathname.startsWith(contasDaqui)) {
+        await json(200, GRADES);
+        return;
+      }
       const ehLeitura =
         req.method() === 'GET' && (pathname === base || pathname.startsWith(`${base}/`));
       if (!ehLeitura) {

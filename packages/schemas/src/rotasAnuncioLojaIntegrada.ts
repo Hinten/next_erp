@@ -14,6 +14,15 @@ import { idDocumentoEstoqueLiSchema } from './sincEstoqueLojaIntegrada';
  * (`erroContaLojaIntegradaSchema`), whose `recusas` and `fichaEm` are for these routes.
  */
 
+/** What a write valve allows, and the words `modo` carries in an answer. */
+export type ModoLi = 'off' | 'dry-run' | 'on';
+
+export const MODO_LI = {
+  off: 'off',
+  dryRun: 'dry-run',
+  on: 'on',
+} as const satisfies Record<string, ModoLi>;
+
 /** What a person picked or typed: all five fields, each one or `null`. */
 const fichaDoCorpoLiSchema = z.strictObject({
   categorias: fichaAnuncioLiSchema.shape.categorias.unwrap(),
@@ -71,6 +80,9 @@ export const respostaAnuncioStatusLiSchema = z.object({
 export type RespostaAnuncioStatusLi = z.infer<typeof respostaAnuncioStatusLiSchema>;
 export type LinhaAnuncioStatusLi = RespostaAnuncioStatusLi['listings'][number];
 
+/** The `motivo` of a row whose start did not say what it did: a doubt, although its result failed. */
+export const MOTIVO_SEM_CONFIRMACAO_LI = 'sem-confirmacao';
+
 /** The most variations one `…/desvincular` request names; a whole family has no limit. */
 export const MAX_VARIACOES_DESVINCULAR_LI = 200;
 
@@ -92,6 +104,9 @@ export type CorpoDesvincularLi = z.infer<typeof corpoDesvincularLiSchema>;
 /** Its answer: how many link documents this request deleted, 0 when none was left. */
 export const respostaDesvincularLiSchema = z.object({ apagados: z.number().int().nonnegative() });
 export type RespostaDesvincularLi = z.infer<typeof respostaDesvincularLiSchema>;
+
+/** The card's `codigo` for a stored document no click can decide on: the read's own, no job's. */
+export const CODIGO_ANUNCIO_ILEGIVEL_LI = 'documento-ilegivel';
 
 /**
  * `GET …/conta/[id]/anuncio/[produtoId]`: what the card shows. A projection of the state document:
@@ -115,6 +130,10 @@ export const respostaAnuncioLiSchema = z.object({
     z.object({ produtoId: z.string().nullable(), codigo: z.string(), mensagem: z.string() }),
   ),
   avisos: z.array(z.object({ codigo: z.string(), mensagem: z.string() })),
+  /**
+   * How far a running Enviar is: of the main product and its variations (`total`), those it is done
+   * with, a refused one included (`feitos`). `null`: none runs, or it has not listed them yet.
+   */
   progresso: z.object({ feitos: z.number(), total: z.number() }).nullable(),
   pausado: z.boolean(),
   /** The first send reached its end: Reativar is enough to show the product. */
@@ -130,6 +149,8 @@ export const respostaAnuncioLiSchema = z.object({
   }),
   /** `null` = nobody confirmed these values yet. */
   fichaEm: z.number().nullable(),
+  /** `fichaEm` of the card the last started Enviar took. A backend older than this leaves it out. */
+  fichaEnviadaEm: z.number().nullable().default(null),
   url: z.string().nullable(),
   atualizadoEm: z.number().nullable(),
   vinculos: z.array(

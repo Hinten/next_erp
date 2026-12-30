@@ -508,7 +508,13 @@ async function corpoDoPai(e: EntradaComMotorLi, ficha: FichaAnuncioLi): Promise<
   const { contaId, produtoId: raiz } = e.doc;
   const idLi = idLiDoMembro(e, raiz);
   const filhos = e.doc.membros.map((m) => m.produtoId).filter((id) => id !== raiz);
-  const lido = await lerErpDoPaiLi(e.db, { contaId, produtoId: raiz, ficha, filhos });
+  const lido = await lerErpDoPaiLi(e.db, {
+    contaId,
+    produtoId: raiz,
+    ficha,
+    filhos,
+    primeira: false,
+  });
   if (lido === null) return ausenteNoErp(e, raiz);
   const quem: QuemLi = {
     produtoId: raiz,

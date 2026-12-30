@@ -117,6 +117,8 @@ import {
 import { lerMembrosEstoqueAmazon } from './familiaEstoqueFirestore';
 import {
   DADOS_LEITURA_ESTOQUE_AMAZON,
+  type DADOS_LEITURA_RECONCILIACAO_AMAZON,
+  type LeituraListingEstoqueAmazon,
   type VeredictoListingEstoqueAmazon,
   avaliarListingEstoqueAmazon,
 } from './gateListing';
@@ -222,6 +224,10 @@ export interface OpcoesAvaliacaoEstoqueAmazon {
    * for a window build.
    */
   readonly maxGets: number | null;
+  /** The datasets every Amazon call asks for; the gate's own when absent. */
+  readonly incluir?:
+    | typeof DADOS_LEITURA_ESTOQUE_AMAZON
+    | typeof DADOS_LEITURA_RECONCILIACAO_AMAZON;
   /**
    * The link docs the caller ALREADY read for some of the SKUs, through read 1
    * at the stock projection ({@link lerVinculosDosSkusEstoqueAmazon}, or the
@@ -310,6 +316,8 @@ export type AvaliacaoLoteEstoqueAmazon =
       readonly tipo: typeof DESFECHO_AVALIACAO_ESTOQUE_AMAZON.completa;
       /** One per distinct SKU asked, sorted by SKU. */
       readonly skus: readonly AvaliacaoSkuEstoqueAmazon[];
+      /** What Amazon answered, for each SKU it was read for (refused by the gate or not). */
+      readonly leituras: ReadonlyMap<string, LeituraListingEstoqueAmazon>;
       readonly contagem: ContagemAvaliacaoEstoqueAmazon;
     }
   | {
@@ -488,7 +496,7 @@ export async function avaliarSkusEstoqueAmazon(
   // ---- 6. Amazon's live listing of every SKU still standing: the shared read, bound to stock. ----
   const leitura = await lerListingsEmLoteAmazon(ctx, [...quantidades.keys()], {
     fluxo: FLUXO_LISTING_AMAZON.estoque,
-    incluir: DADOS_LEITURA_ESTOQUE_AMAZON,
+    incluir: opcoes.incluir ?? DADOS_LEITURA_ESTOQUE_AMAZON,
     prazoMs: opcoes.prazoMs,
     maxGets: opcoes.maxGets,
   });
@@ -515,8 +523,10 @@ export async function avaliarSkusEstoqueAmazon(
   }
 
   // ---- 7. The listing gate per SKU read. ----
+  const leituras = new Map<string, LeituraListingEstoqueAmazon>();
   for (const [sku, lido] of leitura.porSku) {
     if (lido.tipo !== DESFECHO_SKU_LEITURA_LOTE_LISTINGS_AMAZON.lido) continue;
+    leituras.set(sku, lido.leitura);
     const vinculo = aptos.get(sku);
     const q = quantidades.get(sku);
     if (vinculo === undefined || q === undefined) continue;
@@ -552,6 +562,7 @@ export async function avaliarSkusEstoqueAmazon(
   return {
     tipo: DESFECHO_AVALIACAO_ESTOQUE_AMAZON.completa,
     skus: saida,
+    leituras,
     contagem: contagemDe(skus.length, resultados, lidos),
   };
 }
