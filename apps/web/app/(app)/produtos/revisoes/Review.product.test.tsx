@@ -3,7 +3,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { initializeApp } from 'firebase/app';
 import { getFirestore, type DocumentReference } from 'firebase/firestore';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildFotoRefsFromArquivoId, grupoDeVariacoesSchema } from '@delfrance/schemas';
+import {
+  buildFotoRefsFromArquivoId,
+  grupoDeVariacoesSchema,
+  MCP_PRODUTO_CAMPOS_MERCHANT,
+} from '@delfrance/schemas';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { consoleApi, type Proposal } from '@/lib/erp-mcp/console';
 import { AdminClientHttpError } from '@/lib/firebase/callable';
@@ -580,6 +584,112 @@ describe('product proposal in the product editor', () => {
         expect(button('Aprovar versão 3').disabled).toBe(true);
       },
     );
+
+    const unit = (id: string, over: object) => ({ ...child(id, over), antes: null });
+    const recipe = [{ produtoId: 'c1', quantidade: 2 }];
+    const kitPreview = {
+      ...complete.preview,
+      depois: { ...family, componentes: recipe },
+      componentes: [],
+      variacoes: [child('P', { componentes: recipe }), child('M', { componentes: recipe })],
+    };
+    const kitInput = {
+      componentes: recipe,
+      variacoes: ['P', 'M'].map((produtoId) => ({ produtoId, componentes: recipe })),
+    };
+    // The single unit of a simple product becomes its only variation: no row is born new.
+    const reused = child('P', { variacoesUid: [option('tam', 'p')] });
+    const open = () => {
+      const blocked = !!screen.queryByText(/verificar todas as partes desta edição/);
+      expect(button('Aprovar versão 3').disabled).toBe(blocked);
+      return !blocked;
+    };
+
+    it.each([
+      ['a price list with no row', { precos: input.precos }, { precos: [] }],
+      [
+        'a price list with no change',
+        { precos: input.precos },
+        { precos: [{ listaId: 'varejo' }] },
+      ],
+      [
+        'one of two price lists',
+        { precos: [...input.precos, { listaId: 'atacado', regra: {} }] },
+        {},
+      ],
+      ['an edited variation', { variacoes: input.variacoes }, { variacoes: [child('M', {})] }],
+      ['new variations', { novasVariacoes: {} }, {}],
+      [
+        'a kit recipe that cannot be read',
+        { kit: kitInput },
+        {
+          ...kitPreview,
+          variacoes: [
+            child('P', { componentes: [{ produtoId: 'c1', quantidade: 'dois' }] }),
+            kitPreview.variacoes[1],
+          ],
+        },
+      ],
+      [
+        'a kit variation without a recipe',
+        { kit: kitInput },
+        { ...kitPreview, variacoes: [child('P', {}), kitPreview.variacoes[1]] },
+      ],
+      ['a new photo', { fotos: { uploadIds: ['envio', 'outro'], remover: [0] } }, {}],
+      ['a removed video', { videos: { remover: [0, 1] } }, {}],
+      [
+        'another size chart',
+        { tabelaMedidas: { tabMediId: 't1' } },
+        { tabelaMedidas: { tabMediId: 't2' } },
+      ],
+    ])('refuses approval when the preview leaves out %s', (_name, parts, preview) => {
+      mount({
+        ...complete,
+        input: { produtoId: 'p1', ...parts },
+        preview: { ...complete.preview, ...preview },
+      });
+      expect(open()).toBe(false);
+    });
+
+    it.each([
+      ['a kit', { kit: kitInput }, kitPreview, 'Composição do produto pai e de 2 variações'],
+      [
+        'a created variation',
+        { novasVariacoes: {} },
+        { variacoes: [child('P', {}), unit('G', {})] },
+        '1 variação criada',
+      ],
+      [
+        'the single unit reused as a variation',
+        { novasVariacoes: {} },
+        { variacoes: [reused] },
+        '1 variação criada',
+      ],
+    ])('opens approval when the preview describes %s', (_name, parts, preview, line) => {
+      mount({
+        ...complete,
+        input: { produtoId: 'p1', ...parts },
+        preview: { ...complete.preview, ...preview },
+      });
+      expect(screen.getByText(line)).toBeTruthy();
+      expect(open()).toBe(true);
+    });
+
+    it('names the Google Merchant fields as the product screen does', () => {
+      const googleMerchantData = Object.fromEntries(
+        MCP_PRODUTO_CAMPOS_MERCHANT.map((key) => [key, 'x']),
+      );
+      mount({
+        ...complete,
+        input: { produtoId: 'p1', alteracoes: { extraData: { titulo: 'x', googleMerchantData } } },
+      });
+      expect(parts()).toEqual([
+        'Dados do produto9 campos: Título, ID do Google Merchant, Título (Google Merchant), ' +
+          'Categoria de produto do Google (Google Merchant), Tipo de produto (Google Merchant), ' +
+          'Faixa etária (Google Merchant), Gênero (Google Merchant), ' +
+          'Material (Google Merchant), Padrão (Google Merchant)',
+      ]);
+    });
 
     it('shows the joined proposals and what the agent chose between them', () => {
       const [a, b] = ['aaaaaaaa-0', 'bbbbbbbb-0'] as const;

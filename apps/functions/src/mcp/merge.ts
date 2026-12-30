@@ -175,10 +175,10 @@ function anterior(tool: string, preview: Bag, [area = '', a = '', b = '']: strin
     case 'kit':
       return [
         pai.componentes,
-        ...filhos.map((v) => ({
-          produtoId: v.produtoId,
-          componentes: object(v.antes).componentes,
-        })),
+        // By id: the order of the variations says nothing about a recipe.
+        Object.fromEntries(
+          filhos.map((v) => [String(v.produtoId), object(v.antes).componentes ?? null]),
+        ),
       ];
     case 'tabelaMedidas':
       return idFromRefOrNull(parte.antes);
@@ -226,6 +226,7 @@ export function produtoDaJuncao(rows: Original[]): string {
  * proposals disagree on, or whose stored value is no longer the one a proposal was made
  * from, is the agent's to settle, through `ajustes` or `descartar`. That second check is
  * what keeps "remove photo 2" from removing the photo that has taken that position since.
+ * A value the product already has is left out: its tool would refuse it as no change.
  */
 export function combinar(
   originais: Original[],
@@ -260,11 +261,14 @@ export function combinar(
       valor: campos.get(campo)!.valor,
     }));
     const atual = anterior('propor_edicao_produto', vivo, caminho);
+    // A variation the proposal itself creates is named after it, so its id changes here.
+    const citaNova = autoras.some(({ row, campos }) =>
+      JSON.stringify([campo, campos.get(campo)!.valor]).includes(row.id + '-v'),
+    );
+    const salvo = opcoes.every((o) => igual(o.valor, atual));
     const divergem = opcoes.some((o) => !igual(o.valor, opcoes[0]!.valor));
     const mudou =
-      autoras.some(({ row }) => !igual(anterior(row.tool, row.preview, caminho), atual)) &&
-      // Already saved by someone else: there is nothing left to decide.
-      !opcoes.every((o) => igual(o.valor, atual));
+      !salvo && autoras.some(({ row }) => !igual(anterior(row.tool, row.preview, caminho), atual));
     if (mudou) opcoes.push({ proposta: null, valor: mostrar(caminho[0]!, atual) });
     const meu = meus.get(campo);
     if (meu) {
@@ -273,18 +277,27 @@ export function combinar(
         decisoes.push({ campo, opcoes, escolhido: meu.valor });
     } else if (descartar.some((d) => sob(campo, d)))
       decisoes.push({ campo, opcoes, escolhido: 'Não alterar' });
-    else if (divergem || mudou)
+    else if (divergem || mudou || citaNova)
       conflitos.push({
         campo,
         motivo: [
           ...(divergem ? ['As propostas dão valores diferentes.'] : []),
           ...(mudou ? ['O cadastro mudou depois da proposta (proposta null = valor atual).'] : []),
+          ...(citaNova
+            ? [
+                'Cita pelo ID uma variação que a própria proposta cria, e esse ID muda na junção: envie o campo em ajustes sem esse ID ou descarte-o.',
+              ]
+            : []),
         ].join(' '),
         opcoes,
       });
-    else final.set(campo, { caminho, valor: opcoes[0]!.valor });
+    else if (!salvo) final.set(campo, { caminho, valor: opcoes[0]!.valor });
   }
   for (const [campo, meu] of meus) final.set(campo, meu);
+  if (!final.size && !conflitos.length)
+    throw new McpError(
+      'Não sobra nenhuma alteração: o cadastro já tem os valores propostos ou todos foram descartados. Retire as propostas com retirar_proposta.',
+    );
   return { input: montar(produtoId, final.values()), conflitos, decisoes };
 }
 

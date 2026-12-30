@@ -153,6 +153,86 @@ describe('merging proposals for one product', () => {
     expect(campos([categoria('categorias/c3'), nome])).toEqual(['alteracoes.categoriaId']);
   });
 
+  it('leaves out what the product already has, and says so when nothing else remains', () => {
+    const salvo = dados({ nome: 'Conjunto' }, { nome: 'Antigo' });
+    const tabela = proposta('propor_vinculo_tabela', { tabMediId: 't' }, { antes: null });
+    expect(combinar([salvo, tabela], vivo, {})).toEqual({
+      input: { produtoId: 'p', tabelaMedidas: { tabMediId: 't' } },
+      conflitos: [],
+      decisoes: [],
+    });
+    // Near misses that still are changes.
+    for (const nome of ['conjunto', 'Conjunto 2'])
+      expect(combinar([dados({ nome }), tabela], vivo, {}).input.alteracoes).toEqual({ nome });
+    // Saved by one proposal's value only: the other one still disagrees.
+    expect(campos([salvo, dados({ nome: 'Outro' })])).toEqual(['alteracoes.nome']);
+    // What the agent asks for in `ajustes` is never dropped in silence.
+    expect(
+      combinar([salvo, tabela], vivo, { ajustes: { alteracoes: { nome: 'Conjunto' } } }).input,
+    ).toHaveProperty('alteracoes');
+    expect(() => combinar([salvo, salvo], vivo, {})).toThrow(/Não sobra nenhuma alteração/);
+    expect(() =>
+      combinar([tabela, dados({ gtin: '7' })], vivo, {
+        descartar: ['tabelaMedidas', 'alteracoes.gtin'],
+      }),
+    ).toThrow(/Não sobra nenhuma alteração/);
+  });
+
+  it('compares the recipes of a kit by variation, not by their order', () => {
+    const [p, m] = ['p1', 'm1'].map((c, i) => ({
+      produtoId: 'v' + String(i + 1),
+      antes: { componentes: [{ produtoId: c, quantidade: 1 }] },
+    })) as [object, object];
+    const dois = { ...vivo, variacoes: [p, m] };
+    const input = { kit: { componentes: [{ produtoId: 'c', quantidade: 1 }], variacoes: [] } };
+    const conflitos = (variacoes: object[]) =>
+      combinar(
+        [proposta('propor_edicao_produto', input, { variacoes }), dados({ nome: 'Novo' })],
+        dois,
+        {},
+      ).conflitos.map((c) => c.campo);
+    expect(conflitos([m, p])).toEqual([]);
+    const trocadas = [
+      { ...p, produtoId: 'v2' },
+      { ...m, produtoId: 'v1' },
+    ];
+    expect(conflitos(trocadas)).toEqual(['kit']);
+  });
+
+  it('asks about a field that names a variation its own proposal creates', () => {
+    const base = proposta('propor_edicao_produto', {});
+    const edicao = {
+      ...base,
+      input: {
+        ...base.input,
+        novasVariacoes: { variacoes: [{ grupoId: 'g', varianteId: 'm' }] },
+        variacoes: {
+          variacoes: [
+            { produtoId: 'v1', gtin: '2' },
+            { produtoId: base.id + '-v2', gtin: '3' },
+          ],
+          ordem: [base.id + '-v2', 'v1'],
+        },
+      },
+    };
+    const nome = dados({ nome: 'Novo' });
+    const { conflitos } = combinar([edicao, nome], vivo, {});
+    expect(conflitos.map((c) => c.campo)).toEqual([
+      'variacoes.' + base.id + '-v2.gtin',
+      'variacoes.ordem',
+    ]);
+    expect(conflitos[1]!.motivo).toMatch(/esse ID muda na junção/);
+    expect(
+      combinar([edicao, nome], vivo, {
+        ajustes: { variacoes: { variacoes: [], ordem: ['v1'] } },
+        descartar: ['variacoes.' + base.id + '-v2'],
+      }),
+    ).toMatchObject({
+      conflitos: [],
+      input: { variacoes: { variacoes: [{ produtoId: 'v1', gtin: '2' }], ordem: ['v1'] } },
+    });
+  });
+
   it('reads what a complete edit was made from under each of its parts', () => {
     const edicao = (preview: object) =>
       proposta(
