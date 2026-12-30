@@ -77,7 +77,7 @@
  * ---- Config: business tunables read `process.env` LAZILY via `bulkEstoquePlan`'s
  * `envInt` (call time, never module load); pure mechanics stay code constants.
  */
-import { FieldPath, type Firestore } from 'firebase-admin/firestore';
+import { FieldPath, type Firestore, type Query } from 'firebase-admin/firestore';
 import {
   ESTADO_PUBLICACAO_ML,
   type EnvioPrecoFilaItem,
@@ -249,6 +249,50 @@ function contaRefFormsDe(integracaoId: string): string[] {
   return [toOuterRef(`integracao/${integracaoId}`), `integracao/${integracaoId}`];
 }
 
+/** One page of the anchors query: the conta, the page size, and the cursor. */
+export interface PaginaDeAncoras {
+  integracaoId: string;
+  pageLimit: number;
+  /** The last anchor id of the previous page, or null for the first one. */
+  afterAnchorId: string | null;
+}
+
+/**
+ * The anchors page WITHOUT its projection: the predicate, the order, the page
+ * size and the cursor production runs. Exported for the staging plan test
+ * (`precoPlan.staging.test.ts`), which explains it through the SDK's pipeline
+ * translation — that translation returns no rows and no plan for a query that
+ * carries a `select()`, and a projection does not change the access path.
+ */
+export function consultaDeAncorasSemProjecao(db: Firestore, pagina: PaginaDeAncoras): Query {
+  const consulta = produtoCollection
+    .ref(db, {})
+    .where('paiId', '==', null)
+    .where('integracoesComProduto', 'array-contains', pagina.integracaoId)
+    .orderBy(FieldPath.documentId())
+    .limit(pagina.pageLimit);
+  return pagina.afterAnchorId == null ? consulta : consulta.startAfter(pagina.afterAnchorId);
+}
+
+/** The anchors page as production reads it: {@link consultaDeAncorasSemProjecao} + its field mask. */
+export function consultaDeAncoras(db: Firestore, pagina: PaginaDeAncoras): Query {
+  // `paiId` is constrained by the query; `publicado` no longer is, and BOTH
+  // still ride the mask so that a page row and a by-ids row stay the SAME
+  // shape. ⚠️ On THIS path that is shape parity only — no consumer of
+  // `fetchPrecoPage` (`precoSync`, `precoReconciliacao`) reads `publicado`,
+  // so dropping it here changes no behaviour today. The field's one reader is
+  // `precoManual`, which is fed exclusively by `fetchPrecoFamiliasByIds`;
+  // the live trapdoor is on THAT mask, and the ⚠️ that matters sits there.
+  // Both are pinned by the "#1087: `publicado` still rides BOTH fetchers’
+  // projection" guard, which also asserts these two lists stay EQUAL.
+  return consultaDeAncorasSemProjecao(db, pagina).select(
+    'precos',
+    'propagatePriceToChildren',
+    'publicado',
+    'paiId',
+  );
+}
+
 export const fetchPrecoPage: FetchPrecoPage = async (db, args) => {
   const pageLimit = args.pageLimit ?? precoPageLimit();
   const afterAnchorId = args.afterAnchorId ?? null;
@@ -263,24 +307,11 @@ export const fetchPrecoPage: FetchPrecoPage = async (db, args) => {
   // ⚠️ No `publicado == true`: see the module docblock's "Discovery scope".
   // `integracoesComProduto` already carries the live-listing question, in real
   // time; `publicado` is a catalogue flag, and gating on it was #804's class 1.
-  let anchorsQuery = produtoCollection
-    .ref(db, {})
-    .where('paiId', '==', null)
-    .where('integracoesComProduto', 'array-contains', args.integracaoId)
-    // `paiId` is constrained by the query; `publicado` no longer is, and BOTH
-    // still ride the mask so that a page row and a by-ids row stay the SAME
-    // shape. ⚠️ On THIS path that is shape parity only — no consumer of
-    // `fetchPrecoPage` (`precoSync`, `precoReconciliacao`) reads `publicado`,
-    // so dropping it here changes no behaviour today. The field's one reader is
-    // `precoManual`, which is fed exclusively by `fetchPrecoFamiliasByIds`;
-    // the live trapdoor is on THAT mask, and the ⚠️ that matters sits there.
-    // Both are pinned by the "#1087: `publicado` still rides BOTH fetchers’
-    // projection" guard, which also asserts these two lists stay EQUAL.
-    .select('precos', 'propagatePriceToChildren', 'publicado', 'paiId')
-    .orderBy(FieldPath.documentId())
-    .limit(pageLimit);
-  if (afterAnchorId != null) anchorsQuery = anchorsQuery.startAfter(afterAnchorId);
-  const anchorsSnap = await anchorsQuery.get();
+  const anchorsSnap = await consultaDeAncoras(db, {
+    integracaoId: args.integracaoId,
+    pageLimit,
+    afterAnchorId,
+  }).get();
 
   const rows: PrecoFamilyRow[] = [];
   for (const doc of anchorsSnap.docs) {
