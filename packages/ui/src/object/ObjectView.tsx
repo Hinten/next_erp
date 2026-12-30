@@ -581,6 +581,7 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
     id: docSnap.data?.id,
     fromCache: docSnap.fromCache,
     isDirty: form.formState.isDirty,
+    isDirtyNow: () => form.control._formState.isDirty,
     onSeed: (serverTruth) => {
       const seeded: Record<string, unknown> = {
         ...emptyDefaults,

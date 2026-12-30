@@ -20,7 +20,9 @@ import { warmRoutes } from './helpers/warmup';
  * Emulator-only (`e2e-emulator.yml`): the trigger is served locally from
  * `firebase.e2e.json`'s functions codebase. NOTE: in the emulator, Admin SDK
  * seed writes ALSO fire the trigger — the fixture pedido is seeded at
- * `iniciado` (a no-effect estado), which doubles as the function warm-up.
+ * `iniciado`, a no-effect estado. That seed does NOT warm the function in time:
+ * the emulator delivers events one by one, so `global-setup.ts` starts every
+ * trigger beforehand (`_helpers/warm-emulator-functions.ts`).
  */
 
 const prefix = e2ePrefix('ped-estoque');
@@ -55,16 +57,30 @@ function conflitoModal(page: Page) {
   return page.getByRole('dialog', { name: 'Pedido alterado' });
 }
 
-/** Change the pedido estado through the real editor (same path as the vendas
- *  estado spec): Estado/Histórico tab → Select → Salvar → back on /pedidos. */
-async function mudarEstadoViaUI(page: Page, estadoLabel: string) {
+/**
+ * Open the editor and pick an estado, once it shows the one the pedido has now.
+ *
+ * The editor paints this browser's cached copy first and corrects it when the
+ * server answers. The cached copy is from BEFORE the previous save, because a
+ * transaction does not update the cache. An edit made on it keeps that old
+ * version as its baseline, and the save rightly opens "Pedido alterado".
+ */
+async function escolherEstado(page: Page, atual: string, novo: string) {
   await page.goto(`/pedidos/${pedidoId}/editar`);
   await expect(page.getByRole('tab', { name: 'Principal' })).toBeVisible({ timeout: 30_000 });
   await page.getByRole('tab', { name: 'Estado/Histórico' }).click();
-  await page.getByRole('combobox', { name: 'Estado', exact: true }).click();
-  await page.getByRole('option', { name: estadoLabel, exact: true }).click();
+  const estado = page.getByRole('combobox', { name: 'Estado', exact: true });
+  await expect(estado).toHaveValue(atual, { timeout: 30_000 });
+  await estado.click();
+  await page.getByRole('option', { name: novo, exact: true }).click();
+}
+
+/** Change the pedido estado through the real editor (same path as the vendas
+ *  estado spec): Estado/Histórico tab → Select → Salvar → back on /pedidos. */
+async function mudarEstadoViaUI(page: Page, atual: string, novo: string) {
+  await escolherEstado(page, atual, novo);
   await page.getByRole('button', { name: 'Salvar alterações' }).click();
-  await esperarVoltarParaLista(page, `Salvar "${estadoLabel}"`);
+  await esperarVoltarParaLista(page, `Salvar "${novo}"`);
 }
 
 /**
@@ -99,7 +115,7 @@ test('the trigger reserves, removes and returns stock across the pedido lifecycl
 
   // 1. iniciado → pago: the trigger RESERVES. The estoque doc is created by the
   // sync itself (poll starts from a missing doc — trigger delivery is async).
-  await mudarEstadoViaUI(page, 'Pago');
+  await mudarEstadoViaUI(page, 'Iniciado', 'Pago');
   await expect
     .poll(async () => (await getProdutoEstoque(produtoId, depositoId))?.quantidadeReservada, {
       timeout: 30_000,
@@ -126,7 +142,7 @@ test('the trigger reserves, removes and returns stock across the pedido lifecycl
   await expect(page.getByText('Reserva', { exact: true })).toBeVisible({ timeout: 30_000 });
 
   // 3. pago → finalizado: physical removal + reservation release, atomically.
-  await mudarEstadoViaUI(page, 'Finalizado');
+  await mudarEstadoViaUI(page, 'Pago', 'Finalizado');
   await expect
     .poll(async () => (await getProdutoEstoque(produtoId, depositoId))?.quantidade, {
       timeout: 30_000,
@@ -144,7 +160,7 @@ test('the trigger reserves, removes and returns stock across the pedido lifecycl
   expect(typeof aposRemocao.data?.dataRemocaoEstoque).toBe('number');
 
   // 4. finalizado → cancelado: stock returns, snapshot + markers cleared.
-  await mudarEstadoViaUI(page, 'Cancelado');
+  await mudarEstadoViaUI(page, 'Finalizado', 'Cancelado');
   await expect
     .poll(async () => (await getProdutoEstoque(produtoId, depositoId))?.quantidade, {
       timeout: 30_000,
@@ -199,11 +215,7 @@ test('the sync writing its snapshot back does not read as a concurrent edit', as
   // Sequence: save-and-continue to arm the stale baseline, wait server-side for
   // the write-back to actually land, then edit something the sync never touches
   // and save for real.
-  await page.goto(`/pedidos/${pedidoId}/editar`);
-  await expect(page.getByRole('tab', { name: 'Principal' })).toBeVisible({ timeout: 30_000 });
-  await page.getByRole('tab', { name: 'Estado/Histórico' }).click();
-  await page.getByRole('combobox', { name: 'Estado', exact: true }).click();
-  await page.getByRole('option', { name: 'Pago', exact: true }).click();
+  await escolherEstado(page, 'Cancelado', 'Pago');
   await page.getByRole('button', { name: 'Salvar e continuar editando' }).click();
 
   // The write-back has landed: the baseline in memory is now provably stale.

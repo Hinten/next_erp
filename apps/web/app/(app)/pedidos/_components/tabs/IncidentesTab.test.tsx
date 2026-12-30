@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FormEvent } from 'react';
+import { useLayoutEffect, type FormEvent } from 'react';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { FirebaseError } from 'firebase/app';
 import { MantineTestProvider } from '@/lib/testing/mantine';
@@ -244,6 +244,33 @@ beforeEach(() => {
   saveIncidenteMock.mockResolvedValue(undefined);
   deleteIncidenteMock.mockReset();
   deleteIncidenteMock.mockResolvedValue(undefined);
+});
+
+describe('IncidentesTab — the server-truth re-seed', () => {
+  // The edit lands after the server snapshot commits and before that render's
+  // effects run, which is where a real click can land.
+  function EditarNoCommit({ ativo }: { ativo: boolean }) {
+    useLayoutEffect(() => {
+      if (ativo) fireEvent.change(motivoInput(), { target: { value: 'Motivo digitado' } });
+    }, [ativo]);
+    return null;
+  }
+
+  it('keeps an edit made right after the server snapshot commits', () => {
+    const emitir = (fromCache: boolean) => {
+      snapState.current = { ...snapshotOf(incidente()), fromCache } as typeof snapState.current;
+      return (
+        <>
+          {tab()}
+          <EditarNoCommit ativo={!fromCache} />
+        </>
+      );
+    };
+    const { rerender } = render(emitir(true));
+    fireEvent.click(screen.getByRole('button', { name: 'Editar' }));
+    rerender(emitir(false));
+    expect(motivoInput().value).toBe('Motivo digitado');
+  });
 });
 
 describe('IncidentesTab — the resolução lock re-arms from live data (#1250)', () => {

@@ -1,19 +1,21 @@
+import { useLayoutEffect } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { render } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
+import { useForm } from 'react-hook-form';
 import { useServerTruthSeed, type ServerTruthSeedArgs } from './useServerTruthSeed';
+
+type Emission = Omit<ServerTruthSeedArgs, 'onSeed' | 'isDirtyNow'>;
 
 /**
  * Drives the hook through a snapshot sequence. Each entry is one emission; the
  * component re-renders per entry, which is what a live `onSnapshot` does.
  */
-function Harness(props: Omit<ServerTruthSeedArgs, 'onSeed'> & { onSeed: (s: boolean) => void }) {
-  useServerTruthSeed(props);
+function Harness(props: Emission & { onSeed: (s: boolean) => void }) {
+  useServerTruthSeed({ ...props, isDirtyNow: () => props.isDirty });
   return null;
 }
 
-function seedThrough(
-  emissions: ReadonlyArray<Omit<ServerTruthSeedArgs, 'onSeed'>>,
-): Array<boolean> {
+function seedThrough(emissions: ReadonlyArray<Emission>): Array<boolean> {
   const seen: boolean[] = [];
   const onSeed = (serverTruth: boolean) => void seen.push(serverTruth);
   const { rerender } = render(<Harness {...emissions[0]!} onSeed={onSeed} />);
@@ -129,5 +131,38 @@ describe('useServerTruthSeed', () => {
     // The form goes dirty WITHOUT a new snapshot — no re-seed may fire.
     rerender(<Harness id="p1" fromCache={true} isDirty={true} onSeed={onSeed} />);
     expect(onSeed).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * A real RHF form whose operator edits the field at the first instant they
+ * possibly could: after the server snapshot commits, before React runs that
+ * render's passive effects. The layout effect stands in for the click event —
+ * it occupies exactly that slot, without depending on timing.
+ */
+function EdicaoNoCommitDoServidor({ fromCache }: { fromCache: boolean }) {
+  const form = useForm({ defaultValues: { estado: 'finalizado' } });
+  useServerTruthSeed({
+    id: 'p1',
+    fromCache,
+    isDirty: form.formState.isDirty,
+    isDirtyNow: () => form.control._formState.isDirty,
+    onSeed: () => form.reset({ estado: 'finalizado' }),
+  });
+  useLayoutEffect(() => {
+    if (!fromCache) form.setValue('estado', 'cancelado', { shouldDirty: true });
+  }, [fromCache, form]);
+  return <output>{`${form.watch('estado')} dirty=${String(form.formState.isDirty)}`}</output>;
+}
+
+describe('useServerTruthSeed — edit racing the server snapshot', () => {
+  it('keeps an edit made right after the server snapshot commits', () => {
+    // The pedido editor lost an operator's "Cancelado" this way: the correction
+    // ran from a passive effect still holding the pre-click `isDirty: false`, so
+    // `form.reset` wiped the edit and the save said "Nenhuma alteração".
+    const { rerender } = render(<EdicaoNoCommitDoServidor fromCache />);
+    expect(screen.getByRole('status').textContent).toBe('finalizado dirty=false');
+    rerender(<EdicaoNoCommitDoServidor fromCache={false} />);
+    expect(screen.getByRole('status').textContent).toBe('cancelado dirty=true');
   });
 });
