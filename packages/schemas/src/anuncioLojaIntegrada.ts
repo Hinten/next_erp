@@ -414,6 +414,7 @@ export const anuncioLojaIntegradaSchema = z.object({
   fotos: registroFotosLiSchema.nullable().default(null),
 
   // What the card shows.
+  /** Written only as `null`: how far a run is stands in `membros`. */
   progresso: z.object({ feitos: contagemSchema, total: contagemSchema }).nullable().default(null),
   codigo: z.string().nullable().default(null),
   /** The action that wrote `codigo`: a later Pausar leaves an open Enviar error in place. */

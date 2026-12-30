@@ -12,6 +12,8 @@
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import {
+  ACAO_ANUNCIO_LI,
+  CODIGO_ANUNCIO_ILEGIVEL_LI,
   MENSAGEM_INICIO_ANUNCIO_LI,
   type RespostaAnuncioLi,
   anuncioLojaIntegradaSchema,
@@ -63,7 +65,7 @@ const guardadoNoCartaoLiSchema = z.object({
   mensagem: F.mensagem.catch(null),
   problemas: F.problemas.catch([]),
   avisos: F.avisos.catch([]),
-  progresso: F.progresso.catch(null),
+  membros: F.membros.catch([]),
   pausado: F.pausado.catch(false),
   url: F.url.catch(null),
   atualizadoEm: F.atualizadoEm.catch(null),
@@ -79,7 +81,7 @@ const andamentoNoCartaoLiSchema = anuncioLojaIntegradaSchema.pick({
 });
 
 /** The code of a document no click can decide on: the answer every button of the card would get. */
-const ILEGIVEL = 'documento-ilegivel' satisfies RespostaInicioStatusLi['kind'];
+const ILEGIVEL = CODIGO_ANUNCIO_ILEGIVEL_LI satisfies RespostaInicioStatusLi['kind'];
 
 export type LeituraDoCartaoLi =
   | { readonly kind: 'cartao'; readonly resposta: RespostaAnuncioLi }
@@ -118,7 +120,7 @@ export async function lerCartaoAnuncioLi(
   const ilegivel = cabecalhoDoInicioLi(lida) === 'ilegivel';
   const leitura = daMesmaChaveLi(lida, e) ? lida : AUSENTE;
   const bruto = leitura.kind === 'ausente' ? {} : leitura.bruto;
-  const { intencao, ocultos, ...guardado } = guardadoNoCartaoLiSchema.parse(bruto);
+  const { intencao, ocultos, membros, ...guardado } = guardadoNoCartaoLiSchema.parse(bruto);
   const andamento = andamentoNoCartaoLiSchema.safeParse(bruto);
   const emAndamento = andamento.success && emAndamentoAnuncioLi(andamento.data, deps.agoraMs());
 
@@ -131,6 +133,13 @@ export async function lerCartaoAnuncioLi(
     intencao !== null &&
     !emAndamento &&
     !vinculos.some((v) => v.produtoId === intencao.produtoId && v.idLi !== null);
+
+  // A status job lists the main product alone and marks nothing.
+  const enviando = emAndamento && guardado.acao === ACAO_ANUNCIO_LI.enviar;
+  const progresso =
+    enviando && membros.length > 0
+      ? { feitos: membros.filter((m) => m.feito).length, total: membros.length }
+      : null;
 
   const { guardada, guardadaEm } = fichaGuardadaLi(leitura);
   const ehUsado = typeof raiz.ehUsado === 'boolean' ? raiz.ehUsado : null;
@@ -146,6 +155,7 @@ export async function lerCartaoAnuncioLi(
         ? null
         : chaveDaFamiliaLi({ contaId, familia: produtoId }),
     emAndamento,
+    progresso,
     primeiraTerminada,
     skuIncerto: incerta ? intencao.sku : null,
     ficha: guardada ?? fichaInicialLi({ contaId, links: linksDaRaiz, ehUsado }),

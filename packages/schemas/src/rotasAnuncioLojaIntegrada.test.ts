@@ -2,10 +2,16 @@ import { describe, expect, it } from 'vitest';
 import type { z } from 'zod';
 import { MAX_DESCRICAO_FICHA_LI } from './anuncioLojaIntegrada';
 import { erroContaLojaIntegradaSchema } from './contaLojaIntegrada';
+import {
+  codigoAnuncioLiSchema,
+  codigoRecusaAnuncioLiSchema,
+} from './mensagensAnuncioLojaIntegrada';
 import { RESULTADO_ENVIO_PRECO_LI } from './precoManualLojaIntegrada';
 import {
+  CODIGO_ANUNCIO_ILEGIVEL_LI,
   MAX_PRODUTOS_ANUNCIO_STATUS_LI,
   MAX_VARIACOES_DESVINCULAR_LI,
+  MODO_LI,
   corpoAnuncioStatusLiSchema,
   corpoDesvincularLiSchema,
   corpoPublicarLiSchema,
@@ -98,6 +104,21 @@ describe('the requests', () => {
     expect(ok({ alvo: ids(201) })).toBe(false);
     expect(ok({ alvo: 'tudo' })).toBe(false);
     expect(ok({ motivo: 'x' })).toBe(false);
+  });
+});
+
+describe('the words of the answers', () => {
+  it('the three modes, word for word', () => {
+    expect(MODO_LI).toEqual({ off: 'off', dryRun: 'dry-run', on: 'on' });
+  });
+
+  it('the code of a document that cannot be read is no job code and no refusal', () => {
+    const codigos: readonly string[] = [
+      ...codigoAnuncioLiSchema.options,
+      ...codigoRecusaAnuncioLiSchema.options,
+    ];
+    expect(CODIGO_ANUNCIO_ILEGIVEL_LI).toBe('documento-ilegivel');
+    expect(codigos).not.toContain(CODIGO_ANUNCIO_ILEGIVEL_LI);
   });
 });
 

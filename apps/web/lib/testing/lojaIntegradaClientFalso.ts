@@ -42,6 +42,7 @@ export function lojaIntegradaClientFalso(
     resultadosPrecos: naoEsperado('resultadosPrecos'),
     atualizarPrecos: naoEsperado('atualizarPrecos'),
     andamentoPrecos: naoEsperado('andamentoPrecos'),
+    mudarStatusAnuncio: naoEsperado('mudarStatusAnuncio'),
   };
   return { ...base, ...metodos };
 }
