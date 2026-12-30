@@ -874,6 +874,16 @@ gcloud firestore indexes composite list --project <project-id> --database defaul
 # must read READY
 ```
 
+**The price job has an index of its own to check** (2026-12-30):
+`produtos(paiId ASC, integracoesComProduto CONTAINS, __name__ ASC)`, the `CONTAINS` twin of the
+anchor composite above. The job plans in closed id ranges (`marcosDoPlano` on the job document),
+and it runs correctly without the index — but then the boundaries read scans the index entry of
+every root produto, and each plan page should fetch the document of every root produto inside its
+id range, of any channel (inferred from the plan measured for a cursor-only page on that index
+set, not measured itself), where with the index it fetches only its own 25. The same list command
+shows it; `ML staging Enterprise queries` fails on staging when it is not READY there
+(`precoPlan.staging.test.ts`).
+
 On STAGING that check is automated: `ML staging Enterprise queries` (ci-mercado-livre.yml,
 `test:staging`) explains the SDK's pipeline translation (`createFrom`) of the walk's own
 query, minus its projection — the first and the last page of EACH ref form — on every

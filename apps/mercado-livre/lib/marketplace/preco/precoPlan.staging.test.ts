@@ -1,41 +1,40 @@
 /**
- * What ONE page of the price job's anchors query reads, on the real staging
- * Firestore (Enterprise) — a guard over the plan measured on 2026-12-30.
+ * What the price job reads to plan its anchors, on the real staging Firestore
+ * (Enterprise) — a guard over the plans measured on 2026-12-30.
  *
- * The query is `paiId == null` + `integracoesComProduto array-contains <conta>`,
- * ordered by document id, in pages of 25 (`consultaDeAncoras`; Shopee's
- * `lerPaginaDeFamiliasDePreco` has the same shape). What the planner does with
- * it today, and what this suite pins:
+ * The anchors query is `paiId == null` + `integracoesComProduto array-contains
+ * <conta>`, ordered by document id (`consultaDeAncoras`). Two facts measured
+ * here decide how the job uses it:
  *
- *  1. It bounds the index on `paiId [null]` ONLY. The conta is a filter applied
- *     to each index entry, so every page scans the entry of every ROOT produto
- *     of the project — never a variation child's.
- *  2. The conta is tested on the INDEX ENTRY, before any document is fetched:
- *     no page reads the document of a produto that lacks the conta.
- *  3. ⚠️ NO page stops at its limit. Both indexes that serve the query order
- *     the root entries by the ARRAY VALUE before the key, so key order has to
- *     be sorted: every page fetches the document of EVERY anchor of the conta
- *     after its cursor, sorts them, and returns the first few. With 9 anchors
- *     in pages of 3, the first page fetched 9 documents and the second 6.
+ *  - ⚠️ NO plan of it stops at its limit. The planner fetches and sorts every
+ *    document its bounds leave, then applies the limit. A page bounded only by
+ *    its cursor fetched every anchor of the conta after the cursor (and, on an
+ *    index set without the `CONTAINS` index, every ROOT produto of any channel
+ *    after it): a job of N anchors in pages of P fetched N² / (2 × P) documents
+ *    or more.
+ *  - A page given BOTH ends of its id range fetches the range.
  *
- * (1) is cheap: index entries are billed by BYTES — a plan's read units were
- * `documents + ceil(index bytes / 4 KiB)` on every plan measured (50 entries +
- * 9 documents = 11 units).
+ * So the job reads the page boundaries once (`lerMarcosDoPlano`) and then reads
+ * each page as a closed range. This suite pins both reads:
  *
- * (3) is the expensive part, and it is OPEN: a job of N anchors in pages of P
- * fetches about N² / (2 × P) documents, where reading each anchor once would be
- * N. The fix is not decided — an index with the array as `CONTAINS` (the scan
- * would then be bounded on the conta and already in key order; #705 saw the
- * planner prefer the ASC form with both declared, so it has to be measured),
- * or reading the conta's anchors once per job. Until one lands, this suite pins
- * (3) as the CEILING: it reds if a page starts to fetch more than the anchors
- * left after its cursor. When a fix lands, lower the two document ceilings to
- * the page size.
+ *  1. THE BOUNDARIES READ scans one index entry per anchor of the conta and
+ *     fetches one document per anchor — no entry of another conta, no variation
+ *     child, no document without the conta.
+ *  2. A PAGE WITH BOTH ENDS scans and fetches its own anchors only.
  *
- * What the ceilings rule out today: a scan that also walks the variation
- * children (several per root produto), and a page that fetches the document of
- * a produto without the conta. The seed makes each of those plans read provably
- * past its ceiling.
+ * Both ceilings are the anchors the read returns plus one. They hold only on
+ * `produtos(paiId ASC, integracoesComProduto CONTAINS, __name__ ASC)`: on the
+ * ASC twin alone the boundaries read scans the entry of every root produto, and
+ * a page with both ends fetches the neighbours inside its id range too. A red
+ * here therefore also means that index is not READY on staging. The seed makes
+ * each of those plans read provably past its ceiling.
+ *
+ * It also reports — without judging it — what a page bounded only by its cursor
+ * reads today: the day that line shows a page that stops at its limit, the
+ * boundaries are no longer needed.
+ *
+ * (Index entries are billed by BYTES: a plan's read units were `documents +
+ * ceil(index bytes / 4 KiB)` on every plan measured.)
  *
  * Mock data only, under a per-run `e2e-` prefix, removed in `afterAll`; a
  * crashed run's leftovers are reclaimed by a later run.
@@ -48,7 +47,12 @@ import { produtoCollection } from '@delfrance/data/admin/collections';
 import { getAdminFirestore } from '@/lib/firebase/admin';
 import { contadoresDoCabecalho } from '@/lib/firebase/explainPlan.mjs';
 import { STAGING } from '@/vitest.staging.setup';
-import { consultaDeAncoras, consultaDeAncorasSemProjecao } from './precoPlan';
+import {
+  consultaDeAncoras,
+  consultaDeAncorasSemProjecao,
+  consultaDeTodasAsAncorasSemProjecao,
+  lerMarcosDoPlano,
+} from './precoPlan';
 
 /* --------------------------------- the seed -------------------------------- */
 
@@ -108,23 +112,23 @@ const TODOS_OS_IDS = [...SEMENTE.map((s) => s.id), ...IDS_DOS_FILHOS];
 /* ------------------------------- the ceilings ------------------------------ */
 
 /**
- * (1) Index entries a page may scan beyond the project's root produtos: the
- * seeking page scanned one more than the root count on both measured runs, and
- * another lane may create a root produto between the count and the plan.
+ * Entries or documents a read may touch beyond the anchors it returns: a seeking
+ * scan read one entry past its range on the plans measured.
  */
-const FOLGA_DE_RAIZES = 3;
-/** (2)+(3) Documents the page WITHOUT a cursor may fetch: every anchor of X. */
-const DOCUMENTOS_DA_PRIMEIRA_PAGINA = ANCORAS_DE_X;
-/** The cursor of the second page judged: the last anchor of X's FIRST page. */
-const CURSOR = IDS_DE_X[PAGINA - 1]!;
-/** (2)+(3) Documents a page with that cursor may fetch: X's anchors after it. */
-const DOCUMENTOS_DA_PAGINA_COM_CURSOR = ANCORAS_DE_X - PAGINA;
-/**
- * Root produtos seeded after that cursor, of BOTH contas: the fewest documents
- * a page with it fetches when the conta is tested on the document, not on the
- * index entry.
- */
-const RAIZES_DEPOIS_DO_CURSOR = SEMENTE.filter((s) => s.id > CURSOR).length;
+const FOLGA = 1;
+/** (1) The boundaries read: every anchor of X, once. */
+const TETO_DOS_MARCOS = ANCORAS_DE_X + FOLGA;
+/** (2) A page with both ends: its own anchors. */
+const TETO_DA_PAGINA = PAGINA + FOLGA;
+/** The boundaries the job must get for X: the last anchor of each full page. */
+const MARCOS_DE_X = IDS_DE_X.filter((_, i) => (i + 1) % PAGINA === 0);
+/** The page judged: X's SECOND one, between its first two boundaries. */
+const DEPOIS_DE = MARCOS_DE_X[0]!;
+const ATE = MARCOS_DE_X[1]!;
+/** Root produtos seeded inside that id range, of BOTH contas. */
+const RAIZES_NA_FAIXA = SEMENTE.filter((s) => s.id > DEPOIS_DE && s.id <= ATE).length;
+/** X's anchors after that cursor: what the page fetches without its upper end. */
+const ANCORAS_DEPOIS_DO_CURSOR = IDS_DE_X.filter((produtoId) => produtoId > DEPOIS_DE).length;
 
 function relatar(linha: string): void {
   process.stdout.write(`${linha}\n`);
@@ -156,12 +160,6 @@ async function explainProxy(
     ids: snap.results.map((r) => r.ref?.id ?? '(no ref)'),
     plano: plano.trim() === '' ? null : plano,
   };
-}
-
-/** How many ROOT produtos the project holds right now (an aggregation, no documents). */
-async function contarRaizes(db: Firestore): Promise<number> {
-  const snap = await produtoCollection.ref(db, {}).where('paiId', '==', null).count().get();
-  return snap.data().count;
 }
 
 async function semear(db: Firestore): Promise<void> {
@@ -233,6 +231,7 @@ async function varrerSobrasAntigas(db: Firestore): Promise<{ apagados: number; v
     integracaoId: MARCA_DA_SUITE,
     pageLimit: LIMITE_DE_SOBRAS,
     afterAnchorId: null,
+    ateAnchorId: null,
   })
     .select()
     .get();
@@ -286,90 +285,131 @@ describe.skipIf(!STAGING)('the price job’s anchors page on the real staging Fi
     expect(restos, `staging cleanup left documents behind under ${RUN}`).toEqual([]);
   }, LIMITE_DA_LIMPEZA_MS);
 
-  it('PLAN — a page of anchors scans root produtos only, and fetches only documents of its conta', async () => {
+  /** One judged read: its plan's two scan counters, `null` when the plan omits one. */
+  interface Leitura {
+    rotulo: string;
+    indice: number | null;
+    documentos: number | null;
+  }
+
+  /**
+   * Explain a projection-less query through the proxy, check it returns exactly
+   * `esperado`, and report its counters.
+   */
+  async function medir(
+    rotulo: string,
+    consulta: FirebaseFirestore.Query,
+    esperado: readonly string[],
+  ): Promise<Leitura> {
+    const { plano, ids } = await explainProxy(db, rotulo, consulta);
+    expect(plano, `${rotulo}: the proxy returned no plan text`).not.toBeNull();
+    expect(ids, `${rotulo}: the proxy read different anchors than production`).toEqual(esperado);
+    const contadores = contadoresDoCabecalho(plano!);
+    const indice = contadores['index row scanned'] ?? null;
+    const documentos = contadores['entity row scanned'] ?? null;
+    relatar(
+      `[staging] anchors, ${rotulo}: index rows scanned ${indice ?? '?'}, entity rows scanned ` +
+        `${documentos ?? '?'}, read units ${contadores['read units'] ?? '?'}`,
+    );
+    return { rotulo, indice, documentos };
+  }
+
+  /** Why a read is over its ceiling — empty when it is inside it. */
+  function julgar({ rotulo, indice, documentos }: Leitura, teto: number): string[] {
+    const motivos: string[] = [];
+    // No counter is no proof: a plan that omits one must not pass on it.
+    if (indice == null) motivos.push(`${rotulo} — NO_INDEX_COUNTER`);
+    else if (indice > teto) motivos.push(`${rotulo} — INDEX_ROWS ${indice} > ${teto}`);
+    if (documentos == null) motivos.push(`${rotulo} — NO_DOCUMENT_COUNTER`);
+    else if (documentos > teto) motivos.push(`${rotulo} — DOCUMENTS ${documentos} > ${teto}`);
+    return motivos;
+  }
+
+  it('the boundaries, then one closed range per boundary, read every anchor of the conta exactly once', async () => {
+    const marcos = await lerMarcosDoPlano(db, { integracaoId: X, pageLimit: PAGINA });
+    // The last anchor of each full page — no neighbour's id, no child's.
+    expect(marcos).toEqual(MARCOS_DE_X);
+
+    // The walk the job does, on the production query (projection included).
+    const lidos: string[] = [];
+    let cursor: string | null = null;
+    for (const ate of [...marcos, null]) {
+      const pagina = await consultaDeAncoras(db, {
+        integracaoId: X,
+        pageLimit: PAGINA,
+        afterAnchorId: cursor,
+        ateAnchorId: ate,
+      }).get();
+      lidos.push(...pagina.docs.map((d) => d.id));
+      cursor = ate;
+    }
+    // `endAt` is inclusive and `startAfter` exclusive on the real SDK: a boundary
+    // anchor is read by its own range and by no other. The tail here is empty.
+    expect(lidos).toEqual(IDS_DE_X);
+  });
+
+  it('PLAN — the boundaries read and a page with both ends touch only their own anchors', async () => {
     // Anti-vacuity: a ceiling at or above what a failing plan reads proves nothing.
     expect(
-      FOLGA_DE_RAIZES,
-      '(1) a scan not bounded on paiId must read past the root count by more than the slack — ' +
-        'seed more children than the slack',
-    ).toBeLessThan(FILHOS_DE_X);
+      TETO_DOS_MARCOS,
+      '(1) a scan not bounded on the conta reads every seeded root, and one not bounded on ' +
+        'paiId reads the children too — seed more of both than the ceiling',
+    ).toBeLessThan(Math.min(SEMENTE.length, ANCORAS_DE_X + FILHOS_DE_X));
     expect(
-      DOCUMENTOS_DA_PRIMEIRA_PAGINA,
-      '(2) a plan that fetches root documents before testing the conta must read past the ' +
-        'first-page ceiling — seed more neighbours',
-    ).toBeLessThan(SEMENTE.length);
-    expect(
-      DOCUMENTOS_DA_PAGINA_COM_CURSOR,
-      '(2) with a cursor too, a plan that fetches root documents before testing the conta must ' +
-        'read past the ceiling — re-derive it after changing the seed',
-    ).toBeLessThan(RAIZES_DEPOIS_DO_CURSOR);
+      TETO_DA_PAGINA,
+      '(2) a page that ignores its upper end fetches every anchor after its cursor, and one ' +
+        'that tests the conta on the document fetches every root in its range — both must be ' +
+        'past the ceiling',
+    ).toBeLessThan(Math.min(ANCORAS_DEPOIS_DO_CURSOR, RAIZES_NA_FAIXA));
 
-    const raizesAntes = await contarRaizes(db);
-
-    const lerPagina = async (
-      rotulo: string,
-      afterAnchorId: string | null,
-      esperado: readonly string[],
-    ): Promise<{ rotulo: string; indice: number | null; documentos: number | null }> => {
-      const pagina = { integracaoId: X, pageLimit: PAGINA, afterAnchorId };
-      // The production query's own page, derived from the seed: X's anchors in
-      // id order — no neighbour, and no variation child although each carries X.
-      const producao = (await consultaDeAncoras(db, pagina).get()).docs.map((d) => d.id);
-      expect(producao, `the production query’s ${rotulo}`).toEqual(esperado);
-
-      // Its plan, through the proxy of the SAME page minus the projection.
-      const { plano, ids } = await explainProxy(
-        db,
-        rotulo,
-        consultaDeAncorasSemProjecao(db, pagina),
-      );
-      expect(plano, `${rotulo}: the proxy returned no plan text`).not.toBeNull();
-      expect(ids, `${rotulo}: the proxy read a different page than production`).toEqual(producao);
-
-      const contadores = contadoresDoCabecalho(plano!);
-      const indice = contadores['index row scanned'] ?? null;
-      const documentos = contadores['entity row scanned'] ?? null;
-      relatar(
-        `[staging] anchors, ${rotulo}: index rows scanned ${indice ?? '?'}, entity rows scanned ` +
-          `${documentos ?? '?'}, read units ${contadores['read units'] ?? '?'}`,
-      );
-      return { rotulo, indice, documentos };
+    const marcos = await medir(
+      'boundaries read',
+      consultaDeTodasAsAncorasSemProjecao(db, X),
+      IDS_DE_X,
+    );
+    const faixa = {
+      integracaoId: X,
+      pageLimit: PAGINA,
+      afterAnchorId: DEPOIS_DE,
+      ateAnchorId: ATE,
     };
-
-    const primeira = await lerPagina('first page', null, IDS_DE_X.slice(0, PAGINA));
-    const comCursor = await lerPagina('second page', CURSOR, IDS_DE_X.slice(PAGINA, 2 * PAGINA));
-
-    // The larger count: a root created or deleted by another lane meanwhile
-    // moves the ceiling by one, never the verdict (the slack covers it).
-    const raizes = Math.max(raizesAntes, await contarRaizes(db));
-    const tetoDoIndice = raizes + FOLGA_DE_RAIZES;
-    relatar(
-      `[staging] anchors: ${raizes} root produtos — index ceiling ${tetoDoIndice}; a scan that ` +
-        `also walks the seeded children reads at least ${raizes + FILHOS_DE_X}`,
+    // The production page first: the proxy must read the same anchors.
+    const producao = (await consultaDeAncoras(db, faixa).get()).docs.map((d) => d.id);
+    expect(producao, 'the production query’s page with both ends').toEqual(
+      IDS_DE_X.slice(PAGINA, 2 * PAGINA),
+    );
+    const pagina = await medir(
+      'page with both ends',
+      consultaDeAncorasSemProjecao(db, faixa),
+      producao,
     );
 
-    const motivos: string[] = [];
-    const julgar = (
-      { rotulo, indice, documentos }: typeof primeira,
-      tetoDeDocumentos: number,
-    ): void => {
-      // No counter is no proof: a plan that omits one must not pass on it.
-      if (indice == null) motivos.push(`${rotulo} — NO_INDEX_COUNTER`);
-      else if (indice > tetoDoIndice) {
-        motivos.push(`${rotulo} — INDEX_ROWS ${indice} > ${tetoDoIndice} (not bounded on paiId)`);
-      }
-      if (documentos == null) motivos.push(`${rotulo} — NO_DOCUMENT_COUNTER`);
-      else if (documentos > tetoDeDocumentos) {
-        motivos.push(`${rotulo} — DOCUMENTS ${documentos} > ${tetoDeDocumentos}`);
-      }
-    };
-    julgar(primeira, DOCUMENTOS_DA_PRIMEIRA_PAGINA);
-    julgar(comCursor, DOCUMENTOS_DA_PAGINA_COM_CURSOR);
-
     expect(
-      motivos,
-      'a page of the anchors query reads more than the plan measured on 2026-12-30 — read the ' +
-        'plans printed above before raising a ceiling',
+      [...julgar(marcos, TETO_DOS_MARCOS), ...julgar(pagina, TETO_DA_PAGINA)],
+      'a read of the price job’s anchors touches more than its own anchors — is ' +
+        'produtos(paiId, integracoesComProduto CONTAINS, __name__) READY? Read the plans ' +
+        'printed above before raising a ceiling',
     ).toEqual([]);
+  });
+
+  it('REPORT — what a page bounded only by its cursor reads (the reason for the boundaries)', async () => {
+    // Not judged: whether this page stops at its limit is Firestore's planner's
+    // business. It read 6 documents for a page of 3 on 2026-12-30 (every anchor
+    // of the conta after the cursor). If it ever reads 3, the boundaries can go.
+    const soCursor = await medir(
+      'page with a cursor only',
+      consultaDeAncorasSemProjecao(db, {
+        integracaoId: X,
+        pageLimit: PAGINA,
+        afterAnchorId: DEPOIS_DE,
+        ateAnchorId: null,
+      }),
+      IDS_DE_X.slice(PAGINA, 2 * PAGINA),
+    );
+    relatar(
+      `[staging] anchors, page with a cursor only: fetched ${soCursor.documentos ?? '?'} ` +
+        `document(s) for a page of ${PAGINA}; ${ANCORAS_DEPOIS_DO_CURSOR} anchors of the conta ` +
+        'sit after its cursor',
+    );
   });
 });

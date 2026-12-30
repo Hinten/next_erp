@@ -58,6 +58,7 @@ vi.mock('./precoPlan', () => ({
   PRICE_SYNC_MAX_PAUSES: 50,
   PLAN_PAGE_DRAFTS_CAP: 2000,
   fetchPrecoPage: vi.fn(),
+  lerMarcosDoPlano: vi.fn(),
   buildPrecoDrafts: vi.fn(),
   podeEnviarPreco: vi.fn(),
   precoPageLimit: vi.fn(),
@@ -341,6 +342,9 @@ function runDeps(
       tabelaNormalOuterRef: TAB_REF,
     }),
     fetchPage: vi.fn(async () => ({ rows: [], nextAfterAnchorId: null })),
+    // No boundary by default: every page is the tail, the paging every spec
+    // below was written against. The boundary cases override it.
+    lerMarcos: vi.fn(async () => []),
     // Stubbed by default so a test that flips the reconciliation flag can never
     // reach the real collection-group walk — this FakeDb has no
     // `collectionGroup`, so that would fail for the wrong reason.
@@ -525,6 +529,7 @@ describe('processPriceSyncJob — plan phase', () => {
     expect(deps.fetchPage).toHaveBeenCalledWith(deps.db, {
       integracaoId: CONTA,
       afterAnchorId: null,
+      ateAnchorId: null,
       pageLimit: 25,
     });
     expect(buildPrecoDrafts).toHaveBeenCalledWith(rowA, {
@@ -648,6 +653,7 @@ describe('processPriceSyncJob — plan phase', () => {
     expect(deps.fetchPage).toHaveBeenCalledWith(deps.db, {
       integracaoId: CONTA,
       afterAnchorId: 'anchor-A',
+      ateAnchorId: null,
       pageLimit: 25,
     });
     expect(db.docs(JOBS_PATH).get('jobCap2')).toMatchObject({
@@ -682,6 +688,193 @@ describe('processPriceSyncJob — plan phase', () => {
     expect(job.planejados).toBe(2200); // the over-cap family landed whole, NEXT held back
     expect(job.afterAnchorId).toBe('anchor-BIG');
     expect(job.planejamentoConcluido).toBe(false);
+  });
+});
+
+/**
+ * The page boundaries (`marcosDoPlano`): read once per job, each page a closed
+ * id range `(cursor, boundary]`. What these pin is the job's half — WHEN the
+ * list is read, which boundary a page gets, and what the cursor and the list
+ * become after each kind of page. That a closed range fetches only its own
+ * documents is `precoPlan.staging.test.ts`'s, on a real Firestore.
+ */
+describe('processPriceSyncJob — plan page boundaries', () => {
+  const row = (produtoId: string) => ({ produtoId }) as unknown as PrecoFamilyRow;
+  const payload = (jobId: string) => ({ jobId, integracaoId: CONTA });
+
+  it('reads the boundaries before the FIRST page, pages up to the first one, and persists the rest', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'jobM1');
+    const deps = runDeps(db, makeApi(), {
+      lerMarcos: vi.fn(async () => ['a25', 'a50']),
+      // A full page whose last anchor IS the boundary: the range is drained.
+      fetchPage: vi.fn(async () => ({ rows: [row('a01'), row('a25')], nextAfterAnchorId: 'a25' })),
+    });
+
+    const outcome = await processPriceSyncJob(deps, payload('jobM1'), 0);
+
+    expect(outcome).toBe('continued');
+    expect(deps.lerMarcos).toHaveBeenCalledTimes(1);
+    expect(deps.lerMarcos).toHaveBeenCalledWith(deps.db, { integracaoId: CONTA, pageLimit: 25 });
+    expect(deps.fetchPage).toHaveBeenCalledWith(deps.db, {
+      integracaoId: CONTA,
+      afterAnchorId: null,
+      ateAnchorId: 'a25',
+      pageLimit: 25,
+    });
+    expect(db.docs(JOBS_PATH).get('jobM1')).toMatchObject({
+      afterAnchorId: 'a25',
+      marcosDoPlano: ['a50'],
+      planejamentoConcluido: false,
+    });
+  });
+
+  it('never reads the boundaries again: a later page takes the first one still stored', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'jobM2', { afterAnchorId: 'a25', marcosDoPlano: ['a50', 'a75'] });
+    const deps = runDeps(db, makeApi(), {
+      fetchPage: vi.fn(async () => ({ rows: [row('a50')], nextAfterAnchorId: 'a50' })),
+    });
+
+    await processPriceSyncJob(deps, payload('jobM2'), 0);
+
+    expect(deps.lerMarcos).not.toHaveBeenCalled();
+    expect(deps.fetchPage).toHaveBeenCalledWith(deps.db, {
+      integracaoId: CONTA,
+      afterAnchorId: 'a25',
+      ateAnchorId: 'a50',
+      pageLimit: 25,
+    });
+    expect(db.docs(JOBS_PATH).get('jobM2')).toMatchObject({
+      afterAnchorId: 'a50',
+      marcosDoPlano: ['a75'],
+    });
+  });
+
+  it('a SHORT page inside a range drains the range — it does not conclude the plan', async () => {
+    // Anchors of the range lost the conta after the boundaries were read: the
+    // page comes back short with a null cursor, which on the TAIL means "plan
+    // over". Here it means only "this range is over".
+    const db = new FakeDb();
+    seedJob(db, 'jobM3', { afterAnchorId: 'a25', marcosDoPlano: ['a50', 'a75'] });
+    const deps = runDeps(db, makeApi(), {
+      fetchPage: vi.fn(async () => ({ rows: [row('a30')], nextAfterAnchorId: null })),
+    });
+
+    const outcome = await processPriceSyncJob(deps, payload('jobM3'), 0);
+
+    expect(outcome).toBe('continued');
+    expect(db.docs(JOBS_PATH).get('jobM3')).toMatchObject({
+      afterAnchorId: 'a50', // the BOUNDARY, never the short page's last row
+      marcosDoPlano: ['a75'],
+      planejamentoConcluido: false,
+    });
+  });
+
+  it('an EMPTY range is skipped the same way, and the job goes on', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'jobM4', { afterAnchorId: 'a25', marcosDoPlano: ['a50'] });
+    const deps = runDeps(db, makeApi(), {
+      fetchPage: vi.fn(async () => ({ rows: [], nextAfterAnchorId: null })),
+    });
+
+    const outcome = await processPriceSyncJob(deps, payload('jobM4'), 0);
+
+    expect(outcome).toBe('continued');
+    expect(db.docs(JOBS_PATH).get('jobM4')).toMatchObject({
+      afterAnchorId: 'a50',
+      marcosDoPlano: [],
+      planejamentoConcluido: false, // the tail after the last boundary is unread
+    });
+  });
+
+  it('a FULL page that stops before the boundary stays in the range', async () => {
+    // Produtos gained the conta after the boundaries were read (or the list was
+    // thinned): the range holds more than one page.
+    const db = new FakeDb();
+    seedJob(db, 'jobM5', { afterAnchorId: 'a25', marcosDoPlano: ['a50', 'a75'] });
+    const deps = runDeps(db, makeApi(), {
+      fetchPage: vi.fn(async () => ({ rows: [row('a40')], nextAfterAnchorId: 'a40' })),
+    });
+
+    await processPriceSyncJob(deps, payload('jobM5'), 0);
+
+    expect(db.docs(JOBS_PATH).get('jobM5')).toMatchObject({
+      afterAnchorId: 'a40',
+      marcosDoPlano: ['a50', 'a75'], // untouched: the next page is (a40, a50]
+    });
+  });
+
+  it('a mid-page stop parks the cursor inside the range and keeps its boundary', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'jobM6', { afterAnchorId: 'a25', marcosDoPlano: ['a50'] });
+    vi.mocked(buildPrecoDrafts).mockImplementation((r) => ({
+      // The second family alone is past the page cap, so it is held back.
+      drafts:
+        r.produtoId === 'a30'
+          ? [draft('S0')]
+          : Array.from({ length: 2200 }, (_, i) => draft(`G${i}`)),
+      skips: [],
+    }));
+    vi.mocked(precoItemsPerDispatch).mockReturnValue(1);
+    const api = makeApi();
+    api.getItem.mockImplementation(async (id: string) => mlItem(id, { base_price: 50, price: 50 }));
+    const deps = runDeps(db, api, {
+      fetchPage: vi.fn(async () => ({ rows: [row('a30'), row('a50')], nextAfterAnchorId: 'a50' })),
+    });
+
+    await processPriceSyncJob(deps, payload('jobM6'), 0);
+
+    expect(db.docs(JOBS_PATH).get('jobM6')).toMatchObject({
+      afterAnchorId: 'a30',
+      marcosDoPlano: ['a50'],
+      planejamentoConcluido: false,
+    });
+  });
+
+  it('with no boundary left the page is the TAIL, and only the tail concludes the plan', async () => {
+    const db = new FakeDb();
+    seedJob(db, 'jobM7', { afterAnchorId: 'a50', marcosDoPlano: [] });
+    const deps = runDeps(db, makeApi(), {
+      fetchPage: vi.fn(async () => ({ rows: [row('a60')], nextAfterAnchorId: null })),
+    });
+
+    const outcome = await processPriceSyncJob(deps, payload('jobM7'), 0);
+
+    expect(outcome).toBe('done');
+    expect(deps.lerMarcos).not.toHaveBeenCalled(); // `[]` is "read, none left", not "unread"
+    expect(deps.fetchPage).toHaveBeenCalledWith(deps.db, {
+      integracaoId: CONTA,
+      afterAnchorId: 'a50',
+      ateAnchorId: null,
+      pageLimit: 25,
+    });
+    expect(db.docs(JOBS_PATH).get('jobM7')).toMatchObject({ planejamentoConcluido: true });
+  });
+
+  it('a job checkpointed BEFORE the boundaries existed keeps paging by its cursor alone', async () => {
+    // Boundaries read now would begin before this cursor: the first range would
+    // re-plan anchors already sent. `seedJob` stores no `marcosDoPlano` at all.
+    const db = new FakeDb();
+    seedJob(db, 'jobM8', { afterAnchorId: 'a25' });
+    const deps = runDeps(db, makeApi(), {
+      lerMarcos: vi.fn(async () => ['a25', 'a50']),
+      fetchPage: vi.fn(async () => ({ rows: [row('a50')], nextAfterAnchorId: 'a50' })),
+    });
+
+    await processPriceSyncJob(deps, payload('jobM8'), 0);
+
+    expect(deps.lerMarcos).not.toHaveBeenCalled();
+    expect(deps.fetchPage).toHaveBeenCalledWith(deps.db, {
+      integracaoId: CONTA,
+      afterAnchorId: 'a25',
+      ateAnchorId: null,
+      pageLimit: 25,
+    });
+    expect(db.docs(JOBS_PATH).get('jobM8')).toMatchObject({
+      afterAnchorId: 'a50',
+      marcosDoPlano: null,
+    });
   });
 });
 

@@ -115,8 +115,10 @@ import {
   PRICE_SYNC_MAX_PAUSES,
   PRICE_SYNC_SKIPS_CAP,
   type FetchPrecoPage,
+  type LerMarcosDoPlano,
   buildPrecoDrafts,
   fetchPrecoPage,
+  lerMarcosDoPlano,
   precoItemsPerDispatch,
   precoPageLimit,
   precoRatePauseMin,
@@ -298,6 +300,8 @@ export interface PriceSyncRunDeps {
   resolveContext?: (db: Firestore, integracaoId: string) => Promise<PriceSyncContext>;
   /** Injectable for tests; defaults to `precoPlan.fetchPrecoPage`. */
   fetchPage?: FetchPrecoPage;
+  /** Injectable for tests; defaults to `precoPlan.lerMarcosDoPlano`. */
+  lerMarcos?: LerMarcosDoPlano;
   /**
    * Injectable for tests; defaults to `precoReconciliacao.fetchPrecoReconPage`.
    *
@@ -633,6 +637,7 @@ export async function processPriceSyncJob(
     // per-phase minimal merges, with one less way to forget a field.
     let fila = [...job.fila];
     let afterAnchorId = job.afterAnchorId;
+    let marcosDoPlano = job.marcosDoPlano;
     let planejamentoConcluido = job.planejamentoConcluido;
     let reconciliacaoForma = job.reconciliacaoForma;
     let afterLinkPath = job.afterLinkPath;
@@ -861,6 +866,7 @@ export async function processPriceSyncJob(
           // of the queue rather than from a captured number.
           filaRestante: fila.length,
           afterAnchorId,
+          marcosDoPlano,
           planejamentoConcluido,
           reconciliacaoForma,
           afterLinkPath,
@@ -1000,11 +1006,26 @@ export async function processPriceSyncJob(
     // explicit `planejamentoConcluido` flag standing in for `scrollId == null`
     // (this cursor is an anchor doc id, so null can't double as "exhausted").
     if (fila.length === 0 && !planejamentoConcluido) {
+      const pageLimit = precoPageLimit();
+      // The page boundaries, read ONCE per job: before its first page, and
+      // persisted by that page's checkpoint. Without one a page fetches the
+      // document of every produto after its cursor (`lerMarcosDoPlano`).
+      // A job that already holds a cursor and no boundaries was checkpointed
+      // before they existed: it keeps paging by the cursor alone — boundaries
+      // read now would start before the cursor, and the first range must not.
+      if (marcosDoPlano == null && afterAnchorId == null) {
+        const lerMarcos = deps.lerMarcos ?? lerMarcosDoPlano;
+        marcosDoPlano = await lerMarcos(db, { integracaoId: payload.integracaoId, pageLimit });
+      }
+      // The page is the closed id range (cursor, boundary]. No boundary left
+      // (or none read) = the tail: everything after the cursor.
+      const ateAnchorId = marcosDoPlano?.[0] ?? null;
       const fetchPage = deps.fetchPage ?? fetchPrecoPage;
       const page = await fetchPage(db, {
         integracaoId: payload.integracaoId,
         afterAnchorId,
-        pageLimit: precoPageLimit(),
+        ateAnchorId,
+        pageLimit,
       });
       // Rows are consumed ONE at a time under `PLAN_PAGE_DRAFTS_CAP`: a row
       // whose drafts would push the fila past the cap — while the fila already
@@ -1038,11 +1059,26 @@ export async function processPriceSyncJob(
         }
         lastConsumedAnchorId = row.produtoId;
       }
-      if (pageFullyConsumed) {
+      if (!pageFullyConsumed) {
+        // Mid-page stop: the cursor stays INSIDE the range, whose boundary is
+        // kept — the next page is the rest of it.
+        afterAnchorId = lastConsumedAnchorId;
+      } else if (ateAnchorId == null) {
+        // The tail (or a job with no boundaries): the page's own verdict.
         afterAnchorId = page.nextAfterAnchorId;
         planejamentoConcluido = page.nextAfterAnchorId == null;
+      } else if (page.nextAfterAnchorId == null || page.nextAfterAnchorId === ateAnchorId) {
+        // The range is drained — a short page, or a full one ending ON the
+        // boundary. Jump the cursor to the boundary (ids are compared by
+        // Firestore only, never here) and drop it. Planning is never concluded
+        // on this arm: the tail after the last boundary is still to read.
+        afterAnchorId = ateAnchorId;
+        marcosDoPlano = (marcosDoPlano ?? []).slice(1);
       } else {
-        afterAnchorId = lastConsumedAnchorId;
+        // A full page that stopped before the boundary: the range holds more
+        // than a page (produtos gained the conta after the boundaries were
+        // read, or a thinned list). Stay in it.
+        afterAnchorId = page.nextAfterAnchorId;
       }
       await checkpoint();
       // Fall through: the SAME dispatch starts draining what it just planned.
