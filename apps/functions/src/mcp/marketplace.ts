@@ -1,5 +1,6 @@
 import { mlPreflightSchema, mlPreflightResult } from '@delfrance/schemas/mercado-livre';
 import { shopeePreflightResult, shopeePreflightSchema } from '@delfrance/schemas/shopee-preflight';
+import { problemTools } from './listingProblems';
 import { categoryRead, categoryTools } from './mlCategories';
 import { chartTools, chartRead } from './mlCharts';
 import { listingTools, listingRead } from './mlListings';
@@ -16,7 +17,12 @@ const mercadoLivreTools: Record<string, Tool> = {
   ...uptinTools,
 };
 const shopeeTools: Record<string, Tool> = { ...shopeeListingTools, ...shopeeCategoryTools };
-export const marketplaceTools: Record<string, Tool> = { ...mercadoLivreTools, ...shopeeTools };
+export const marketplaceTools: Record<string, Tool> = {
+  ...mercadoLivreTools,
+  ...shopeeTools,
+  // Every channel at once, read from the ERP.
+  ...problemTools,
+};
 
 /** What a tool asks its channel before it runs, or `undefined` when it asks nothing. */
 export async function marketplaceRemote(

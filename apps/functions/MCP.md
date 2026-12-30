@@ -208,6 +208,11 @@ one review and approves once.
 - A variation created in the same proposal has no id yet, so `kit.variacoes` names it by
   its options (`opcoes`). A simple product can become a kit with sizes in one approval.
 - Files are copied before the transaction, under the same lock as `organizar_fotos`.
+- One proposal takes up to 60 new photos (`PHOTOS_PER_CALL` in `src/mcp/photos.ts`), the
+  same in `organizar_fotos`, `propor_produto` and a merge. Before raising it, check what
+  bounds it: the approval copies the photos (four at a time) inside the function's 120
+  seconds, the review screen spends one of the 120 calls per minute on each thumbnail,
+  and the stored proposal has 400 kB for about 1 kB per photo, before and after.
 - The permissions are those of the parts sent (`Tool.inputPermissions`).
 - Removing a video or an attachment needs its own confirmation, because the file is
   deleted. A removed photo is kept in the product's reference photos.
