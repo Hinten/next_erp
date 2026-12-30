@@ -9,12 +9,14 @@ import {
   RESULTADO_ENVIO_PRECO_LI,
   type CorpoAnuncioStatusLi,
   type CorpoDesvincularLi,
+  type CorpoPublicarLi,
   type RespostaAnuncioLi,
   type RespostaAnuncioStatusLi,
+  type RespostaPublicarLi,
 } from '@delfrance/schemas';
 
 /**
- * The three listing calls (master plan step 11): pause and show, the card, the unlink.
+ * The four listing calls (master plan step 11): pause and show, the card, the unlink, the send.
  *
  * Pinned, each with its near miss:
  *  - the WIRE: path, verb, the ID token as Bearer, and a body rebuilt BY NAME;
@@ -382,7 +384,109 @@ describe('desvincularAnuncio — the unlink', () => {
   });
 });
 
-describe('the card and the unlink — their deadlines', () => {
+const ENVIO: CorpoPublicarLi = {
+  contaId: 'conta-1',
+  produtoId: 'prod-pai',
+  ficha: { categorias: [1, 2], marca: 3, destaque: false, usado: null, descricao: 'Texto.' },
+  fichaVistaEm: 1_000,
+  opcoes: { mostrar: false, baixarPreco: true },
+  confirmouAusencia: 'SKU-A',
+};
+
+const INICIADO: RespostaPublicarLi = { execucao: 'x-1', modo: MODO_LI.on, fichaEm: 2_000 };
+
+describe('publicarAnuncio — the send', () => {
+  it('POST …/publicar with EXACTLY the shared body, whatever else the caller’s objects carry', async () => {
+    const { c, chamadas } = cliente(() => json(202, INICIADO));
+
+    const comExtra = {
+      ...ENVIO,
+      motivo: 'texto',
+      ficha: { ...ENVIO.ficha, cor: 'azul' },
+      opcoes: { ...ENVIO.opcoes, agora: true },
+    };
+    expect(await c.publicarAnuncio(comExtra)).toEqual(INICIADO);
+
+    expect(chamadas).toHaveLength(1);
+    const [{ url, init }] = chamadas as [Chamada];
+    expect(url).toBe(`${BASE}/api/marketplace/loja-integrada/publicar`);
+    expect(init.method).toBe('POST');
+    expect(init.headers).toEqual({
+      Authorization: 'Bearer id-token-firebase',
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    });
+    expect(JSON.parse(String(init.body))).toStrictEqual(ENVIO);
+  });
+
+  it.each<[string, Partial<Record<keyof CorpoPublicarLi, unknown>>]>([
+    [
+      'an empty list of categories, which is not "none"',
+      { ficha: { ...ENVIO.ficha, categorias: [] } },
+    ],
+    ['a card without one of its fields', { ficha: { ...ENVIO.ficha, usado: undefined } }],
+    ['an option without an answer', { opcoes: { mostrar: true } }],
+    ['a stamp that is no instant', { fichaVistaEm: -1 }],
+    ['a product id with a slash', { produtoId: 'a/b' }],
+    ['a dotted conta id', { contaId: 'conta.1' }],
+  ])('%s ⇒ ZodError, with no request and no token asked for', async (_caso, muda) => {
+    const { c, chamadas, getAuthToken } = cliente(() => json(202, INICIADO));
+    const corpo = { ...ENVIO, ...muda } as CorpoPublicarLi;
+
+    await expect(c.publicarAnuncio(corpo)).rejects.toBeInstanceOf(ZodError);
+
+    expect(chamadas).toHaveLength(0);
+    expect(getAuthToken).not.toHaveBeenCalled();
+  });
+
+  it('a 202 with no stamp is RESPOSTA_INVALIDA: the send may be queued', async () => {
+    const err = await cliente(() => json(202, { execucao: 'x-1', modo: MODO_LI.on }))
+      .c.publicarAnuncio(ENVIO)
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(LojaIntegradaClientRespostaInvalidaError);
+    expect((err as HttpError).campos).toEqual(['fichaEm']);
+  });
+
+  const RECUSAS = [
+    { codigo: 'sem-marca', produtoId: 'prod-pai', mensagem: 'Frase um.' },
+    { codigo: 'fluxo', produtoId: null, mensagem: 'Frase dois.' },
+  ];
+  it.each<[string, number, object, Pick<HttpError, 'recusas' | 'fichaEm'>]>([
+    [
+      'refused, the card saved: its stamp and every refusal',
+      422,
+      { code: CODIGO_ERRO_LI.anuncioRecusado, recusas: RECUSAS, fichaEm: 5 },
+      { recusas: RECUSAS, fichaEm: 5 },
+    ],
+    [
+      'refused, and nothing saved: no stamp at all, which is not "null"',
+      422,
+      { code: CODIGO_ERRO_LI.anuncioRecusado, recusas: RECUSAS },
+      { recusas: RECUSAS, fichaEm: undefined },
+    ],
+    [
+      'another person’s card, which never had a stamp: "null", which is not "none"',
+      409,
+      { code: CODIGO_ERRO_LI.fichaDesatualizada, fichaEm: null },
+      { recusas: [], fichaEm: null },
+    ],
+    [
+      'saved, and the job did not start',
+      503,
+      { code: CODIGO_ERRO_LI.anuncioNaoIniciado, fichaEm: 5 },
+      { recusas: [], fichaEm: 5 },
+    ],
+  ])('%s', async (_caso, status, corpo, esperado) => {
+    const err = await cliente(() => json(status, { error: 'Frase do backend.', ...corpo }))
+      .c.publicarAnuncio(ENVIO)
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(LojaIntegradaClientHttpError);
+    const { recusas, fichaEm } = err as HttpError;
+    expect({ recusas, fichaEm }).toStrictEqual(esperado);
+  });
+});
+
+describe('the card, the unlink and the send — their deadlines', () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -406,6 +510,13 @@ describe('the card and the unlink — their deadlines', () => {
       PRAZO_ACAO_ANUNCIO_LI_MS,
       120_000,
       { apagados: 1 },
+    ],
+    [
+      'publicarAnuncio',
+      (c) => c.publicarAnuncio(ENVIO),
+      PRAZO_ACAO_ANUNCIO_LI_MS,
+      120_000,
+      INICIADO,
     ],
   ];
 
