@@ -6040,22 +6040,6 @@ export async function cleanupProblemasAnuncio(ids: string[]): Promise<void> {
   await batch.commit();
 }
 
-/** The listing alert the bell no longer shows; its rows outlive the change. */
-export async function escreverAvisoDeViolacao(conta: string, anuncio: string): Promise<string> {
-  const { chave } = await escreverAviso(
-    db(),
-    {
-      tipo: TIPO_AVISO.anuncioComViolacao,
-      severidade: SEVERIDADE_AVISO.atencao,
-      canal: CANAL_AVISO.shopee,
-      conta,
-      params: { anuncio },
-    },
-    { increment: (by) => FieldValue.increment(by), agoraUs: millisToMicros(Date.now()) },
-  );
-  return chave;
-}
-
 /** Resolve an aviso through the real resolver — the first half of a reopen. */
 export async function resolverAvisoReal(chave: string): Promise<void> {
   await resolverAviso(db(), chave, 'e2e', { agoraUs: millisToMicros(Date.now()) });

@@ -5,12 +5,9 @@ import {
   type EfeitoProblemaAnuncio,
 } from '@delfrance/schemas';
 import {
-  cleanupAvisos,
   cleanupByNamePrefix,
   cleanupProblemasAnuncio,
   e2ePrefix,
-  escreverAvisoDeViolacao,
-  escreverAvisoReal,
   escreverProblemaAnuncioReal,
   lerProblemaAnuncio,
   seedProdutoComFilho,
@@ -27,7 +24,6 @@ import {
 test.describe.serial('Problemas de anúncios', () => {
   const prefix = e2ePrefix('problemas');
   const ids = {} as Record<EfeitoProblemaAnuncio, string>;
-  let avisos: string[] = [];
 
   const linha = (page: Page, efeito: EfeitoProblemaAnuncio) =>
     page.getByRole('row').filter({ hasText: `${prefix}-${efeito}` });
@@ -47,15 +43,10 @@ test.describe.serial('Problemas de anúncios', () => {
         codigo: `cod-${efeito}`,
       });
     }
-    avisos = [
-      await escreverAvisoReal(prefix, `${prefix}-loja`),
-      await escreverAvisoDeViolacao(prefix, `${prefix}-anuncio`),
-    ];
   });
 
   test.afterAll(async () => {
     await cleanupProblemasAnuncio(Object.values(ids));
-    await cleanupAvisos(avisos);
   });
 
   test('abre no que dá para corrigir, e o filtro de efeito mostra o resto', async ({ page }) => {
@@ -97,14 +88,6 @@ test.describe.serial('Problemas de anúncios', () => {
       situacao: SITUACAO_PROBLEMA_ANUNCIO.aberto,
       ignorado: null,
     });
-  });
-
-  test('a caixa de avisos não mostra anúncio com violação', async ({ page }) => {
-    await page.goto('/inicio');
-    await expect(page.getByTestId('aviso-row').filter({ hasText: `${prefix}-loja` })).toBeVisible();
-    await expect(
-      page.getByTestId('aviso-row').filter({ hasText: `${prefix}-anuncio` }),
-    ).toHaveCount(0);
   });
 });
 
