@@ -53,9 +53,30 @@ relay's region (read by the Connection) and the receiver's
 
 1. Generate it once with `openssl rand -hex 32` (64 visible-ASCII characters)
    into a file written with NO trailing newline.
-2. Load BOTH stores from that file, never from a command-line argument:
-   `aws secretsmanager create-secret --name <name> --secret-string file://<file>`
-   and `gcloud secrets versions add <secret> --data-file=<file>`.
+2. Load BOTH stores from that file, never from a command-line argument, and
+   name the target explicitly on each command: a CLI's default account,
+   project or region may be another environment's.
+
+   ```sh
+   aws secretsmanager create-secret --name <name> --secret-string file://<file> \
+     --region <relay-region>
+   gcloud secrets create AMAZON_RELAY_SECRET --data-file=<file> \
+     --project <project-id> --account <your-gcloud-account>
+   ```
+
+   If the Secret Manager secret already exists, use
+   `gcloud secrets versions add AMAZON_RELAY_SECRET --data-file=<file>` with the
+   same `--project` and `--account`.
+
+3. Let the `apps/amazon` App Hosting backend read it, then point its
+   `AMAZON_RELAY_SECRET` at that secret (console: App Hosting → the backend →
+   Settings → Environment) and roll out. Existence is not access: without the
+   grant the rollout fails resolving the secret.
+
+   ```sh
+   firebase apphosting:secrets:grantaccess AMAZON_RELAY_SECRET \
+     --backend <amazon-backend-id> --project <project-id>
+   ```
 
 The receiver answers 503 to a value shorter than 32 characters or holding
 anything outside visible ASCII, a trailing newline or space included.
@@ -92,7 +113,12 @@ pnpm dlx aws-cdk@2.1144.0 deploy AmazonRelay \
 
 Preconditions: W1 in BOTH clouds; the `apps/amazon` App Hosting rollout (W9)
 live with `AMAZON_APPLICATION_ID`, `AMAZON_RELAY_SECRET` and
-`AMAZON_TASKS_REGION`; the custom domain behind `ReceiverUrl` (L6). A verify run
+`AMAZON_TASKS_REGION`; the custom domain behind `ReceiverUrl` (L6). ⚠️
+`AMAZON_APPLICATION_ID` must be the id of the app whose LWA pair connected the
+conta (the PRIVATE app since the self-authorization, `conta:autorizacao-manual`):
+a notification carries the subscribing app's id, and any other value drops every
+real delivery as `aplicacao-estrangeira` behind a 200, which no AWS alarm sees and
+these foreign-id drills cannot catch. A verify run
 before them only dead-letters the test message (alarm A), recoverable by a
 redrive.
 
@@ -122,7 +148,12 @@ enqueued.
 
 ### 5. Hand-off
 
-The `QueueArn` output goes to W5's `createDestination`.
+The `QueueArn` output goes to W5: `pnpm --filter @delfrance/amazon-app
+notificacoes:assinar` creates the SP-API destination on that queue and the
+conta's `ORDER_CHANGE` subscription, then reads both back
+(`apps/amazon/scripts/notificacoes-assinar.README.md`). It refuses the
+`DlqArn` and any queue but this stack's source queue, whose name is the relay
+contract's `NOME_FILA_RELAY_AMAZON` (`packages/schemas/src/relayAmazon.ts`).
 
 ## Operations
 

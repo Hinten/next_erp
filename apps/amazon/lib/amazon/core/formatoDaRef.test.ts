@@ -7,6 +7,7 @@ import {
   FORMATO_REF,
   MAX_TAMANHO_REF,
   REF_CONSENTIMENTO,
+  REF_SEM_CONCESSAO,
   montarRef,
   versaoDaRef,
 } from './formatoDaRef';
@@ -31,6 +32,7 @@ describe('versaoDaRef', () => {
 
   it.each([
     ['consentimento', REF_CONSENTIMENTO],
+    ['sem-concessao', REF_SEM_CONCESSAO],
     ['a 15-hex fingerprint', `${FP.slice(1)}.${String(AGORA_MS)}`],
     ['a 17-hex fingerprint', `${FP}0.${String(AGORA_MS)}`],
     ['an uppercase-hex fingerprint', `${FP.toUpperCase()}.${String(AGORA_MS)}`],
@@ -65,8 +67,15 @@ describe('the format constants', () => {
     expect(FORMATO_REF.test(REF_CONSENTIMENTO)).toBe(false);
   });
 
+  it('REF_SEM_CONCESSAO is outside the versioned format and distinct from the consent label', () => {
+    expect(REF_SEM_CONCESSAO).toBe('sem-concessao');
+    expect(FORMATO_REF.test(REF_SEM_CONCESSAO)).toBe(false);
+    expect(REF_SEM_CONCESSAO).not.toBe(REF_CONSENTIMENTO);
+  });
+
   it('refCredencial.ts re-exports the SAME bindings (one owner of the format)', () => {
     expect(refCredencial.montarRef).toBe(montarRef);
     expect(refCredencial.REF_CONSENTIMENTO).toBe(REF_CONSENTIMENTO);
+    expect(refCredencial.REF_SEM_CONCESSAO).toBe(REF_SEM_CONCESSAO);
   });
 });
