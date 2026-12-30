@@ -100,6 +100,11 @@ describe('MCP protocol', () => {
           'auditar_anuncios',
           'propor_anuncio',
           'buscar_categorias_ml',
+          'consultar_anuncios_shopee',
+          'auditar_anuncios_shopee',
+          'propor_anuncio_shopee',
+          'buscar_categorias_shopee',
+          'buscar_marcas_shopee',
           'avaliar_migracao_uptin',
           'preparar_migracao_uptin',
           'consultar_migracao_uptin',
@@ -298,6 +303,11 @@ describe('MCP documentation', () => {
     'auditar_anuncios',
     'propor_anuncio',
     'buscar_categorias_ml',
+    'consultar_anuncios_shopee',
+    'auditar_anuncios_shopee',
+    'propor_anuncio_shopee',
+    'buscar_categorias_shopee',
+    'buscar_marcas_shopee',
   ];
   it('describes every input field of the catalog tools', () => {
     const missing: string[] = [];
@@ -383,6 +393,30 @@ describe('MCP documentation', () => {
     const tool = checkTool('buscar_categorias_ml');
     expect(tool.kind).toBe('read');
     expect(tool.permissions).toBe(PERM.produto.read | PERM.integracao.read);
+  });
+  it('walks the agent from the account to one Shopee listing proposal', () => {
+    const section = GUIA_CADASTRO.split('\n## ').find((s) => s.startsWith('Anúncio na Shopee'))!;
+    const order = [
+      'opcoes_catalogo',
+      'auditar_anuncios_shopee',
+      'buscar_categorias_shopee pelo nome',
+      'buscar_marcas_shopee',
+      'buscar_categorias_shopee com a categoria escolhida',
+      'value_id',
+      'apaga os atributos',
+      'tamanhoDoTitulo',
+      'propor_anuncio_shopee e confira pendencias',
+      'substitui',
+      'Quem publica ou republica é o operador',
+    ].map((step) => section.indexOf(step));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    for (const name of ['buscar_categorias_shopee', 'buscar_marcas_shopee']) {
+      const tool = checkTool(name);
+      expect(tool.kind).toBe('read');
+      expect(tool.permissions).toBe(PERM.produto.read | PERM.integracao.read);
+    }
+    expect(checkTool('propor_anuncio_shopee').kind).toBe('proposal');
   });
   it('asks a complete edit only for the permissions of the parts it carries', () => {
     const extra = (input: Record<string, unknown>) =>

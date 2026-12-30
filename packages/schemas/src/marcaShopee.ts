@@ -22,9 +22,10 @@ import type { MarcaDto } from './taxonomiaShopeeDto';
  *
  * ## Who reads it
  *
- * `apps/web` only: the Marcas section of `/canais/shopee/[id]` and the draft
- * editor's brand picker, both through {@link marcasDaContaShopee} (#1369 — one
- * reader). The publisher NEVER reads the shortlist (its brand cascade is the
+ * `apps/web` (the Marcas section of `/canais/shopee/[id]` and the draft
+ * editor's brand picker) and the ERP's MCP (`apps/functions/src/mcp`, which
+ * proposes only a brand of this list), all through {@link marcasDaContaShopee}
+ * (#1369 — one reader). The publisher NEVER reads the shortlist (its brand cascade is the
  * link's stored name, then `get_brand_list`), so no `apps/shopee` file imports
  * this module. ⚠️ If one ever does, `ci-shopee.yml`'s `push: paths:` must gain
  * this file in the same commit, or a change here stops running that lane.

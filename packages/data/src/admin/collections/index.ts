@@ -60,6 +60,7 @@ export {
 } from './oauthStateCollection';
 export { tokenDuravelCollection } from './tokenDuravelCollection';
 export { usuariosTesteCollection } from './usuariosTesteCollection';
+export { marcaShopeeCollection } from './marcaShopeeCollection';
 export {
   produtoMercadoLivreLinkCollection,
   variacaoMercadoLivreLinkCollection,
