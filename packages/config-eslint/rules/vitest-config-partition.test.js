@@ -102,8 +102,15 @@ const ROTAS = {
     tasks: 'vitest.tasks.config.ts',
     staging: 'vitest.staging.config.ts',
   },
+  // LIVE suffixes: SEFAZ homologação and the staging Firestore. Offline they
+  // would transmit from any checkout whose `.env.local` holds the credentials.
+  'apps/nfe': { homologacao: 'vitest.live.config.ts', staging: 'vitest.live.config.ts' },
   'apps/shopee': { tasks: 'vitest.tasks.config.ts', firestore: 'vitest.tasks.config.ts' },
   'apps/whatsapp': { firestore: 'vitest.firestore.config.ts' },
+  'packages/integrations/nfe': {
+    homologacao: 'vitest.live.config.ts',
+    staging: 'vitest.live.config.ts',
+  },
   'packages/rules-gen': { rules: 'vitest.rules.config.ts' },
 };
 
@@ -129,7 +136,7 @@ const NODE_TEST_PADRAO = [
 /**
  * Synthetic paths matched through the SAME matcher, beside the real files. Each
  * pins a verdict a vacuous matcher could not produce: one that answered "true"
- * for everything fails the first, one that answered "false" fails the other two.
+ * for everything fails the first, one that answered "false" fails the others.
  */
 const CANARIOS = {
   'apps/shopee/scripts/__canario__.test.ts': [],
@@ -137,6 +144,13 @@ const CANARIOS = {
   'apps/mercado-livre/lib/__canario__.firestore.test.ts': [
     'apps/mercado-livre/vitest.firestore.config.ts',
   ],
+  // A live suffix reaches the live config ONLY, wherever the file sits…
+  'packages/integrations/nfe/test/__canario__.homologacao.test.ts': [
+    'packages/integrations/nfe/vitest.live.config.ts',
+  ],
+  'apps/nfe/functions/src/__canario__.staging.test.ts': ['apps/nfe/vitest.live.config.ts'],
+  // …and the live config collects nothing else.
+  'apps/nfe/test/__canario__.test.ts': ['apps/nfe/vitest.config.ts'],
 };
 
 /* -------------------------------------------------------------------------- */

@@ -384,10 +384,16 @@ jobs:
       - name: Unit tests (offline)
         # The live suites (*.homologacao + numeracao.staging) skip locally
         # without creds but THROW when collected in CI without secrets
-        # (CI=true) — they must NOT be collected here. Turbo forwards the
-        # args after `--` to each `vitest run`, so we drop them
-        # file-by-file. They still run in nfe-live below, invoked by name
-        # (no --exclude), gated by secrets.
+        # (CI=true) — they must NOT be collected here. Both `vitest.config.ts`
+        # files now exclude them, and they run in nfe-live below through
+        # `test:live` (vitest.live.config.ts), gated by secrets.
+        #
+        # ⚠️ The `--exclude` args below are now redundant on a current head and
+        # STAY for an older one (root CLAUDE.md CI rule 5: this YAML comes from
+        # the merge ref, the checkout from the PR head). A head that predates
+        # vitest.live.config.ts still collects the live files through `test`;
+        # without these args it throws here on secrets this job never has.
+        # Turbo forwards the args after `--` to each `vitest run`.
         #
         # Only the two workspaces `ci.yml` EXCLUDES from its own `turbo run test`.
         # `@delfrance/schemas` used to be listed here as well, which re-ran on the
@@ -593,7 +599,19 @@ jobs:
 
           # A failing suite stops the step HERE (`set -e`), before the verdict
           # file is read — so `failed` can never be read as anything else.
-          pnpm --filter @delfrance/integrations-nfe test operations.homologacao
+          #
+          # ⚠️ VERSION SKEW again, for the COMMAND this time. The live suites run
+          # through `test:live` (vitest.live.config.ts); a head older than that
+          # config has no such script (pnpm exits 1) and still collects them
+          # through `test`. So every live command in this job is this pair: the
+          # config file decides, and the `else` arm is the head's own old
+          # command. A current head that reached the `else` arm would find no
+          # test file and fail — neither arm can pass having run nothing.
+          if [ -f packages/integrations/nfe/vitest.live.config.ts ]; then
+            pnpm --fail-if-no-match --filter @delfrance/integrations-nfe test:live operations.homologacao
+          else
+            pnpm --fail-if-no-match --filter @delfrance/integrations-nfe test operations.homologacao
+          fi
 
           verdict=""; reason=""
           if [ -f "$NFE_SEFAZ_PROBE_FILE" ]; then
@@ -658,12 +676,20 @@ jobs:
           #                         contract (the orchestrator's happy
           #                         path moved to orchestrator.homologacao)
           # - numeracao.staging:    transactional concurrency on staging
-          pnpm --filter @delfrance/integrations-nfe test \
-            emission.homologacao numeracao.staging
+          # `test:live`, or `test` on a head that predates it — see the probe step.
+          if [ -f packages/integrations/nfe/vitest.live.config.ts ]; then
+            pnpm --fail-if-no-match --filter @delfrance/integrations-nfe test:live emission.homologacao numeracao.staging
+          else
+            pnpm --fail-if-no-match --filter @delfrance/integrations-nfe test emission.homologacao numeracao.staging
+          fi
 
           # Orchestrator-level live test — emitirPedido + emitirPedidosLote
           # against real SEFAZ-SP HOM + staging Firestore fixtures.
-          pnpm --filter @delfrance/nfe-app test orchestrator.homologacao
+          if [ -f apps/nfe/vitest.live.config.ts ]; then
+            pnpm --fail-if-no-match --filter @delfrance/nfe-app test:live orchestrator.homologacao
+          else
+            pnpm --fail-if-no-match --filter @delfrance/nfe-app test orchestrator.homologacao
+          fi
 
       - name: Live Reforma Tributária (IBS/CBS/IS) suite (advisory on PRs, fatal on main and dispatch)
         # RTC (NT 2025.002) emissions — the IBS/CBS item + total groups on a CRT=1
@@ -690,7 +716,12 @@ jobs:
           NFE_CERT_PASSWORD: ${{ secrets.NFE_CERT_PASSWORD }}
           NFE_TEST_IE:       ${{ secrets.NFE_TEST_IE }}
         run: |
-          pnpm --filter @delfrance/integrations-nfe test rtc.homologacao
+          # `test:live`, or `test` on a head that predates it — see the probe step.
+          if [ -f packages/integrations/nfe/vitest.live.config.ts ]; then
+            pnpm --fail-if-no-match --filter @delfrance/integrations-nfe test:live rtc.homologacao
+          else
+            pnpm --fail-if-no-match --filter @delfrance/integrations-nfe test rtc.homologacao
+          fi
 
       - name: Live SVC contingency suite (advisory on PRs, fatal on dispatch)
         # SERPRO's hosts are intermittently unreachable from GitHub-hosted
@@ -770,7 +801,12 @@ jobs:
           ensure_chain --uf=SVC-AN --ambiente=homologacao
           ensure_chain --uf=SVC-RS --ambiente=homologacao \
             || echo "::warning::SVC-RS chain unavailable (fetch failed, no cache) — the 410 transport test will self-skip this run"
-          pnpm --filter @delfrance/integrations-nfe test svc.homologacao
+          # `test:live`, or `test` on a head that predates it — see the probe step.
+          if [ -f packages/integrations/nfe/vitest.live.config.ts ]; then
+            pnpm --fail-if-no-match --filter @delfrance/integrations-nfe test:live svc.homologacao
+          else
+            pnpm --fail-if-no-match --filter @delfrance/integrations-nfe test svc.homologacao
+          fi
 
       - name: Surface advisory SVC failure
         if: steps.svc-live.outcome == 'failure'

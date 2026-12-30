@@ -6,7 +6,7 @@
  *
  *   $env:NFE_CERT_BASE64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes("path-to.pfx"))
  *   $env:NFE_CERT_PASSWORD = "your-pfx-password"
- *   pnpm --filter @delfrance/integrations-nfe test operations.homologacao
+ *   pnpm --filter @delfrance/integrations-nfe test:live operations.homologacao
  *
  * Exercises the **full typed pipeline** end-to-end:
  *

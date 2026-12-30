@@ -5,7 +5,7 @@
  * `NFE_TEST_IE` are set. Run locally with the same env as
  * `emission.homologacao.test.ts`:
  *
- *   pnpm --filter @delfrance/integrations-nfe test svc.homologacao
+ *   pnpm --filter @delfrance/integrations-nfe test:live svc.homologacao
  *
  * What this file pins (first live-proven by hand on 2026-06-11):
  *
@@ -177,10 +177,10 @@ describeOrSkip('SVC contingency — live homologação round-trips (SVC-AN + SVC
   // Reached in CI, and locally too whenever credentials are present: fail loud
   // on missing secrets — never report green with zero coverage.
   //
-  // ⚠️ NOT "CI only". `vitest.config.ts` hoists the repo-root `.env.local` into
+  // ⚠️ NOT "CI only". The vitest configs hoist the repo-root `.env.local` into
   // `test.env`, so on a developer machine set up for live testing `hasFullCreds`
-  // is TRUE and `describeOrSkip` does NOT skip — a plain `vitest run` on this
-  // file transmits at SEFAZ homologação. (It fails at transport first if
+  // is TRUE and `describeOrSkip` does NOT skip — `test:live` on this file
+  // transmits at SEFAZ homologação. (It fails at transport first if
   // `packages/integrations/nfe/ca/` is empty, since the chains are fetched by
   // ci-nfe.yml, not committed — but do not rely on that.) The accurate rule is
   // the one at `describeOrSkip`: skipping needs NO credentials, not "not CI".
@@ -254,99 +254,13 @@ describeOrSkip('SVC contingency — live homologação round-trips (SVC-AN + SVC
     45_000,
   );
 
-  // ⚠️ SKIPPED pending #1471 — a deliberate, TEMPORARY pause, not a deletion.
-  // Flip to `false` to restore the test exactly as it was; nothing else changes.
-  //
-  // SVC-AN rejects this emission with `cStat=178` — **NT 2026.007 §5.10, RV
-  // 12C02-10**: "Acessar LCC-RFB (Chave: UF Emitente, CNPJ Emitente)… CNPJ do
-  // Emitente não cadastrado na Receita Federal". The LCC-RFB is a national copy
-  // of the Receita Federal CNPJ register synced to each autorizadora. The rule
-  // went live in homologação on 2026-09-01; produção follows on 2026-11-03.
-  //
-  // The cause is NOT in this repo. After that date the SAME certificate and
-  // emitente are authorized by SEFAZ-SP (`cStat=100` on the ci-nfe `NFe live`
-  // lane, e.g. 2026-09-25), and EPEC through the Ambiente Nacional completed its
-  // round-trip (2026-09-03). Only SVC-AN's copy fails to list us. Nothing here
-  // can change that; the investigation — and the produção risk it carries — is
-  // #1667.
-  //
-  // ⚠️ It does NOT flap, and it is not healing on its own. An earlier version of
-  // this comment said it "demonstrably" returned `100` on its own; that was a
-  // misreading of CI. The only verified SVC-AN `100` is 2026-08-31 — the day
-  // BEFORE the rule existed. Every 2026-09-03 run once counted as a "pass" was
-  // one where the SVC suite merely did not fail: four logged `SVC-AN host
-  // unreachable` (the emission test was SKIPPED, #337), one never ran the suite,
-  // and none printed the `[SVC-AN lote]` line every attempted emission logs
-  // before its assertion. Every attempt that reached SVC-AN since the rule went
-  // live has answered 178. ⭐ So read the `[SVC-AN protNFe]` line, never the
-  // suite's pass/fail: a green suite does not mean SVC-AN authorized.
-  //
-  // 181 (RV 12E02-10) is the destinatário twin; it blocked the SEFAZ-SP suites
-  // from 2026-09-17 until the fixture's destinatário moved to a PESSOA FÍSICA
-  // (CPF, tag E03), which the rule does not reach at all (#1612). ⚠️ An official
-  // CCC test CNPJ was tried FIRST and drew 181 too — the CCC is the states'
-  // register and the RV queries the federal LCC-RFB — so do not re-try one.
-  //
-  // ⚠️ That fix does NOT reach this test, and the reason is the tag. 12E02-10
-  // reads the DESTINATÁRIO (E02) and was answered by changing who we sell to;
-  // 12C02-10 reads the EMITENTE (C02) — our own certificate's CNPJ, which no
-  // fixture edit can change. The two rejections are twins in the NT and
-  // unrelated in what it takes to clear them.
-  //
-  // ⚠️ The skip condition below stays `&& !isFatalRun`, for a narrower reason
-  // than this comment once gave. Not because the cadastro is expected to heal by
-  // itself — nothing observed says it will — but because the weekly FATAL run is
-  // the cheapest detector for the day something changes: SVC-AN's copy gaining
-  // the CNPJ, or SEFAZ amending the rule. 181 could be left behind by emitting to
-  // a tag the rule does not read; that door does not exist here, because the
-  // emitente is our own certificate. Silencing the fatal run too would leave
-  // nothing that would notice. A future `[SVC-AN protNFe] cStat=100` is NEWS.
-  //
-  // ⚠️ What the skip COSTS, stated so the next reviewer can weigh it: this is
-  // the ONLY test that proves SVC-AN AUTHORIZES, and its body also carries the
-  // consSitNFe recovery-lane assertions (the path `processar-pendentes` uses for
-  // stuck tpEmis-6 docs). On an ADVISORY run this lane therefore proves SVC-AN
-  // TRANSPORT (the status pre-flight above, `107`) and nothing about
-  // authorization. The fatal lanes keep proving both — see the posture note
-  // below, which is why the skip is not unconditional.
-  //
-  // ⚠️ ADVISORY RUNS ONLY — `&& !isFatalRun`, like every other skip in this
-  // file. An unconditional flag would also silence the two FATAL lanes
-  // (`nfe-epec-scheduled.yml`'s weekly `svc-live`, and `ci-nfe.yml`'s
-  // `workflow_dispatch` "verify SVC" path), so a run whose entire purpose is to
-  // verify SVC-AN would report green having never attempted the emission — and
-  // `report-failure` self-alerts on `failure`, so it would stop alerting too.
-  // That is #1247 gap (a) exactly, the bug this same file just gained a gate
-  // for in the SVC-RS half; shipping its inverse here would be indefensible.
-  //
-  // ⚠️ Consequence, stated plainly: the Monday `svc-live` run goes RED while
-  // SVC-AN keeps answering 178, and `report-failure` comments on the open
-  // tracker (#1500) — never close it while this holds: the lookup is `is:open`,
-  // so a closed tracker makes every Monday open a NEW issue. That is the intended
-  // trade — it is also the only remaining detector IF the cadastro ever changes,
-  // since the skip removes the `[SVC-AN protNFe]` line from every other run.
-  //
-  // ⚠️ `process.stdout.write`, NOT `console.warn`. Vitest 4's default reporter
-  // only replays intercepted `console.*` for FAILING files, so a `console.warn`
-  // here is invisible on precisely the green runs this skip creates — measured
-  // on this checkout (vitest 4.1.6, CI=true, piped stdout): console.warn 0 lines,
-  // process.stdout.write 1 line. A signal that only fires when the suite is
-  // already red is not a signal.
-  //
-  // ⚠️ When restoring the test, do NOT print a raw `xMotivo`: SEFAZ embeds the
-  // emitente's CNPJ in this rejection's text, so logging it verbatim puts that
-  // number in a public Actions log. Redact before printing.
-  const SKIP_SVC_AN_EMISSAO_1471 = true;
-  const pulandoEmissaoSvcAn = SKIP_SVC_AN_EMISSAO_1471 && !isFatalRun;
-  if (pulandoEmissaoSvcAn && process.env.CI) {
-    process.stdout.write(
-      '::warning::SVC-AN emission test is SKIPPED (#1471) — SVC-AN answers cStat=178 ' +
-        '"CNPJ do Emitente não cadastrado" while SEFAZ-SP authorizes the same issuer. ' +
-        'SVC-AN AUTHORIZATION is UNPROVEN on this run; only transport is. It still runs ' +
-        'on workflow_dispatch/schedule, where it is FATAL.\n',
-    );
-  }
-  it.skipIf(pulandoEmissaoSvcAn || !svcAnReachable)(
+  // History, so a red here is read correctly: from 2026-09-01 to 2026-10-05
+  // SVC-AN refused this emission with cStat=178 (NT 2026.007 RV 12C02-10, the
+  // EMITENTE's CNPJ missing from SVC-AN's copy of the LCC-RFB register, #1471)
+  // while SEFAZ-SP authorized the same issuer. It has answered 100 on every
+  // weekly fatal run since 2026-10-12. A 178 again is SVC-AN's register, not a
+  // fixture: the emitente is our own certificate (#1667).
+  it.skipIf(!svcAnReachable)(
     'native SVC-AN emission — tpEmis=6 NF-e is AUTHORIZED (cStat=100)',
     async () => {
       const numeracao = seedNNF();

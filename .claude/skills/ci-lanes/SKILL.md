@@ -535,6 +535,16 @@ mitigates the staleness it leaves.
   asserts `'2'`; `NFE_AMBIENTE` (accepts `'producao'`, defaults `'homologacao'`)
   is set in no workflow and is neither a repo variable nor a secret; the offline
   job excludes the live suites so it never opens a socket.
+- **The NF-e live suites have their own vitest config.** Both NF-e
+  `vitest.config.ts` files exclude `*.homologacao.test.ts` / `*.staging.test.ts`;
+  only `test:live` (`vitest.live.config.ts`) collects them, so a local
+  `turbo run test` with credentials in `.env.local` no longer transmits at SEFAZ.
+  ⚠️ Version skew again: a PR head older than that config has no `test:live`
+  (pnpm exits 1 on a missing script), so every live command in `ci-nfe.yml` is
+  an `if [ -f <workspace>/vitest.live.config.ts ]` pair — `test:live X`, else
+  the head's own `test X` — and the offline step keeps its `-- --exclude` args
+  for the same heads. `nfe-epec-scheduled.yml` runs from one ref and calls
+  `test:live` directly. `ci-nfe-sefaz-probe.test.js` pins the pairs.
 - **`ci.yml` excludes eight workspaces** from `turbo run test` —
   `@delfrance/{nfe-app,integrations-nfe,melhor-envio-app,integrations-freight-br,storage,functions,mercado-livre-app,integrations-mercado-livre}`
   — each owned by exactly one domain lane. If that lane skips, those tests run
