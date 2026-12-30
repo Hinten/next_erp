@@ -745,6 +745,11 @@ Cached `getDefinitionsProductType` (locale `pt_BR`) for publishing. Not needed b
   - **Computed by the ERP, by exact name:** the price, the stock, the photos, the package and the parentage are read-only, and a value typed under one of those names is never sent. A computed value the product type does not have is left out with no error, so the send must check the ones it needs (a child needs its parent). In the browser, a rule that depends on one it does not know gives no verdict; the server knows them all.
   - **A value Amazon does not let change** (`editable: false`) is locked only when that very value is on the live listing, so a missing or mistyped one can still be corrected.
   - **One evaluation:** `avaliarFichaAmazon` gives the errors and the required names in one pass, for the page and the send alike.
+- **Amendment (2026-12-23, PR 11-d2a: one list of what is wrong; pure code in the same subpath, with no screen yet):**
+  - **One row for every source.** The validator, Amazon's stored answers (11-d2b) and the ERP's own checks of the family and the produto (11-d2c) give the same row: the listing, the section, the field by its titles, what to do in Portuguese, Amazon's own text when there is one, and where a click leads. The counters and the filters will read that list, so they cannot disagree with it.
+  - **Each fault once:** a theme the product type refuses is one row for the whole family; Amazon's "missing" goes into our row that already says it; a value nobody can read replaces "fill in".
+  - **A click never leads to a folded field:** the drawing and the rows read an error's places with one function. The place on the page is looked up at the click, so a listing that is not open has its rows too.
+  - **A choice of several fields, none filled in, is one missing value,** on each of those fields. A row of another language, store or currency is one thing to remove, whatever is wrong in it.
 
 ### Step 12: Stock sync — PRE
 

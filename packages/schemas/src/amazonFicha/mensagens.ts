@@ -5,13 +5,12 @@ import { type ErroFichaAmazon, REGRA_FICHA_AMAZON as R } from './regras';
  * regular expression, never a schema keyword.
  */
 
-const TIPOS: ReadonlyMap<string, string> = new Map([
+/** Without the list and the object: nobody types one. */
+const TIPOS: ReadonlyMap<unknown, string> = new Map([
   ['string', 'um texto'],
   ['number', 'um número'],
   ['integer', 'um número inteiro'],
   ['boolean', 'sim ou não'],
-  ['array', 'uma lista'],
-  ['object', 'um grupo de campos'],
   ['null', 'nada'],
 ]);
 
@@ -44,27 +43,32 @@ function contar(quantos: unknown, nome: string): string {
 const VALORES_NA_FRASE = 5;
 
 /** Names the accepted values when they are few and plain. */
-function escolherEntre(aceitos: readonly unknown[]): string {
+function escolherEntre(aceitos: readonly unknown[], nomear: (valor: unknown) => string): string {
   const simples = aceitos.every((valor) => valor !== null && typeof valor !== 'object');
   if (!simples || aceitos.length > VALORES_NA_FRASE) return 'Escolha outro.';
   return aceitos.length === 1
-    ? `Escolha ${escrever(aceitos[0])}.`
-    : `Escolha um destes: ${aceitos.map(escrever).join(', ')}.`;
+    ? `Escolha ${nomear(aceitos[0])}.`
+    : `Escolha um destes: ${aceitos.map(nomear).join(', ')}.`;
 }
 
-/**
- * @param titulo the field's label. For a missing key, the label of the MISSING field.
- * @param exemplo a value the schema gives as an example, or `null`.
- * @param tituloDe the label of any other field the sentence names: a top-level attribute, or a field
- *   of the object at `caminho`. Without it, the field's own name is shown.
- */
+/** What the screen calls things. Without it, the sentence has Amazon's own names and codes. */
+export interface NomesNaFraseAmazon {
+  /** A value the schema gives as an example. */
+  readonly exemplo?: string | null;
+  /** The label of another field: a top-level attribute, or a field of the object at `caminho`. */
+  readonly tituloDe?: (nome: string) => string;
+  /** The label of a value of this field's list; `null` when it has none. */
+  readonly rotuloDe?: (valor: unknown) => string | null;
+}
+
+/** @param titulo the field's label. For a missing key, the label of the MISSING field. */
 export function textoComoCorrigirAmazon(
   erro: ErroFichaAmazon,
   titulo: string,
-  exemplo: string | null,
-  tituloDe: (nome: string) => string = (nome) => nome,
+  { exemplo = null, tituloDe = (nome) => nome, rotuloDe = () => null }: NomesNaFraseAmazon = {},
 ): string {
   const { atributo, atributos, caminho, parametros, porCausaDe, regra } = erro;
+  const comRotulo = (valor: unknown): string => escrever(rotuloDe(valor) ?? valor);
   const { esperado, formato, max, min, multiplo, tipos } = parametros;
   const atual = escrever(parametros.atual);
   const naRaiz = caminho.length === 0;
@@ -89,9 +93,11 @@ export function textoComoCorrigirAmazon(
         ? 'A Amazon removeu este campo. Ele não será enviado.'
         : 'Este campo não é aceito aqui. Apague o valor.';
     case R.type: {
-      const aceitos = (tipos as readonly string[]).map((tipo) => TIPOS.get(tipo) ?? tipo);
-      return aceitos.length > 0
-        ? `Preencha com ${aceitos.join(' ou ')}.`
+      const pedidos = tipos as readonly unknown[];
+      const aceitos = pedidos.flatMap((tipo) => TIPOS.get(tipo) ?? []);
+      if (aceitos.length > 0) return `Preencha com ${aceitos.join(' ou ')}.`;
+      return pedidos.length > 0
+        ? 'O valor guardado não cabe neste campo. Apague-o e preencha de novo.'
         : 'Este valor não é válido. Preencha de novo.';
     }
     case R.enum: {
@@ -99,13 +105,13 @@ export function textoComoCorrigirAmazon(
       // A condition made the list shorter: the value may well be in the list on the screen.
       const outros = porCausaDe.filter((nome) => nome !== atributo);
       const motivo = outros.length > 0 ? nomear(outros, ' e ') : 'o resto deste campo';
-      const aceitos = escolherEntre(parametros.aceitos as readonly unknown[]);
+      const aceitos = escolherEntre(parametros.aceitos as readonly unknown[], comRotulo);
       return `Este valor não combina com ${motivo}. ${aceitos}`;
     }
     case R.const:
       return esperado !== null && typeof esperado === 'object'
         ? valorNaoAceito()
-        : `O único valor aceito é ${esperado === null ? 'vazio' : escrever(esperado)}.`;
+        : `O único valor aceito é ${esperado === null ? 'vazio' : comRotulo(esperado)}.`;
     case R.pattern:
       return comExemplo('Formato não aceito.');
     case R.format:
@@ -124,15 +130,15 @@ export function textoComoCorrigirAmazon(
       return `Adicione itens: ${atual} de no mínimo ${escrever(min)}.`;
     case R.maxItems:
       return max === 0
-        ? `«${titulo}» não pode ser preenchido aqui.`
+        ? `Apague «${titulo}»: este campo não é aceito aqui.`
         : `Remova itens: ${atual} de no máximo ${escrever(max)}.`;
     case R.falseSchema:
-      return naRaiz ? valorNaoAceito() : `«${titulo}» não pode ser preenchido aqui.`;
+      return naRaiz ? valorNaoAceito() : `Apague «${titulo}»: este campo não é aceito aqui.`;
     case R.uniqueItems:
       return 'Há itens repetidos. Deixe só um de cada.';
     case R.maxUniqueItems:
       return max === 1
-        ? 'Há mais de um item para a mesma opção, como o mesmo idioma. Deixe só um.'
+        ? 'Há mais de um item para a mesma opção. Deixe só um.'
         : `Há ${atual} itens para a mesma opção. O máximo é ${escrever(max)}.`;
     case R.minUniqueItems:
       return `A Amazon pode pedir mais itens diferentes: ${atual} de ${escrever(min)}.`;

@@ -4,11 +4,13 @@
  * - `validar.ts`: is the draft right for the JSON Schema of its product type;
  * - `projecao.ts`: that schema as a form; `desenho.ts`: a draft laid over it; `escrita.ts`: one field
  *   changed; `calculados.ts`: what the ERP fills in by itself;
+ * - `problemasLocais.ts`: what is wrong, as rows a person can act on; `problemas.ts`: the row, and one
+ *   list from every source; `lugares.ts`: where a row leads on the page;
  * - `textoJson.ts`: the values as they are stored; `skuProposto.ts`: the SKU of a new listing.
  *
  * The page, on every change: `valoresConferidosAmazon`, `avaliarFichaAmazon` with
- * `pendentesDoEnvioAmazon`, `desenharFichaAmazon`. The server: the first two, with every computed
- * value and nothing pending.
+ * `pendentesDoEnvioAmazon`, `desenharFichaAmazon`, `problemasLocaisAmazon` with
+ * `juntarProblemasAmazon`. The server: the first two, with every computed value and nothing pending.
  *
  * A subpath, and never re-exported by the package root: every app imports the root, and only the
  * listing editor and its server need this. `schemas-root-amazon-ficha.test.js` in
@@ -48,7 +50,8 @@ export {
   vazioFichaAmazon,
 } from './escrita';
 export { regrasNaoSuportadasAmazon } from './esquema';
-export { textoComoCorrigirAmazon } from './mensagens';
+export { type LugarNaTelaAmazon, ondeCorrigirAmazon } from './lugares';
+export { type NomesNaFraseAmazon, textoComoCorrigirAmazon } from './mensagens';
 export {
   type AvaliacaoFichaAmazon,
   MOTIVO_OBRIGATORIO_AMAZON,
@@ -73,6 +76,15 @@ export {
   noNoCaminhoAmazon,
   projetarFichaAmazon,
 } from './projecao';
+export {
+  type DestinoProblemaFichaAmazon,
+  type ProblemaFichaAmazon,
+  type RespostaAmazon,
+  TIPO_PROBLEMA_FICHA_AMAZON,
+  type TipoProblemaFichaAmazon,
+  juntarProblemasAmazon,
+} from './problemas';
+export { problemasLocaisAmazon } from './problemasLocais';
 export {
   type CaminhoFichaAmazon,
   type ErroFichaAmazon,
