@@ -271,12 +271,22 @@ async function lerNovoLi(
   return { produtoId, rotulo, sku, pai: false, paiIdLi, novo, gradeIds: [], opcoes: erp.opcoes };
 }
 
-/** The store ids this run already explains: its members', the ones it created, its orphans. */
-function idsConhecidosLi(e: EntradaDoPassoLi): Set<number> {
+/**
+ * The store ids this run already explains: its members', the ones it created, its orphans. Members
+ * are created in order, so it created only for those before this one that the store did not have.
+ * Any other `ocultos` entry may name a product nobody is linked to any more: a stranger, to be read
+ * and judged like the rest.
+ */
+function idsConhecidosLi(e: EntradaComMotorLi): Set<number> {
   const { membros, ocultos, orfaos } = e.doc;
+  const antes = membros.slice(
+    0,
+    membros.findIndex((m) => m.produtoId === e.passo.produtoId),
+  );
+  const criou = (p: string) => antes.some((m) => m.produtoId === p && m.idLi === null);
   return new Set([
     ...membros.flatMap((m) => (m.idLi === null ? [] : [m.idLi])),
-    ...Object.values(ocultos),
+    ...Object.entries(ocultos).flatMap(([p, id]) => (criou(p) ? [id] : [])),
     ...Object.keys(orfaos ?? {}).map(Number),
   ]);
 }

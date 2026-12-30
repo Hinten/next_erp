@@ -14,7 +14,7 @@ import {
 } from '@delfrance/data/admin/collections';
 import { contaRefForms } from '@delfrance/data/admin/produtos';
 import { FieldPath, type Firestore } from 'firebase-admin/firestore';
-import { PRODUTO_INEXISTENTE } from './catalogBase';
+import { filhosProjetados, PRODUTO_INEXISTENTE, projetar } from './catalogBase';
 import { McpError, type ToolContext } from './types';
 
 export const see = PERM.produto.read | PERM.integracao.read;
@@ -42,15 +42,24 @@ export async function parentAndChildren(ctx: ToolContext, produtoId: string) {
   const parent = await tx.get(produtoCollection.docRef(db, {}, produtoId));
   if (!parent.exists) throw new McpError(PRODUTO_INEXISTENTE);
   if (parent.get('paiId')) throw new McpError('Selecione o produto pai.');
-  const produto = produtoCollection.parseRead(parent.data(), parent.ref.path);
+  const produto = produtoCollection.parseRead(
+    projetar(ctx, produtoId, parent.data()!),
+    parent.ref.path,
+  );
   const childDocs = await tx.get(
     produtoCollection.ref(db, {}).where('paiId', '==', produtoId).limit(101),
   );
   if (childDocs.size > 100) throw new McpError(tooLarge);
-  const children = childDocs.docs.map((doc) => ({
-    id: doc.id,
-    produto: produtoCollection.parseRead(doc.data(), doc.ref.path),
-  }));
+  const children = [
+    ...childDocs.docs.map((doc) => ({
+      id: doc.id,
+      produto: produtoCollection.parseRead(projetar(ctx, doc.id, doc.data()), doc.ref.path),
+    })),
+    ...filhosProjetados(ctx, produtoId).map(({ id, data }) => ({
+      id,
+      produto: produtoCollection.parse(data),
+    })),
+  ];
   return { parent, produto, children };
 }
 

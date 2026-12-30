@@ -46,6 +46,7 @@ import {
   GRUPO_ENVIAR_LI,
   ID_FILHO_2_ENVIAR_LI,
   type OpcoesRigEnviarLi,
+  PASSOS_COM_FOTOS_LI,
   PASSOS_SO_CRIACAO_LI,
   RAIZ_ENVIAR_LI,
   type RigEnviarLi,
@@ -927,7 +928,7 @@ describe('Enviar — a product this run created counts only while its link names
     expect(rig.lido()).toMatchObject({ ...NO_PRECO, intencao: null });
   });
 
-  it('a variation’s hidden id recorded with no link naming it ⇒ known to the look-up, never read as an unknown variation: `sku-ja-existe` naming it, no POST for it', async () => {
+  it('a variation’s hidden id recorded with no link naming it ⇒ read once, as an unknown variation: `sku-ja-existe` naming it, no POST for it', async () => {
     const rig = novaFamilia();
     await rig.iniciarEnviar();
     await ateCriar(rig, FILHO_ENVIAR_LI);
@@ -939,13 +940,14 @@ describe('Enviar — a product this run created counts only while its link names
     await rig.rodarTudo();
     conferir(rig);
     expect(skusDosPosts(rig)).toEqual(['SKU-A']);
-    expect(rig.p.chamadas()).not.toContain('GET /v1/produto/650/');
-    expect(Object.keys(rig.lido().orfaos ?? {})).toEqual([]);
+    expect(rig.p.chamadas().filter((c) => c === 'GET /v1/produto/650/')).toHaveLength(1);
+    expect(Object.keys(rig.lido().orfaos ?? {})).toEqual(['650']);
     expect(rig.lido()).toMatchObject({
       estado: E.erro,
       codigo: C.skuJaExiste,
       passo: { produtoId: FILHO_ENVIAR_LI, etapa: ETAPA.criar },
     });
+    expect(rig.lido().mensagem).toContain('650');
   });
 });
 
@@ -1268,6 +1270,72 @@ describe('Enviar — a new variation beside a main product already in the store'
     expect(rig.lido().orfaos).toEqual({
       '777': { sku: 'SKU-OUTRO', removido: false, opcoes: [{ gradeId: 8946, opcaoId: 502 }] },
     });
+  });
+
+  it('⚠️ unlinked with its hidden id still recorded, its SKU changed in the ERP since ⇒ `opcao-ja-existe` naming the old product, no second variation', async () => {
+    const rig = await comFilhoNovo({ familia: { segundoFilho: { sku: 'SKU-NOVO' } } });
+    comOrfao(rig, 777, { sku: 'SKU-A-2', variacoes: [uriOpcaoLi(8946, 502)], ativo: false });
+    await rig.iniciarEnviar();
+    sobreODoc(rig, { ocultos: { [FILHO_2_ENVIAR_LI]: 777 } });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.opcaoJaExiste });
+    expect(rig.lido().mensagem).toContain('777');
+    expect(rig.lido().mensagem).toContain('SKU-A-2');
+    // The fact stays: it counts only while a link names that id.
+    expect(rig.lido().ocultos).toEqual({ [FILHO_2_ENVIAR_LI]: 777 });
+  });
+
+  it.each([
+    ['a produto that left the family', 'prod-filho-9'],
+    ['a variation linked to another store product since', FILHO_ENVIAR_LI],
+  ])(
+    '⚠️ a hidden id still recorded for %s, with this one’s option ⇒ `opcao-ja-existe` naming it, no POST',
+    async (_caso, dono) => {
+      const rig = await comFilhoNovo({ familia: { segundoFilho: { sku: 'SKU-NOVO' } } });
+      comOrfao(rig, 777, { sku: 'SKU-Z', variacoes: [uriOpcaoLi(8946, 502)], ativo: false });
+      await rig.iniciarEnviar();
+      sobreODoc(rig, { ocultos: { [dono]: 777 } });
+      await rig.rodarTudo();
+      conferir(rig);
+      expect(rig.registroDosPosts).toEqual([]);
+      expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.opcaoJaExiste });
+      expect(rig.lido().mensagem).toContain('777');
+    },
+  );
+
+  it('⚠️ two variations unlinked, the options of both swapped ⇒ `opcao-ja-existe` at the first: the hidden id of one still to create is no product of this run', async () => {
+    const rig = await comFilhoNovo({ familia: { filho: { sku: 'SKU-NOVO' } } });
+    await produtoLojaIntegradaLinkCollection
+      .docRef(asDb(rig.db), { produtoId: FILHO_ENVIAR_LI }, 'link-501')
+      .delete();
+    rig.p.estado.produtos.delete(501);
+    rig.paiNaLoja().filhos = [];
+    comOrfao(rig, 777, { sku: 'SKU-Z', variacoes: [uriOpcaoLi(8946, 501)], ativo: false });
+    await rig.iniciarEnviar();
+    sobreODoc(rig, { ocultos: { [FILHO_2_ENVIAR_LI]: 777 } });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: C.opcaoJaExiste,
+      passo: { produtoId: FILHO_ENVIAR_LI, etapa: ETAPA.criar },
+    });
+  });
+
+  it('NEAR-MISS: ANOTHER variation this run created, still recorded hidden ⇒ known, never read as an unknown one: ONE POST each', async () => {
+    const rig = novaFamilia({ passos: PASSOS_COM_FOTOS_LI });
+    await rig.iniciarEnviar();
+    await ateCriar(rig, FILHO_2_ENVIAR_LI);
+    sobreODoc(rig, { ocultos: { ...rig.lido().ocultos, [FILHO_ENVIAR_LI]: ID_FILHO } });
+    const antes = rig.p.chamadas().length;
+    while (rig.registroDosPosts.length < 3 && rig.pendentes() > 0) await rig.rodarProxima();
+    conferir(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1', 'SKU-A-2']);
+    expect(rig.lido().orfaos).toEqual({});
+    expect(rig.p.chamadas().slice(antes)).not.toContain(GET_FILHO);
   });
 
   it('NEIGHBOUR: the same option, in the trash, another SKU ⇒ the POST goes', async () => {

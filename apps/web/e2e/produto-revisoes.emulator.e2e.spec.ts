@@ -72,6 +72,105 @@ test('keeps a blocked catalog change unapplied and returns the exact revision fo
   ]);
 });
 
+test('approves every change to one product at once, after taking one part out', async ({
+  page,
+}) => {
+  const id = randomUUID();
+  const antes = { nome: 'Camisa Oxford', sku: 'OXF-01', extraData: { marca: 'Marca A' } };
+  const confirmation = 'Preços: confirmo o aumento acima de 20%.';
+  let row: Proposal = {
+    id,
+    revision: 1,
+    tool: 'propor_edicao_produto',
+    status: 'review',
+    createdAt: 1,
+    updatedAt: 2,
+    input: {
+      produtoId: 'oxford',
+      alteracoes: { nome: 'Camisa Oxford slim' },
+      videos: { remover: [0] },
+      precos: [{ listaId: 'varejo', regra: {} }],
+    },
+    preview: {
+      produtoId: 'oxford',
+      antes,
+      depois: { ...antes, nome: 'Camisa Oxford slim' },
+      variacoes: [],
+      videos: { antes: [{ nome: 'giro.mp4' }], depois: [], removidos: [0], novos: [] },
+      precos: [
+        {
+          listaId: 'varejo',
+          nomeLista: 'Varejo',
+          alteracoes: [
+            { produtoId: 'oxford', nome: 'Camisa Oxford', precoAtual: 50, precoNovo: 65 },
+          ],
+        },
+      ],
+    },
+    warnings: [],
+    blocked: [],
+    confirmations: [confirmation],
+    links: [],
+    juncao: {
+      propostas: [
+        { id: randomUUID(), tool: 'propor_alteracao_produto' },
+        { id: randomUUID(), tool: 'propor_precos' },
+      ],
+      decisoes: [],
+    },
+  };
+  const actions: unknown[] = [];
+  // Exercise the browser-to-callable wire. The MCP functions themselves never run here.
+  await page.route('**/erpMcpConsole', async (route) => {
+    const request = route.request();
+    const { data } = request.postDataJSON() as { data: Record<string, unknown> };
+    if (data.action === 'edit') {
+      actions.push(data);
+      const { videos: _videos, ...preview } = row.preview;
+      row = { ...row, revision: 2, input: data.input as Proposal['input'], preview };
+    } else if (data.action === 'review') {
+      actions.push(data);
+      row = { ...row, revision: 3, status: 'applied' };
+    }
+    await route.fulfill({
+      headers: {
+        'access-control-allow-origin': (await request.headerValue('origin')) ?? '*',
+        vary: 'Origin',
+      },
+      json: { result: data.action === 'list' ? { items: [row] } : row },
+    });
+  });
+  await page.goto('/produtos/revisoes?id=' + id);
+  const parts = page.getByRole('table', { name: 'O que muda' });
+  await expect(parts.getByRole('row')).toHaveCount(3, { timeout: 25_000 });
+  await expect(parts.getByText('1 arquivo excluído')).toBeVisible();
+  await expect(page.getByText('Propostas juntadas (2)')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Tirar da proposta: Vídeos' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Gerar nova prévia' }).click();
+  await expect(parts.getByRole('row')).toHaveCount(2);
+
+  const approve = page.getByRole('button', { name: 'Aprovar versão 2' });
+  await expect(approve).toBeDisabled();
+  await page.getByLabel(confirmation).check();
+  await approve.click();
+  await page.getByRole('button', { name: 'Confirmar aprovação' }).click();
+  await expect(page.getByText(/^Versão 3 · /)).toBeVisible();
+  expect(actions).toEqual([
+    {
+      action: 'edit',
+      id,
+      revision: 1,
+      input: {
+        produtoId: 'oxford',
+        alteracoes: { nome: 'Camisa Oxford slim' },
+        precos: [{ listaId: 'varejo', regra: {} }],
+      },
+    },
+    { action: 'review', decision: 'approve', id, revision: 2, confirmations: [confirmation] },
+  ]);
+});
+
 test.describe('Revisões do Mercado Livre', () => {
   // The ERP never calls the MCP tools on behalf of the reviewer. Model the result
   // of avaliar_migracao_uptin and the subsequent preparar_migracao_uptin proposal.

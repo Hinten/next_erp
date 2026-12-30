@@ -116,6 +116,11 @@ describe('lerEntradaEnviarLi', () => {
       db.seed(`produtos/prod-filho-${String(i)}`, { sku: `SKU-A-${String(i)}`, paiId: RAIZ });
     }
     expect((await ler(db)).filhos).toHaveLength(MAX_VARIACOES_LI + 1);
+    // ⚠️ NEAR-MISS: however many the ERP holds, never more than two past the limit are read.
+    for (let i = 2; i <= 10; i += 1) {
+      db.seed(`produtos/prod-extra-${String(i)}`, { sku: `SKU-B-${String(i)}`, paiId: RAIZ });
+    }
+    expect((await ler(db)).filhos).toHaveLength(MAX_VARIACOES_LI + 2);
   });
 
   it('a variation linked where another produto is linked too ⇒ its other owner, by name', async () => {

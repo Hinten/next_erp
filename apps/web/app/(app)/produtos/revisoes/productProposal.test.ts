@@ -340,6 +340,93 @@ describe('nextInput', () => {
   });
 });
 
+describe('a complete edit of one produto', () => {
+  const child = (id: string, over: object, now: object = {}) => ({
+    produtoId: id,
+    antes: { nome: 'Camiseta ' + id, sku: 'CAM-' + id, ordem: 1, componentes: [], ...now },
+    depois: {
+      nome: 'Camiseta ' + id,
+      sku: 'CAM-' + id,
+      ordem: 1,
+      componentes: [],
+      ...now,
+      ...over,
+    },
+  });
+  const family = { ...product, filhoUnicoId: null, extraData: extra };
+  const complete = (variacoes: unknown[], input: object = {}, depois: object = {}) =>
+    proposal({
+      tool: 'propor_edicao_produto',
+      input: { produtoId: 'p1', ...input },
+      preview: { produtoId: 'p1', antes: family, depois: { ...family, ...depois }, variacoes },
+    });
+  const marked = (p: Proposal) => marks(view(p), changes(view(p), p.input));
+
+  it('marks the variations tab when only the variations changed', () => {
+    const m = marked(complete([child('P', { gtin: '789' }), child('M', {})]));
+    expect([...m.fields]).toEqual(['variacoesUid']);
+    expect(m.counts.get('variacoesUid')).toBe(1);
+    expect(m.hints.get('variacoesUid')).toBe('1 variação alterada: veja os valores atuais abaixo');
+  });
+
+  it('marks the kit tab alone when only the recipes changed', () => {
+    const recipe = { componentes: [{ produtoId: 'c1', quantidade: 2 }] };
+    const m = marked(complete([child('P', recipe), child('M', recipe)]));
+    expect([...m.fields]).toEqual(['componentesKit']);
+    expect(m.hints.get('componentesKit')).toBe(
+      '2 composições alteradas: veja os valores atuais abaixo',
+    );
+  });
+
+  it('near-miss: variations sent back unchanged mark nothing', () => {
+    expect([...marked(complete([child('P', {}), child('M', {})])).fields]).toEqual([]);
+  });
+
+  it('counts a created variation, and never the hidden member of a simple produto', () => {
+    const created = { produtoId: 'G', antes: null, depois: { nome: 'Camiseta G', ordem: 2 } };
+    expect([...marked(complete([child('P', {}), created])).fields]).toEqual(['variacoesUid']);
+    const simple = view(
+      complete(
+        [child('un', { gtin: '7' }, { nome: product.nome, sku: product.sku })],
+        {},
+        {
+          filhoUnicoId: 'un',
+        },
+      ),
+    );
+    expect(simple.children).toEqual([]);
+  });
+
+  it('writes the edited fields to their own part and leaves the other parts as they were', () => {
+    const parts = { fotos: { order: [1, 0] }, variacoes: { ordem: ['M', 'P'] } };
+    const p = complete([], { ...parts, alteracoes: { nome: 'Nova' } }, { nome: 'Nova' });
+    const v = view(p);
+    const initial = formValues(v);
+    expect(nextInput(v, p.input, initial, { ...initial, gtin: '789' })).toEqual({
+      produtoId: 'p1',
+      ...parts,
+      alteracoes: { nome: 'Nova', gtin: '789' },
+    });
+    // The last field set back to its current value takes the whole part away.
+    expect(nextInput(v, p.input, initial, { ...initial, nome: product.nome })).toEqual({
+      produtoId: 'p1',
+      ...parts,
+    });
+    const bare = complete([], parts);
+    expect(
+      nextInput(view(bare), bare.input, formValues(view(bare)), {
+        ...formValues(view(bare)),
+        gtin: '789',
+      }),
+    ).toEqual({ produtoId: 'p1', ...parts, alteracoes: { gtin: '789' } });
+  });
+
+  it('names a part this screen does not know, and none of the known ones', () => {
+    const p = complete([], { fotos: {}, precos: [], kit: {}, futuro: 1 });
+    expect(otherInputKeys(view(p), p.input)).toEqual(['futuro']);
+  });
+});
+
 describe('otherInputKeys', () => {
   it('names the input keys the editor does not show', () => {
     expect(otherInputKeys(view(create), create.input)).toEqual(['futuro']);

@@ -3,7 +3,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { initializeApp } from 'firebase/app';
 import { getFirestore, type DocumentReference } from 'firebase/firestore';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildFotoRefsFromArquivoId, grupoDeVariacoesSchema } from '@delfrance/schemas';
+import {
+  buildFotoRefsFromArquivoId,
+  grupoDeVariacoesSchema,
+  MCP_PRODUTO_CAMPOS_MERCHANT,
+} from '@delfrance/schemas';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { consoleApi, type Proposal } from '@/lib/erp-mcp/console';
 import { AdminClientHttpError } from '@/lib/firebase/callable';
@@ -466,6 +470,258 @@ describe('product proposal in the product editor', () => {
       expect(zoomed()).toBe('data:image/jpeg;base64,DDDD');
       expect(await screen.findByText('Foto indisponível ou expirada.')).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Ampliar foto 1', hidden: true })).toBeNull();
+    });
+  });
+
+  describe('a complete edit of one produto', () => {
+    const foto = (id: string) => ({ ...buildFotoRefsFromArquivoId(id), variantePath: null });
+    const family = { ...product, filhoUnicoId: null, extraData: extra };
+    const child = (id: string, over: object) => {
+      const antes = { ...product, filhoUnicoId: null, nome: 'Camiseta ' + id, sku: 'CAM-' + id };
+      return { produtoId: id, versao: 'v', antes, depois: { ...antes, ...over } };
+    };
+    const media = (antes: string[], depois: string[], removidos: number[], novos: string[]) => ({
+      antes: antes.map((nome) => ({ nome })),
+      depois: depois.map((nome) => ({ nome })),
+      removidos,
+      novos,
+    });
+    const input = {
+      produtoId: 'p1',
+      alteracoes: { nome: 'Camiseta premium', extraData: { marca: 'Marca B' } },
+      variacoes: { variacoes: [{ produtoId: 'P', gtin: '7891234567895' }] },
+      fotos: { uploadIds: ['envio'], remover: [0] },
+      videos: { remover: [0] },
+      precos: [{ listaId: 'varejo', regra: {} }],
+    };
+    const complete: Proposal = {
+      ...edit,
+      tool: 'propor_edicao_produto',
+      input,
+      preview: {
+        produtoId: 'p1',
+        nome: 'Camiseta premium',
+        antes: family,
+        depois: { ...family, nome: 'Camiseta premium', extraData: { ...extra, marca: 'Marca B' } },
+        variacoes: [child('P', { gtin: '7891234567895' }), child('M', {})],
+        fotos: {
+          before: [foto('velha')],
+          after: [foto('nova')],
+          removidas: [0],
+          arquivadas: [0],
+          restauradas: [],
+          fotosNovas: [{ ...foto('nova'), uploadId: 'envio' }],
+        },
+        videos: media(['giro.mp4'], [], [0], []),
+        precos: [
+          {
+            listaId: 'varejo',
+            nomeLista: 'Varejo',
+            alteracoes: [
+              { produtoId: 'P', nome: 'Camiseta P', sku: 'CAM-P', precoAtual: 50, precoNovo: 65 },
+            ],
+          },
+        ],
+      },
+    };
+    const parts = () =>
+      within(screen.getByRole('table', { name: 'O que muda' }))
+        .getAllByRole('row')
+        .map((row) => row.textContent);
+
+    beforeEach(() => {
+      vi.spyOn(consoleApi, 'photo').mockResolvedValue({ base64: 'CCCC' });
+    });
+
+    it('lists every part with what approval changes, and shows each one', () => {
+      mount(complete);
+      expect(parts()).toEqual([
+        'Dados das variações1 variação editadaTirar da proposta',
+        'Dados do produto2 campos: Nome, MarcaTirar da proposta',
+        'Fotos1 foto nova1 foto sai da galeria e vai para as referênciasTirar da proposta',
+        'Vídeos1 arquivo excluídoTirar da proposta',
+        expect.stringMatching(/^PreçosVarejo: R\$\s50,00 → R\$\s65,00Tirar da proposta$/),
+      ]);
+      expect(screen.getByText(/giro\.mp4/)).toBeTruthy();
+      expect(screen.getByText('Preços · Varejo')).toBeTruthy();
+      expect(screen.queryByText('Outros dados da proposta')).toBeNull();
+      fireEvent.click(tab(/Variações/));
+      expect(screen.getByText('7891234567895')).toBeTruthy();
+      expect(screen.getByText('Atual: —')).toBeTruthy();
+      expect(screen.getAllByText('Sem mudança')).toHaveLength(1);
+      expect(button('Aprovar versão 3').disabled).toBe(false);
+    });
+
+    it('takes one part out through a new preview, keeping the others', async () => {
+      const next = { ...complete, revision: 4 };
+      const call = vi.spyOn(consoleApi, 'edit').mockResolvedValue(next);
+      mount(complete);
+      fireEvent.click(button('Tirar da proposta: Vídeos'));
+      expect(call).not.toHaveBeenCalled();
+      const dialog = await screen.findByRole('dialog');
+      await act(async () => {
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Gerar nova prévia' }));
+      });
+      const { videos: _videos, ...kept } = input;
+      expect(call).toHaveBeenCalledExactlyOnceWith(complete, kept);
+      expect(onResult).toHaveBeenCalledWith(next);
+    });
+
+    it('offers no removal for the only part, nor on a decided proposal', () => {
+      const { alteracoes, produtoId } = input;
+      mount({ ...complete, input: { produtoId, alteracoes } });
+      expect(screen.queryByRole('button', { name: /^Tirar da proposta/ })).toBeNull();
+      cleanup();
+      mount({ ...complete, status: 'applied' });
+      expect(screen.queryByRole('button', { name: /^Tirar da proposta/ })).toBeNull();
+    });
+
+    it.each(['fotos', 'videos', 'precos', 'variacoes'] as const)(
+      'refuses approval when the preview does not describe the %s part',
+      (part) => {
+        mount({ ...complete, preview: { ...complete.preview, [part]: null } });
+        expect(screen.getByText(/verificar todas as partes desta edição/)).toBeTruthy();
+        expect(button('Aprovar versão 3').disabled).toBe(true);
+      },
+    );
+
+    const unit = (id: string, over: object) => ({ ...child(id, over), antes: null });
+    const recipe = [{ produtoId: 'c1', quantidade: 2 }];
+    const kitPreview = {
+      ...complete.preview,
+      depois: { ...family, componentes: recipe },
+      componentes: [],
+      variacoes: [child('P', { componentes: recipe }), child('M', { componentes: recipe })],
+    };
+    const kitInput = {
+      componentes: recipe,
+      variacoes: ['P', 'M'].map((produtoId) => ({ produtoId, componentes: recipe })),
+    };
+    // The single unit of a simple product becomes its only variation: no row is born new.
+    const reused = child('P', { variacoesUid: [option('tam', 'p')] });
+    const open = () => {
+      const blocked = !!screen.queryByText(/verificar todas as partes desta edição/);
+      expect(button('Aprovar versão 3').disabled).toBe(blocked);
+      return !blocked;
+    };
+
+    it.each([
+      ['a price list with no row', { precos: input.precos }, { precos: [] }],
+      [
+        'a price list with no change',
+        { precos: input.precos },
+        { precos: [{ listaId: 'varejo' }] },
+      ],
+      [
+        'one of two price lists',
+        { precos: [...input.precos, { listaId: 'atacado', regra: {} }] },
+        {},
+      ],
+      ['an edited variation', { variacoes: input.variacoes }, { variacoes: [child('M', {})] }],
+      ['new variations', { novasVariacoes: {} }, {}],
+      [
+        'a kit recipe that cannot be read',
+        { kit: kitInput },
+        {
+          ...kitPreview,
+          variacoes: [
+            child('P', { componentes: [{ produtoId: 'c1', quantidade: 'dois' }] }),
+            kitPreview.variacoes[1],
+          ],
+        },
+      ],
+      [
+        'a kit variation without a recipe',
+        { kit: kitInput },
+        { ...kitPreview, variacoes: [child('P', {}), kitPreview.variacoes[1]] },
+      ],
+      ['a new photo', { fotos: { uploadIds: ['envio', 'outro'], remover: [0] } }, {}],
+      ['a removed video', { videos: { remover: [0, 1] } }, {}],
+      [
+        'another size chart',
+        { tabelaMedidas: { tabMediId: 't1' } },
+        { tabelaMedidas: { tabMediId: 't2' } },
+      ],
+    ])('refuses approval when the preview leaves out %s', (_name, parts, preview) => {
+      mount({
+        ...complete,
+        input: { produtoId: 'p1', ...parts },
+        preview: { ...complete.preview, ...preview },
+      });
+      expect(open()).toBe(false);
+    });
+
+    it.each([
+      ['a kit', { kit: kitInput }, kitPreview, 'Composição do produto pai e de 2 variações'],
+      [
+        'a created variation',
+        { novasVariacoes: {} },
+        { variacoes: [child('P', {}), unit('G', {})] },
+        '1 variação criada',
+      ],
+      [
+        'the single unit reused as a variation',
+        { novasVariacoes: {} },
+        { variacoes: [reused] },
+        '1 variação criada',
+      ],
+    ])('opens approval when the preview describes %s', (_name, parts, preview, line) => {
+      mount({
+        ...complete,
+        input: { produtoId: 'p1', ...parts },
+        preview: { ...complete.preview, ...preview },
+      });
+      expect(screen.getByText(line)).toBeTruthy();
+      expect(open()).toBe(true);
+    });
+
+    it('names the Google Merchant fields as the product screen does', () => {
+      const googleMerchantData = Object.fromEntries(
+        MCP_PRODUTO_CAMPOS_MERCHANT.map((key) => [key, 'x']),
+      );
+      mount({
+        ...complete,
+        input: { produtoId: 'p1', alteracoes: { extraData: { titulo: 'x', googleMerchantData } } },
+      });
+      expect(parts()).toEqual([
+        'Dados do produto9 campos: Título, ID do Google Merchant, Título (Google Merchant), ' +
+          'Categoria de produto do Google (Google Merchant), Tipo de produto (Google Merchant), ' +
+          'Faixa etária (Google Merchant), Gênero (Google Merchant), ' +
+          'Material (Google Merchant), Padrão (Google Merchant)',
+      ]);
+    });
+
+    it('shows the joined proposals and what the agent chose between them', () => {
+      const [a, b] = ['aaaaaaaa-0', 'bbbbbbbb-0'] as const;
+      mount({
+        ...complete,
+        juncao: {
+          propostas: [
+            { id: a, tool: 'propor_alteracao_produto', comentario: 'Troque a marca.' },
+            { id: b, tool: 'organizar_fotos', comentario: null },
+          ],
+          decisoes: [
+            {
+              campo: 'variacoes.P.gtin',
+              opcoes: [
+                { proposta: a, valor: '111' },
+                { proposta: null, valor: null },
+              ],
+              escolhido: '222',
+            },
+          ],
+          motivo: 'Usei o código da etiqueta.',
+        },
+      });
+      expect(screen.getByText('Propostas juntadas (2)')).toBeTruthy();
+      expect(screen.getByText('Usei o código da etiqueta.')).toBeTruthy();
+      expect(screen.getByText(/Seu comentário: Troque a marca\./)).toBeTruthy();
+      const row = within(screen.getByRole('table', { name: 'Decisões do agente' })).getAllByRole(
+        'row',
+      )[1]!;
+      expect(row.textContent).toBe(
+        'Dados das variações · CAM-P · GTINEditar produto aaaaaaaa: 111Cadastro atual: —222',
+      );
     });
   });
 

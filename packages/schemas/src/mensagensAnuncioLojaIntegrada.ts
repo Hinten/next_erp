@@ -5,7 +5,8 @@ import { PROFUNDIDADE_MAX_KIT, type MotivoRecusaDimensoes } from './produto/pure
 
 /**
  * Every sentence a Loja Integrada listing says to a person (master plan step 11), in pt-BR: what is
- * wrong and what to do next. Three lists, each with one total map the compiler checks:
+ * wrong and what to do next. The answers of a click ({@link MENSAGEM_INICIO_ANUNCIO_LI}), and three
+ * lists, each with one total map the compiler checks:
  *
  *  - refusals: what the ERP sees by itself, with no call to the store;
  *  - job codes: how a job ended, or what is wrong with one of its products;
@@ -682,6 +683,26 @@ export function avisoAnuncioDeStatusLi(params: unknown): boolean {
     codigo !== CODIGO_ANUNCIO_LI.dadoPerdido
   );
 }
+
+/**
+ * What a listing route says of a click. No job began: a running one, a card changed since the page
+ * was opened, a write that kept losing, a document that does not read. For each product of a click
+ * on many: its job is queued, or may be. And an unlink that deleted only some of the links.
+ */
+export const MENSAGEM_INICIO_ANUNCIO_LI = {
+  emAndamento:
+    'Já existe uma ação em andamento para este produto nesta loja. Espere ela terminar e tente de novo.',
+  fichaDesatualizada: 'O cadastro deste cartão mudou. Recarregue a página.',
+  emConflito: 'O anúncio foi alterado por outra ação ao mesmo tempo. Tente de novo.',
+  documentoIlegivel:
+    'O registro deste anúncio não pode ser lido, e nada pode ser feito com ele. Avise o suporte.',
+  pausaNaFila: 'Pedido de pausa na fila. O cartão do produto mostra o resultado.',
+  reativacaoNaFila: 'Pedido para voltar à loja na fila. O cartão do produto mostra o resultado.',
+  simulacaoNaFila: 'Na fila em modo de teste: nada será gravado na loja.',
+  semConfirmacao: 'Não foi possível confirmar: a ação pode ter entrado na fila. Repetir é seguro.',
+  desvinculoParcial:
+    'Só parte dos vínculos foi removida: outra ação alterou um deles ao mesmo tempo. Desvincule de novo para terminar.',
+} as const;
 
 /** The codes whose own sentence already says how a stopped job leaves the store. */
 const DIZEM_COMO_FICOU: ReadonlySet<CodigoAnuncioLi> = new Set<CodigoAnuncioLi>([

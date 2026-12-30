@@ -15,6 +15,7 @@ import {
   falhaDoFunctions,
 } from '../testing/falhaDeEnfileiramento';
 import {
+  FILA_ESCRITA_LI,
   type FilaEscritaLi,
   TIPO_TAREFA_VARREDURA_ESCRITA_LI,
   type TarefaFilaEscritaLi,
@@ -60,6 +61,10 @@ function fila(falha: Error | null = null) {
   };
   return { f, chamadas };
 }
+
+it('the queue name is the function name, fixed', () => {
+  expect(FILA_ESCRITA_LI).toBe('filaEscritaLojaIntegrada');
+});
 
 describe('the naming: a hash, never the source id itself', () => {
   it("evento = sha256('historico:' + pedidoId + '/' + historicoId), lowercase hex", () => {

@@ -113,6 +113,15 @@ function completar(no: NoFichaAmazon, valor: unknown): unknown {
   return comOsSeletores(no, objeto);
 }
 
+/** How to send a value of this attribute; `null` = the type does not have it, or refuses any value. */
+export function noDoEnvioAmazon(
+  projecao: ProjecaoFichaAmazon,
+  atributo: string,
+): NoFichaAmazon | null {
+  const no = projecao.atributos.get(atributo);
+  return !no || (no.tipo === 'folha' && no.semSaida) ? null : no;
+}
+
 /**
  * What the validator and the send get: the draft without the empty attributes and fields, without the
  * attributes this product type does not have, with the computed values and with every selector filled
@@ -129,18 +138,15 @@ export function valoresConferidosAmazon(
   calculados: CalculadosFichaAmazon,
 ): Readonly<Record<string, unknown>> {
   const conferidos: [string, unknown][] = [];
-  const noDoTipo = (atributo: string): NoFichaAmazon | null => {
-    const no = projecao.atributos.get(atributo);
-    return !no || (no.tipo === 'folha' && no.semSaida) ? null : no;
-  };
   for (const [atributo, valor] of Object.entries(valores)) {
-    const no = noDoTipo(atributo);
+    const no = noDoEnvioAmazon(projecao, atributo);
     if (!no || calculoDoAtributoAmazon(atributo) !== null || vazioFichaAmazon(no, valor)) continue;
     conferidos.push([atributo, completar(no, valor)]);
   }
   for (const atributo of Object.keys(calculados)) {
     const valor = valorCalculadoAmazon(calculados, atributo);
-    if (valor !== undefined && noDoTipo(atributo)) conferidos.push([atributo, valor]);
+    if (valor === undefined || !noDoEnvioAmazon(projecao, atributo)) continue;
+    conferidos.push([atributo, valor]);
   }
   return Object.fromEntries(conferidos);
 }
@@ -159,6 +165,12 @@ export function parteDoCampoAmazon(no: NoFichaAmazon, valor: unknown): unknown {
   if (!ehNumeroComUnidade(no, valor)) return valor;
   const { value, unit } = valor;
   return value === undefined && unit === undefined ? undefined : { value, unit };
+}
+
+/** Can one control show the number of this object? Else the number and the unit are two fields. */
+export function cabeNoControleAmazon(valor: unknown): boolean {
+  const numero = lerPropria(valor, 'value') ?? null;
+  return numero === null || typeof numero === 'number';
 }
 
 /** The same value for a person. A value with no JSON text (`NaN`) is equal to nothing. */

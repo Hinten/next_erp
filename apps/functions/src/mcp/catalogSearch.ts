@@ -131,7 +131,7 @@ export const buscarProdutos = catalogTool(
         const results = await Promise.all(
           fields.map((field) => ctx.tx.get(collection.where(field, '==', term).limit(limit))),
         );
-        found = results.flatMap((r) => r.docs.map(fromSnapshot));
+        found = results.flatMap((r) => r.docs.map((s) => fromSnapshot(s)));
       } else if (step === 'prefixo') {
         const snap = await ctx.tx.get(
           collection
@@ -140,7 +140,7 @@ export const buscarProdutos = catalogTool(
             .orderBy('nome')
             .limit(limit),
         );
-        found = snap.docs.map(fromSnapshot);
+        found = snap.docs.map((s) => fromSnapshot(s));
       } else if (step === 'links' || step === 'anuncio') {
         if ((ctx.bits & PERM.integracao.read) === 0n) {
           if (step === 'anuncio')

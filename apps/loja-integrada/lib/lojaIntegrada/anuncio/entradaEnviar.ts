@@ -187,7 +187,7 @@ function grupoDoPreflightLi(id: string, dados: DadosLi): GrupoDoPreflightLi {
 }
 
 /** The produto's own description; `null` when it has none. Any other shape is thrown. */
-async function lerDescricaoErpLi(db: Firestore, produtoId: string): Promise<string | null> {
+export async function lerDescricaoErpLi(db: Firestore, produtoId: string): Promise<string | null> {
   const ref = produtoExtraDataCollection.docRef(db, { produtoId }, PRODUTO_EXTRA_DATA_DOC_ID);
   const snap = await ref.get();
   return textoOuNuloLi(snap.exists ? (snap.data() as DadosLi).descricao : null, 'descricao');
@@ -211,7 +211,10 @@ export async function lerDocDaTabelaLi(
 }
 
 /** That size chart, as the description composer takes it. */
-async function lerTabelaDaDescricaoLi(db: Firestore, dados: DadosLi): Promise<TabelaDaDescricaoLi> {
+export async function lerTabelaDaDescricaoLi(
+  db: Firestore,
+  dados: DadosLi,
+): Promise<TabelaDaDescricaoLi> {
   const tabela = await lerDocDaTabelaLi(db, dados);
   if (tabela.tipo !== 'tabela') return tabela;
   return { tipo: 'tabela', texto: textoOuNuloLi(tabela.dados.descricao, 'tabela') };
@@ -242,14 +245,20 @@ export async function lerFotosDaFamiliaLi(db: Firestore, raizId: string) {
   return { raiz, filhos, fotos };
 }
 
+type FamiliaLidaLi = NonNullable<Awaited<ReturnType<typeof lerFotosDaFamiliaLi>>>;
+
 /**
- * How many product photos the ERP has for the main product, with a usable file or not: at most 20,
- * the size chart's never among them. `null`: the root produto is gone.
+ * How many product photos a family read holds, with a usable file or not: at most 20, the size
+ * chart's never among them.
  */
+export function quantasFotosLi({ fotos }: FamiliaLidaLi): number {
+  return candidatasDeFotosLi({ ...fotos, fotosDaTabela: null }).length;
+}
+
+/** That count for the main product, read now. `null`: the root produto is gone. */
 export async function contarFotosDoErpLi(db: Firestore, raizId: string): Promise<number | null> {
   const familia = await lerFotosDaFamiliaLi(db, raizId);
-  if (familia === null) return null;
-  return candidatasDeFotosLi({ ...familia.fotos, fotosDaTabela: null }).length;
+  return familia === null ? null : quantasFotosLi(familia);
 }
 
 /* -------------------------------------------------------------------------- */

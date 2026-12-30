@@ -546,22 +546,23 @@ export const auditarKit = catalogTool(
   PERM.estoque.read,
 );
 
+export const kitInput = z.strictObject({
+  produtoId: catalogId,
+  componentes: recipeInput,
+  variacoes: z
+    .array(
+      z.strictObject({
+        produtoId: catalogId,
+        componentes: recipeInput,
+      }),
+    )
+    .max(MAX_VARIANTS)
+    .default([]),
+  kitTamanhoFixo,
+});
 export const proporKit = catalogTool(
   'Proponha a composição completa de um produto existente. Para um kit com variações, informe uma receita por variação, pensada para ela. Para criar um kit novo use propor_produto.',
-  z.strictObject({
-    produtoId: catalogId,
-    componentes: recipeInput,
-    variacoes: z
-      .array(
-        z.strictObject({
-          produtoId: catalogId,
-          componentes: recipeInput,
-        }),
-      )
-      .max(MAX_VARIANTS)
-      .default([]),
-    kitTamanhoFixo,
-  }),
+  kitInput,
   'proposal',
   async (ctx, { produtoId, componentes, variacoes, kitTamanhoFixo: fixo }) => {
     const f = await readFamily(ctx, produtoId);
@@ -611,7 +612,7 @@ export const proporKit = catalogTool(
           // `propor_variacoes` refuses a produto that is already a kit.
           f.parent.data.ehKit
             ? 'Para um kit com variações, peça ao operador para criá-las no ERP e depois envie uma composição por variação.'
-            : 'Crie primeiro as variações com propor_variacoes e, depois da aprovação, envie uma composição por variação.',
+            : 'Crie as variações e envie uma composição por variação na mesma proposta: use propor_edicao_produto com novasVariacoes e kit.',
         )
       : null;
     const planned: {
@@ -704,6 +705,7 @@ export const proporKit = catalogTool(
         'Alterações na composição afetam a disponibilidade e os pedidos futuros.',
       ],
       apply: port.apply,
+      projeta: planned.map(({ item, patch }) => ({ id: item.id, data: patch })),
     };
   },
 );

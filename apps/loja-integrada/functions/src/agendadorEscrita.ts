@@ -8,10 +8,10 @@ import {
 } from '../../lib/lojaIntegrada/anuncio/agendadorAnuncio';
 import {
   type AgendadorEscritaLi,
+  FILA_ESCRITA_LI,
   type TarefaFilaEscritaLi,
   criarAgendadorEscritaLi,
 } from '../../lib/lojaIntegrada/rastreio/agendadorEscrita';
-import { FILA_ESCRITA_LI } from '../../lib/lojaIntegrada/rastreio/notificacaoEscrita';
 import { regiaoDaFilaLi, tarefasLiDesligadas } from './agendador';
 import { getAdminApp } from './lib/admin';
 

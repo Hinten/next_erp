@@ -132,9 +132,11 @@ export function situacaoValidadeTokenLi(dias: number): SituacaoValidadeTokenLi {
  * `GET …/pedidos/[pedidoId]/pagamento`, the paid re-check), the product import
  * routes (`…/conta/[id]/importacoes…`, step 9), the stock routes
  * (`POST …/enviar-estoque` and `POST …/conta/[id]/estoque/reconciliar`, step
- * 12) and the price routes (`POST …/enviar-precos` and
- * `POST …/conta/[id]/preco/atualizar`, step 13). The web keys its copy and its
- * decisions on `code`, never on the status alone: a 422 can mean
+ * 12), the price routes (`POST …/enviar-precos` and
+ * `POST …/conta/[id]/preco/atualizar`, step 13) and the listing routes
+ * (`POST …/publicar`, `POST …/anuncio-status`, `GET …/conta/[id]/anuncio/[produtoId]` and
+ * `POST …/desvincular`, step 11).
+ * The web keys its copy and its decisions on `code`, never on the status alone: a 422 can mean
  * "refused by Loja Integrada" or "malformed, never sent", and a 503 can mean
  * "retry" or "switched off until the cutover" — each needs its own advice.
  */
@@ -144,7 +146,10 @@ export const CODIGO_ERRO_LI = {
    * or `..` (`naoDocId`); a conta id additionally refuses any `.`.
    */
   idInvalido: 'LI_ID_INVALIDO',
-  /** 400 — the body is not JSON, or not the expected shape (paths only). */
+  /**
+   * 400 — the body is not JSON, or not the expected shape, or names a variation its produto does
+   * not have (paths only).
+   */
   corpoInvalido: 'LI_CORPO_INVALIDO',
   /** 422 — the expiry date is not a real `YYYY-MM-DD` date. */
   validadeInvalida: 'LI_VALIDADE_INVALIDA',
@@ -154,7 +159,7 @@ export const CODIGO_ERRO_LI = {
   validadeDistante: 'LI_VALIDADE_DISTANTE',
   /** 404 — no conta with this id, or it is not a Loja Integrada conta. */
   contaNaoEncontrada: 'LI_CONTA_NAO_ENCONTRADA',
-  /** 409 — the conta is inactive (only the flows refuse it; the routes do not). */
+  /** 409 — the conta is inactive. */
   contaInativa: 'LI_CONTA_INATIVA',
   /** 409 — the conta holds no token. */
   credencialAusente: 'LI_CREDENCIAL_AUSENTE',
@@ -250,8 +255,8 @@ export const CODIGO_ERRO_LI = {
    */
   estoqueDesligado: 'LI_ESTOQUE_DESLIGADO',
   /**
-   * 503 — the backend's Cloud Tasks valve (`LOJA_INTEGRADA_TASKS_DISABLED=1`) is closed: the stock
-   * routes and the price routes enqueue nothing. A deployment decision; retrying does not help.
+   * 503 — the backend's Cloud Tasks valve (`LOJA_INTEGRADA_TASKS_DISABLED=1`) is closed: a route
+   * that enqueues does nothing. A deployment decision; retrying does not help.
    */
   tarefasDesligadas: 'LI_TAREFAS_DESLIGADAS',
   /**
@@ -286,6 +291,43 @@ export const CODIGO_ERRO_LI = {
    * enqueued nothing. It clears by itself when they have left.
    */
   precoDrenando: 'LI_PRECO_DRENANDO',
+  /**
+   * 503 — the listing valve (`LOJA_INTEGRADA_MODO_ANUNCIO`) is `off` on this backend: a route that
+   * starts a listing job (step 11) reads, saves and enqueues nothing. The state of every environment
+   * until the cutover; retrying does not help.
+   */
+  anuncioDesligado: 'LI_ANUNCIO_DESLIGADO',
+  /** 409 — a listing job of this produto is running. Nothing was saved, enqueued or unlinked. */
+  anuncioEmAndamento: 'LI_ANUNCIO_EM_ANDAMENTO',
+  /**
+   * 409 — another save changed the listing card after the page was opened. Nothing was saved; the
+   * envelope's `fichaEm` is the stored card's stamp.
+   */
+  fichaDesatualizada: 'LI_FICHA_DESATUALIZADA',
+  /**
+   * 422 — the produto cannot be sent as it is, or is a variation where its main product was meant
+   * (the card's read, the unlink); the envelope's `recusas` says why. Nothing was enqueued. The
+   * typed card was saved exactly when `fichaEm` is there.
+   */
+  anuncioRecusado: 'LI_ANUNCIO_RECUSADO',
+  /**
+   * 503 — the card was saved (`fichaEm`), but the job's first task could not be queued: no job runs,
+   * and the next click may start one.
+   */
+  anuncioNaoIniciado: 'LI_ANUNCIO_NAO_INICIADO',
+  /**
+   * 503 — a write on the listing document, or an unlink's delete, lost to another writer on every
+   * attempt. Nothing was enqueued; a retry decides from a fresh read. An unlink may have deleted
+   * some links by then: its sentence says when it did.
+   */
+  anuncioEmConflito: 'LI_ANUNCIO_EM_CONFLITO',
+  /**
+   * 500 — the stored listing document does not read, so nothing can be decided on it. Nothing was
+   * saved, enqueued or unlinked; retrying does not help.
+   */
+  anuncioIlegivel: 'LI_ANUNCIO_ILEGIVEL',
+  /** 404 — the produto whose listing card or unlink was asked for is not in the ERP. */
+  produtoNaoEncontrado: 'LI_PRODUTO_NAO_ENCONTRADO',
 } as const;
 export type CodigoErroLi = (typeof CODIGO_ERRO_LI)[keyof typeof CODIGO_ERRO_LI];
 
@@ -424,10 +466,11 @@ export type RespostaRemocaoCredencialLi = z.infer<typeof respostaRemocaoCredenci
  * - `limite` and `encontrados` — the manual stock or price push's cap and the
  *   children it found before it stopped looking (a LOWER bound), on
  *   `LI_SELECAO_EXCEDE_LIMITE` only (step 12);
- * - `recusas` — why a listing cannot be sent, one entry per problem, on the 422 of
- *   `publicar` (step 11);
- * - `fichaEm` — when that click's card was saved, on every error that saved it
- *   (step 11).
+ * - `recusas` — why a listing is refused, one entry per problem, on
+ *   `LI_ANUNCIO_RECUSADO` (step 11);
+ * - `fichaEm` — when that click's card was saved, on every envelope of a click
+ *   that saved it (a 500 without this envelope may have saved it too); on
+ *   `LI_FICHA_DESATUALIZADA`, the stored card's own stamp (step 11).
  *
  * `code` is a plain string rather than {@link CODIGO_ERRO_LI}'s union: a code a
  * newer backend adds must still parse in an older browser.

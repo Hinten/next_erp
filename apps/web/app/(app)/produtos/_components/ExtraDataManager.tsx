@@ -31,6 +31,7 @@ import {
   type GoogleMerchantData,
   type ProdutoExtraData,
 } from '@delfrance/schemas';
+import { GOOGLE_MERCHANT_LABELS } from '@/lib/produtos/googleMerchantLabels';
 import { useDocSnapshot } from '@delfrance/data/hooks';
 import { useObjectViewTransactionDocuments } from '@delfrance/ui';
 import { produtoExtraDataCollection } from '@/lib/data/produtoExtraDataCollection';
@@ -264,7 +265,7 @@ export function ExtraDataManager({
       <Fieldset legend="Google Merchant">
         <Stack>
           <TextInput
-            label={label('googleMerchantData.id', 'ID do Google Merchant')}
+            label={label('googleMerchantData.id', GOOGLE_MERCHANT_LABELS.id)}
             description="Identificador do produto no Google Merchant Center."
             value={(gmd.id as string | null) ?? ''}
             onChange={(e) => setGmd({ id: e.currentTarget.value || null })}
@@ -272,7 +273,7 @@ export function ExtraDataManager({
             error={gErr('id')}
           />
           <TextInput
-            label={label('googleMerchantData.title', 'Título')}
+            label={label('googleMerchantData.title', GOOGLE_MERCHANT_LABELS.title)}
             value={(gmd.title as string | null) ?? ''}
             onChange={(e) => setGmd({ title: e.currentTarget.value || null })}
             disabled={disabled}
@@ -281,7 +282,7 @@ export function ExtraDataManager({
           <TextInput
             label={label(
               'googleMerchantData.google_product_category',
-              'Categoria de produto do Google',
+              GOOGLE_MERCHANT_LABELS.google_product_category,
             )}
             description="ID ou caminho da taxonomia do Google Shopping."
             value={(gmd.google_product_category as string | null) ?? ''}
@@ -289,14 +290,14 @@ export function ExtraDataManager({
             disabled={disabled}
           />
           <TextInput
-            label={label('googleMerchantData.product_type', 'Tipo de produto')}
+            label={label('googleMerchantData.product_type', GOOGLE_MERCHANT_LABELS.product_type)}
             description="Categorização própria (ex.: Página inicial > Mulheres > Vestidos)."
             value={(gmd.product_type as string | null) ?? ''}
             onChange={(e) => setGmd({ product_type: e.currentTarget.value || null })}
             disabled={disabled}
           />
           <Select
-            label={label('googleMerchantData.age_group', 'Faixa etária')}
+            label={label('googleMerchantData.age_group', GOOGLE_MERCHANT_LABELS.age_group)}
             data={AGE_GROUP_OPTIONS}
             value={(gmd.age_group as GoogleAgeGroup | null) ?? null}
             onChange={(val) => setGmd({ age_group: (val as GoogleAgeGroup | null) ?? null })}
@@ -304,7 +305,7 @@ export function ExtraDataManager({
             clearable
           />
           <Select
-            label={label('googleMerchantData.gender', 'Gênero')}
+            label={label('googleMerchantData.gender', GOOGLE_MERCHANT_LABELS.gender)}
             data={GENDER_OPTIONS}
             value={(gmd.gender as GoogleGender | null) ?? null}
             onChange={(val) => setGmd({ gender: (val as GoogleGender | null) ?? null })}
@@ -312,13 +313,13 @@ export function ExtraDataManager({
             clearable
           />
           <TextInput
-            label={label('googleMerchantData.material', 'Material')}
+            label={label('googleMerchantData.material', GOOGLE_MERCHANT_LABELS.material)}
             value={(gmd.material as string | null) ?? ''}
             onChange={(e) => setGmd({ material: e.currentTarget.value || null })}
             disabled={disabled}
           />
           <TextInput
-            label={label('googleMerchantData.pattern', 'Padrão')}
+            label={label('googleMerchantData.pattern', GOOGLE_MERCHANT_LABELS.pattern)}
             description="Ex.: bolinhas, listrado, xadrez."
             value={(gmd.pattern as string | null) ?? ''}
             onChange={(e) => setGmd({ pattern: e.currentTarget.value || null })}

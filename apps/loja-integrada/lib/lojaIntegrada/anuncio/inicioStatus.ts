@@ -7,7 +7,8 @@
  * a loss re-reads and decides everything again, at most three attempts. A Pausar takes a running job
  * over with that same write: a new `execucao`, so the old run's next dispatch does nothing. A
  * Reativar over a running job answers `em-andamento`. A job with no decision stamp for
- * `PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS` no longer counts as running. The first task, and the `fila`
+ * `PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS` no longer counts as running. A document whose header does not
+ * read may hold a running job, so nothing is written over it. The first task, and the `fila`
  * stamp when it cannot be queued, are every start's (`inicioAnuncio.ts`).
  */
 import type { Firestore } from 'firebase-admin/firestore';
@@ -24,21 +25,19 @@ import { crencasDoAnuncioLi } from './decidirPasso';
 import { lerContaDoPreflightLi, lerRaizDoStatusLi, membroDoStatusLi } from './entradaStatus';
 import {
   type InicioDeStatusLi,
+  MAX_TENTATIVAS_INICIO_LI,
+  cabecalhoDoInicioLi,
   emAndamentoAnuncioLi,
   gravarInicioAnuncioLi,
   lerAnuncioLi,
 } from './estadoAnuncio';
-import {
-  type DepsInicioAnuncioLi,
-  MAX_TENTATIVAS_INICIO_LI,
-  cabecalhoDoInicioLi,
-  enfileirarInicioLi,
-} from './inicioAnuncio';
+import { type DepsInicioAnuncioLi, enfileirarInicioLi } from './inicioAnuncio';
 
 /** `produtoId`, in every answer that has one, is the ROOT the start hopped to. */
 export type RespostaInicioStatusLi =
   | { readonly kind: 'iniciado'; readonly execucao: string; readonly produtoId: string }
   | { readonly kind: 'recusado'; readonly recusas: readonly RecusaAnuncioLi[] }
+  | { readonly kind: 'documento-ilegivel'; readonly produtoId: string }
   | { readonly kind: 'em-andamento'; readonly produtoId: string }
   | { readonly kind: 'fila'; readonly produtoId: string }
   | { readonly kind: 'em-conflito'; readonly produtoId: string };
@@ -71,6 +70,7 @@ export async function iniciarStatusAnuncioLi(
   let leitura = await lerAnuncioLi(db, e.contaId, raizId);
   for (let tentativa = 0; tentativa < MAX_TENTATIVAS_INICIO_LI; tentativa++) {
     const h = cabecalhoDoInicioLi(leitura);
+    if (h === 'ilegivel') return { kind: 'documento-ilegivel', produtoId: raizId };
     const agoraMs = deps.agoraMs();
     const emAndamento = h !== null && emAndamentoAnuncioLi(h, agoraMs);
     const primeiraPorTerminar =

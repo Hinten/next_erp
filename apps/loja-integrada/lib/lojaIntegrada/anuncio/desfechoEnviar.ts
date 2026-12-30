@@ -76,8 +76,8 @@ export function ausenteNoErp(
 
 /**
  * The problems recorded (the last step's included) ⇒ `com-problemas`; a dry run that would have
- * changed something, the last step's notes included ⇒ `simulado`; else `concluido`. An Enviar never
- * says whether it is paused.
+ * changed something, the last step's notes included ⇒ `simulado`; else `concluido`. It never says
+ * whether the product is paused: the step that showed it does.
  */
 export function fimDoEnviar(
   e: EntradaDoPassoLi,

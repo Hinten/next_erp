@@ -6,10 +6,18 @@ import { PRAZO_CDN_LI_MS, PRAZO_LI_MS } from '@delfrance/integrations-loja-integ
 import {
   CAUDA_DESPACHO_IMPORTACAO_LI_MS,
   MAX_PAGINAS_CATALOGO_LI,
+  MAX_PRODUTOS_ANUNCIO_STATUS_LI,
   MAX_PRODUTOS_ENVIO_PRECO_LI,
+  MAX_VARIACOES_DESVINCULAR_LI,
+  MAX_VARIACOES_LI,
   ORCAMENTO_DESPACHO_IMPORTACAO_LI_MS,
+  PROFUNDIDADE_MAX_KIT,
 } from '@delfrance/schemas';
 
+import { CONCORRENCIA_VINCULOS_CARTAO_LI } from './anuncio/cartaoAnuncio';
+import { CONCORRENCIA_DESVINCULAR_LI } from './anuncio/desvincularAnuncio';
+import { MAX_TENTATIVAS_INICIO_LI } from './anuncio/estadoAnuncio';
+import { CONCORRENCIA_ANUNCIO_STATUS_LI } from './anuncio/statusManualAnuncio';
 import { RITMO_LEITURA_LI_MS } from './core/ritmo';
 import {
   DURACAO_MAXIMA_DESPACHO_IMPORTACAO_LI_MS,
@@ -171,6 +179,34 @@ const ROTAS_DO_PRECO: readonly (readonly [string, number])[] = [
   ['lib/lojaIntegrada/preco/andamentoPrecoLi.ts', 0],
 ];
 
+/**
+ * The listing routes (step 11), their cores and those cores' reads: no context load. Two start jobs,
+ * one enqueue each; the card's only reads; the unlink deletes the ERP's own documents.
+ */
+const ROTAS_DO_ANUNCIO: readonly (readonly [string, number])[] = [
+  ['app/api/marketplace/loja-integrada/publicar/route.ts', 0],
+  ['lib/lojaIntegrada/anuncio/inicioEnviar.ts', 0],
+  ['lib/lojaIntegrada/anuncio/inicioAnuncio.ts', 0],
+  ['lib/lojaIntegrada/anuncio/entradaEnviar.ts', 0],
+  ['app/api/marketplace/loja-integrada/anuncio-status/route.ts', 0],
+  ['lib/lojaIntegrada/anuncio/statusManualAnuncio.ts', 0],
+  ['lib/lojaIntegrada/anuncio/inicioStatus.ts', 0],
+  ['lib/lojaIntegrada/anuncio/entradaStatus.ts', 0],
+  ['app/api/marketplace/loja-integrada/conta/[id]/anuncio/[produtoId]/route.ts', 0],
+  ['lib/lojaIntegrada/anuncio/cartaoAnuncio.ts', 0],
+  ['app/api/marketplace/loja-integrada/desvincular/route.ts', 0],
+  ['lib/lojaIntegrada/anuncio/desvincularAnuncio.ts', 0],
+];
+
+/** The call each of those routes delegates to. */
+const NUCLEO_DA_ROTA_DE_ANUNCIO: Readonly<Record<string, string>> = {
+  'app/api/marketplace/loja-integrada/publicar/route.ts': 'iniciarEnviarAnuncioLi(',
+  'app/api/marketplace/loja-integrada/anuncio-status/route.ts': 'statusManualAnuncioLi(',
+  'app/api/marketplace/loja-integrada/conta/[id]/anuncio/[produtoId]/route.ts':
+    'lerCartaoAnuncioLi(',
+  'app/api/marketplace/loja-integrada/desvincular/route.ts': 'desvincularAnuncioLi(',
+};
+
 /** The three conta routes, and how many validating calls and re-drives each may make. */
 const ROTAS: readonly (readonly [string, number, number])[] = [
   ['app/api/marketplace/loja-integrada/conta/[id]/route.ts', 0, 0],
@@ -322,25 +358,23 @@ describe('the catalogue routes fit inside the backend ceiling', () => {
         /criarClienteLeituraLi|validarPersonalToken|paginarLi|buscarPedidoLi|listarHistoricoSituacaoLi|buscarProdutoPorIdExternoLi|\.get\(\s*\{\s*operacao|fetch\(/,
       );
     }
-    // Every route under the conta folder must appear in a route inventory.
-    const pastaDaConta = 'app/api/marketplace/loja-integrada/conta/[id]';
-    const naPasta = readdirSync(path.join(APP_DIR, pastaDaConta), { recursive: true })
-      .map((f) => `${pastaDaConta}/${String(f).replaceAll('\\', '/')}`)
+    // Every operator route must appear in exactly one route inventory.
+    const pastaDasRotas = 'app/api/marketplace/loja-integrada';
+    const naPasta = readdirSync(path.join(APP_DIR, pastaDasRotas), { recursive: true })
+      .map((f) => `${pastaDasRotas}/${String(f).replaceAll('\\', '/')}`)
       .filter((f) => f.endsWith('/route.ts'));
-    const doCatalogo = new Set(ROTAS_DO_CATALOGO.map(([a]) => a));
-    const daConta = new Set(ROTAS.map(([a]) => a));
-    const daImportacao = new Set(ROTAS_DA_IMPORTACAO.map(([a]) => a));
-    const doEstoque = new Set(ROTAS_DO_ESTOQUE.map(([a]) => a));
-    const doPreco = new Set(ROTAS_DO_PRECO.map(([a]) => a));
-    const doPedidoManual = new Set(ROTAS_DO_PEDIDO_MANUAL);
-    const listas = [doCatalogo, daConta, daImportacao, doEstoque, doPreco, doPedidoManual];
-    expect(naPasta.filter((f) => !listas.some((lista) => lista.has(f)))).toEqual([]);
-    expect(naPasta.filter((f) => doCatalogo.has(f))).toHaveLength(4);
-    expect(naPasta.filter((f) => daConta.has(f))).toHaveLength(3);
-    expect(naPasta.filter((f) => daImportacao.has(f))).toHaveLength(5);
-    expect(naPasta.filter((f) => doEstoque.has(f))).toHaveLength(1);
-    expect(naPasta.filter((f) => doPreco.has(f))).toHaveLength(2);
-    expect(naPasta.filter((f) => doPedidoManual.has(f))).toHaveLength(2);
+    const inventariadas = [
+      ...ROTAS_DO_CATALOGO.map(([a]) => a),
+      ...ROTAS.map(([a]) => a),
+      ...ROTAS_DA_IMPORTACAO.map(([a]) => a),
+      ...ROTAS_DO_ESTOQUE.map(([a]) => a),
+      ...ROTAS_DO_PRECO.map(([a]) => a),
+      ...ROTAS_DE_PEDIDOS.map(([a]) => a),
+      ...ROTAS_DO_PEDIDO_MANUAL,
+      ...ROTAS_DO_ANUNCIO.map(([a]) => a),
+    ].filter((a) => a.startsWith('app/'));
+    expect(naPasta.sort()).toEqual(inventariadas.sort());
+    expect(naPasta.length).toBeGreaterThan(20);
     // Anti-vacuity: each route delegates to the core, exactly once.
     for (const [arquivo] of ROTAS_DO_CATALOGO.filter(([a]) => a.startsWith('app/'))) {
       const fonte = readFileSync(path.join(APP_DIR, arquivo), 'utf8');
@@ -535,5 +569,93 @@ describe('the price routes: they call nothing, and fit the ceiling with their ro
     expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBeLessThanOrEqual(tetoMs());
     // Today's numbers: (2 + 10 + 2 × 2) rounds × 250 ms + 30 s = 34 s.
     expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBe(34_000);
+  });
+});
+
+/**
+ * The listing routes (step 11): they call nothing outside the ERP. The Enviar's worst
+ * case is the largest family it takes, whose variations are read one after another: the links of
+ * each, its store id's other owner, and that owner's name (`publicar/route.test.ts` measures those
+ * three). A pause's or a resume's is the most products one request takes, each a variation of a main
+ * product whose store id another product names (`statusManualAnuncio.test.ts` measures its reads).
+ * The card's is the largest family too, its variations' links read a few at a time
+ * (`cartaoAnuncio.test.ts` measures its reads). An unlink's is a family as large as the most
+ * variations one request names, with one link each (`desvincular/route.test.ts` measures its reads
+ * and writes); a whole family has no limit, and one cut halfway is finished by the same request.
+ */
+describe('the listing routes: they call nothing, and fit the ceiling with their rounds', () => {
+  const tetoMs = () => {
+    const { pinados } = configDoBackend();
+    return (pinados.length > 0 ? Math.min(...pinados) : TETO_APP_HOSTING_PADRAO_S) * 1000;
+  };
+  // A lost start write is read again; a lost stamp is read by its write, then by its caller.
+  const daEscrita = MAX_TENTATIVAS_INICIO_LI * 2 + 1 + MAX_TENTATIVAS_INICIO_LI * 3;
+
+  it('no context load and no way out to Loja Integrada in any route, core or read file', () => {
+    for (const [arquivo, contextos] of ROTAS_DO_ANUNCIO) {
+      const fonte = readFileSync(path.join(APP_DIR, arquivo), 'utf8');
+      expect(contar(fonte, 'loadLojaIntegradaContext('), arquivo).toBe(contextos);
+      expect(fonte, arquivo).not.toMatch(SAIDAS_PARA_A_LOJA);
+    }
+    // Anti-vacuity: each route delegates to its core, exactly once.
+    for (const [rota] of ROTAS_DO_ANUNCIO.filter(([a]) => a.startsWith('app/'))) {
+      const nucleo = NUCLEO_DA_ROTA_DE_ANUNCIO[rota];
+      expect(nucleo, rota).toBeDefined();
+      expect(contar(readFileSync(path.join(APP_DIR, rota), 'utf8'), nucleo ?? ''), rota).toBe(1);
+    }
+  });
+
+  it('the Enviar’s worst case — the reads, the lost start writes, the enqueue and the lost stamps — plus margin ≤ the smallest ceiling', () => {
+    // The route's conta, the listing document, the root's links, the pre-flight's conta, the root,
+    // its store id's other owner and that owner's name, the variations.
+    const daRaiz = 8;
+    const dasVariacoes = 3 * (MAX_VARIACOES_LI + 2);
+    // One wave per level of kits inside kits, one of the last components' parents, one of labels.
+    const dosKits = PROFUNDIDADE_MAX_KIT + 2;
+    const daDescricao = 3; // The grupos, the description, the size chart.
+    const rodadas = daRaiz + dasVariacoes + dosKits + daDescricao + daEscrita;
+    expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBeLessThanOrEqual(tetoMs());
+    // Today's numbers: (8 + 156 + 5 + 3 + 16) rounds × 250 ms + 30 s = 77 s.
+    expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBe(77_000);
+  });
+
+  it('a pause’s or a resume’s worst case — the selection, then each wave of starts — plus margin ≤ the smallest ceiling', () => {
+    // The route's conta, the selection, the main products nobody clicked.
+    const daSelecao = 3;
+    // The conta, the clicked produto, its main product, the links, the store id's other owner and
+    // that owner's name, the listing document.
+    const doInicio = 7 + daEscrita;
+    const ondas = Math.ceil(MAX_PRODUTOS_ANUNCIO_STATUS_LI / CONCORRENCIA_ANUNCIO_STATUS_LI);
+    const rodadas = daSelecao + ondas * doInicio;
+    expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBeLessThanOrEqual(tetoMs());
+    // Today's numbers: (3 + 5 × (7 + 16)) rounds × 250 ms + 30 s = 59.5 s.
+    expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBe(59_500);
+  });
+
+  it('the card’s worst case — the family, then each wave of links — plus margin ≤ the smallest ceiling', () => {
+    // The conta, the document and the main product together; then the variations.
+    const daFamilia = 2;
+    // Beside the waves: the main product's own links, the description, the size chart.
+    const dosVinculos = Math.ceil((MAX_VARIACOES_LI + 2) / CONCORRENCIA_VINCULOS_CARTAO_LI);
+    const rodadas = daFamilia + dosVinculos;
+    expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBeLessThanOrEqual(tetoMs());
+    // Today's numbers: (2 + 6) rounds × 250 ms + 30 s = 32 s.
+    expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBe(32_000);
+  });
+
+  it('an unlink’s worst case — the family, every write losing until its last attempt, the alerts — plus margin ≤ the smallest ceiling', () => {
+    const ondas = Math.ceil(MAX_VARIACOES_DESVINCULAR_LI / CONCORRENCIA_DESVINCULAR_LI);
+    // A write that loses is followed by the read that decides it again.
+    const daEscritaPerdida = MAX_TENTATIVAS_INICIO_LI * 2;
+    // The conta, the main product, its variations; then every produto's links, the main one's last.
+    const daFamilia = 3 + ondas + 1;
+    const daFicha = 1 + daEscritaPerdida;
+    const dosVinculos = (ondas + 1) * daEscritaPerdida;
+    // Each of the two alerts: is it open, then up to 3 tries of a read and a write.
+    const dosAvisos = 2 * (1 + 3 * 2);
+    const rodadas = daFamilia + daFicha + dosVinculos + dosAvisos;
+    expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBeLessThanOrEqual(tetoMs());
+    // Today's numbers: (24 + 7 + 126 + 14) rounds × 250 ms + 30 s = 72.75 s.
+    expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBe(72_750);
   });
 });
