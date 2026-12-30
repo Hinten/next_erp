@@ -29,6 +29,7 @@ export { reconcileArquivoOrphans } from './arquivos/arquivoOrphanSweep';
 export { onProdutoDeleted } from './produtos/onProdutoDeleted';
 export { onProdutoChanged } from './produtos/onProdutoChanged';
 export { onProdutoExtraDataChanged } from './produtos/onProdutoExtraDataChanged';
+export { ignorarProblemasAnuncio } from './problemasAnuncio/ignorarProblemasAnuncio';
 export { onProdutoImpostoChanged } from './produtos/onProdutoImpostoChanged';
 export { onEstoqueDeleted } from './estoques/onEstoqueDeleted';
 export { onBalancoDeleted } from './estoques/onBalancoDeleted';

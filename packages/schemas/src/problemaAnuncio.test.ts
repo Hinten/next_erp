@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_MOTIVO_IGNORAR_PROBLEMA,
+  comandoProblemasAnuncioSchema,
   CANAL_PROBLEMA_ANUNCIO,
   EFEITO_PROBLEMA_ANUNCIO,
   assinaturaDoProblema,
@@ -253,4 +255,27 @@ it('a stored row parses with only its required fields', () => {
       atualizadoEm: AGORA,
     }),
   ).toMatchObject({ emAnalise: false, ignorado: null, motivoLido: true, codigos: [] });
+});
+
+describe('comandoProblemasAnuncioSchema', () => {
+  const itens = [{ id: 'shopee:c1:1', assinatura: '["parado"]' }];
+  const aceita = (c: unknown) => comandoProblemasAnuncioSchema.safeParse(c).success;
+
+  it('requires a reason to ignore, and trims it', () => {
+    expect(comandoProblemasAnuncioSchema.parse({ acao: 'ignorar', motivo: ' ok ', itens })).toEqual(
+      { acao: 'ignorar', motivo: 'ok', itens },
+    );
+    expect(aceita({ acao: 'ignorar', itens })).toBe(false);
+    expect(aceita({ acao: 'ignorar', motivo: '   ', itens })).toBe(false);
+    expect(
+      aceita({ acao: 'ignorar', motivo: 'x'.repeat(MAX_MOTIVO_IGNORAR_PROBLEMA + 1), itens }),
+    ).toBe(false);
+  });
+
+  it('refuses an id that would leave the collection, an empty list and an unsigned row', () => {
+    expect(aceita({ acao: 'reabrir', itens: [{ id: 'a/b/c' }] })).toBe(false);
+    expect(aceita({ acao: 'reabrir', itens: [] })).toBe(false);
+    expect(aceita({ acao: 'ignorar', motivo: 'ok', itens: [{ id: 'a' }] })).toBe(false);
+    expect(aceita({ acao: 'reabrir', itens: [{ id: 'a' }] })).toBe(true);
+  });
 });

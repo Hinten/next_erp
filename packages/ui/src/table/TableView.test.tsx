@@ -377,6 +377,33 @@ describe('TableView', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Limpar filtros' }));
       expect(new URL(window.location.href).searchParams.has('inicioDespacho')).toBe(false);
     });
+    it('ANDs a page-owned `basePredicate` with the preset and never offers to clear it', () => {
+      const daPagina = { field: 'tipo', op: 'in' as const, value: ['0', '1'], fanOut: true };
+      buildPipelineSpy.mockClear();
+      const tabela = (
+        <TableView
+          schema={testSchema}
+          collection={fakeCollection()}
+          db={{} as never}
+          basePredicate={daPagina}
+          presetFilters={presetFilters}
+          defaultColumns={['nome']}
+        />
+      );
+      const { unmount } = wrap(tabela);
+      expect(buildPipelineSpy).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ predicate: daPagina }),
+      );
+      expect(screen.queryByRole('button', { name: 'Limpar filtros' })).toBeNull();
+      unmount();
+      searchParamsRef.current = new URLSearchParams('inicioDespacho=eq:valid');
+      wrap(tabela);
+      expect(buildPipelineSpy).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ predicate: { and: [daPagina, predicate] } }),
+      );
+    });
     it('passes its tree to the classic query builder', () => {
       searchParamsRef.current = new URLSearchParams('inicioDespacho=eq:valid');
       pipelineSupportedRef.current = false;

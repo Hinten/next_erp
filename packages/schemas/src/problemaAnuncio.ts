@@ -221,6 +221,71 @@ function codigosOrdenados(codigos: readonly string[]): string[] {
 }
 
 /* -------------------------------------------------------------------------- */
+/*                    The `ignorarProblemasAnuncio` callable                  */
+/* -------------------------------------------------------------------------- */
+
+/** The export name in apps/functions IS the deployed name the browser calls. */
+export const IGNORAR_PROBLEMAS_ANUNCIO_CALLABLE = 'ignorarProblemasAnuncio';
+/** Rows per call. */
+export const MAX_PROBLEMAS_POR_COMANDO = 100;
+
+const idDaLinhaSchema = z
+  .string()
+  .min(1)
+  .max(1500)
+  .regex(/^[^/]+$/);
+
+/** `reabrir` undoes `ignorar`. */
+export const comandoProblemasAnuncioSchema = z.discriminatedUnion('acao', [
+  z.object({
+    acao: z.literal('ignorar'),
+    motivo: z.string().trim().min(1).max(MAX_MOTIVO_IGNORAR_PROBLEMA),
+    itens: z
+      .array(
+        z.object({
+          id: idDaLinhaSchema,
+          /** {@link assinaturaDoProblema} of the row on the operator's screen. */
+          assinatura: z.string().min(1),
+        }),
+      )
+      .min(1)
+      .max(MAX_PROBLEMAS_POR_COMANDO),
+  }),
+  z.object({
+    acao: z.literal('reabrir'),
+    itens: z
+      .array(z.object({ id: idDaLinhaSchema }))
+      .min(1)
+      .max(MAX_PROBLEMAS_POR_COMANDO),
+  }),
+]);
+export type ComandoProblemasAnuncio = z.infer<typeof comandoProblemasAnuncioSchema>;
+
+export const resultadoAcaoProblemaAnuncioSchema = z.enum([
+  'aplicado',
+  'sem-mudanca',
+  'mudou',
+  'resolvido',
+  'inexistente',
+]);
+export type ResultadoAcaoProblemaAnuncio = z.infer<typeof resultadoAcaoProblemaAnuncioSchema>;
+/** Named members of {@link resultadoAcaoProblemaAnuncioSchema}. */
+export const RESULTADO_ACAO_PROBLEMA_ANUNCIO = {
+  aplicado: 'aplicado',
+  /** Already in the requested state. */
+  semMudanca: 'sem-mudanca',
+  /** The problem is no longer the one on the operator's screen. */
+  mudou: 'mudou',
+  resolvido: 'resolvido',
+  inexistente: 'inexistente',
+} as const satisfies Record<string, ResultadoAcaoProblemaAnuncio>;
+
+export const respostaProblemasAnuncioSchema = z.object({
+  resultados: z.array(z.object({ id: z.string(), resultado: resultadoAcaoProblemaAnuncioSchema })),
+});
+export type RespostaProblemasAnuncio = z.infer<typeof respostaProblemasAnuncioSchema>;
+
+/* -------------------------------------------------------------------------- */
 /*                                  Readings                                  */
 /* -------------------------------------------------------------------------- */
 

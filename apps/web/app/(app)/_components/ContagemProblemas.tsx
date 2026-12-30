@@ -1,0 +1,22 @@
+'use client';
+
+import { Badge } from '@mantine/core';
+import { useContagemProblemas } from '@/lib/problemasAnuncio/useContagemProblemas';
+
+/** The open listing problems, beside the menu entry. Nothing at zero. */
+export function ContagemProblemas() {
+  const total = useContagemProblemas();
+  if (total === null || total === 0) return null;
+  return (
+    <Badge
+      component="span"
+      size="sm"
+      color="orange"
+      variant="light"
+      aria-label={`${String(total)} em aberto`}
+      data-testid="contagem-problemas-anuncio"
+    >
+      {total > 99 ? '99+' : total}
+    </Badge>
+  );
+}

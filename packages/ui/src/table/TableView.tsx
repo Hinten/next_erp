@@ -352,6 +352,12 @@ export interface TableViewProps<S extends ZodObject<ZodRawShape>> {
    * under `queryOverride` — that query is caller-owned.
    */
   extraFilters?: ReadonlyArray<PipelineFieldFilter>;
+  /**
+   * Page-owned server-side condition `extraFilters` cannot express (an `in`, an
+   * OR), AND-combined with every other filter. Like `extraFilters`, it has no
+   * filter UI and makes the list static. Cannot be combined with `queryOverride`.
+   */
+  basePredicate?: QueryPredicate;
   /** Named URL filters, validated and applied server-side on both transports. */
   presetFilters?: readonly TablePresetFilter[];
   /** External ranking, applied before pagination. Its key belongs to URL state only. */
@@ -536,6 +542,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   forcedOrderBy,
   orderBy,
   extraFilters,
+  basePredicate,
   presetFilters = NO_PRESETS,
   rankedFilter,
   search: searchConfig,
@@ -971,7 +978,9 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   );
   // A compound column replaces its scalar filter on both Firestore paths.
   // In particular, rechecking the scalar locally would drop shipping matches.
-  const predicates: QueryPredicate[] = resolvedPresets.predicate ? [resolvedPresets.predicate] : [];
+  const predicates: QueryPredicate[] = [basePredicate, resolvedPresets.predicate].filter(
+    (p) => p !== undefined,
+  );
   const scalarFilters: Record<string, ColumnFilterValue> = {};
   for (const [field, filter] of Object.entries(serverFilters)) {
     if (filter.predicate) predicates.push(filter.predicate);
@@ -1174,7 +1183,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   );
   const columnFilterCount =
     Object.keys(serverFilters).length + presetFilters.filter((p) => filters[p.key]).length;
-  const extraFilterCount = effectiveExtraFilters?.length ?? 0;
+  const extraFilterCount = (effectiveExtraFilters?.length ?? 0) + (basePredicate ? 1 : 0);
   const candidate = columnPipelineFilters.length === 1 ? columnPipelineFilters[0] : undefined;
   const indexedEquality =
     candidate?.op === 'eq' &&
@@ -1803,12 +1812,14 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   // together.
   const scrollRestoredRef = useRef(false);
 
+  const basePredicateSerial = JSON.stringify(basePredicate);
   const pagesResetShape = useRef<string | null>(null);
   useEffect(() => {
     const shape = JSON.stringify([
       filtersSerial,
       baseFiltersSerial,
       extraFiltersSerial,
+      basePredicateSerial,
       queryParamsSerial,
       sort?.field,
       sort?.direction,
@@ -1833,6 +1844,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     filtersSerial,
     baseFiltersSerial,
     extraFiltersSerial,
+    basePredicateSerial,
     queryParamsSerial,
     sort?.field,
     sort?.direction,
