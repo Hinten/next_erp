@@ -69,6 +69,7 @@ import {
 
 import { avaliarListingEstoqueAmazon } from '../estoque/gateListing';
 import { CONTADOR_ESTOQUE_AMAZON, MOTIVO_ESTOQUE_AMAZON } from '../estoque/motivosEstoque';
+import { tituloDoListingAmazon, valorUnico } from '../listings/anuncioAoVivo';
 import { unidadeComVariacoesListingAmazon } from '../listings/vinculoListing';
 import type {
   DocVinculoAmazon,
@@ -269,18 +270,6 @@ export function decisaoDoPacoteVinculoAmazon(entrada: {
 /*                                 the link doc                               */
 /* -------------------------------------------------------------------------- */
 
-/** A non-empty string, or `null`. */
-function textoNaoVazio(valor: unknown): string | null {
-  return typeof valor === 'string' && valor !== '' ? valor : null;
-}
-
-/** The one non-empty value the summaries agree on, else `null`. */
-function valorUnico(valores: readonly unknown[]): string | null {
-  const distintos = [...new Set(valores.map(textoNaoVazio).filter((v): v is string => v !== null))];
-  const [unico, outro] = distintos;
-  return unico !== undefined && outro === undefined ? unico : null;
-}
-
 /** What {@link docVinculoAmazon} builds from. */
 export interface EntradaDocVinculoAmazon {
   readonly contaId: string;
@@ -294,14 +283,9 @@ export function docVinculoAmazon(entrada: EntradaDocVinculoAmazon): ProdutoAmazo
   const resumosBr = (entrada.listing.summaries ?? []).filter(
     (r) => r.marketplaceId === MARKETPLACE_ID_BR,
   );
-  // `itemName` is not typed by the package: read untyped off the passthrough and narrowed.
-  const titulo =
-    resumosBr
-      .map((r) => textoNaoVazio((r as Readonly<Record<string, unknown>>).itemName))
-      .find((t): t is string => t !== null) ?? null;
   return produtoAmazonLinkSchema.parse({
     contaAmazonOuterRef: toOuterRef(`integracao/${entrada.contaId}`),
-    name: titulo ?? entrada.sku,
+    name: tituloDoListingAmazon(entrada.listing) ?? entrada.sku,
     sku: entrada.sku,
     asin: valorUnico(resumosBr.map((r) => r.asin)),
     productType: valorUnico(resumosBr.map((r) => r.productType)),
