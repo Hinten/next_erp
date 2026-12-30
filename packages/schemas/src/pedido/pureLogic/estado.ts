@@ -144,6 +144,31 @@ export function travarInclusaoProduto(estado: EstadoPedido): boolean {
   return !ITENS_EDITAVEIS.has(estado);
 }
 
+/**
+ * Estados past the {@link travarInclusaoProduto} lock in which a pedido saved
+ * WITHOUT a cliente may still receive one. A quote can be closed, and even paid,
+ * before the customer sends their data, and the label and the NF-e both need it.
+ *
+ * ALLOW-list, like the ones above: a cancelled, refunded, fraud or finalizado
+ * pedido stays locked, and so does any newly-added estado.
+ */
+const INCLUI_CLIENTE_TARDIO: ReadonlySet<EstadoPedido> = new Set<EstadoPedido>([
+  ESTADO_PEDIDO.aguardandoConfirmacaoDePagamento,
+  ESTADO_PEDIDO.pagamentoNaoRealizado,
+  ESTADO_PEDIDO.emAnalise,
+  ESTADO_PEDIDO.emProcessamento,
+  ESTADO_PEDIDO.pago,
+]);
+
+/**
+ * Whether this LOCKED estado still accepts the first cliente. Answers for the
+ * estado only: the caller must also check that the SAVED pedido has no cliente,
+ * that no NF-e blocks it and that no marketplace owns it.
+ */
+export function permiteIncluirClienteTardio(estado: EstadoPedido): boolean {
+  return INCLUI_CLIENTE_TARDIO.has(estado);
+}
+
 /* -------------------------------------------------------------------------- */
 /*                          Pagamento edit-capability                         */
 /* -------------------------------------------------------------------------- */

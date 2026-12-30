@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { INTEGRACAO_TIPO, type IntegracaoTipo } from '@delfrance/schemas';
 
 import type { MotivoNaoSuportado } from '@/lib/marketplace/caps/suporteCanal';
-import { definirStatusParaIntegracao, resolveAnuncioStatusProvider } from './registry';
+import { PROVIDERS, definirStatusParaIntegracao, resolveAnuncioStatusProvider } from './registry';
+import { lojaIntegradaAnuncioStatusProvider } from './providers/lojaIntegrada';
 import { shopeeAnuncioStatusProvider } from './providers/shopee';
 import type { AnuncioStatusInput } from './types';
 
@@ -16,7 +17,9 @@ const input = (over: Partial<AnuncioStatusInput> = {}): AnuncioStatusInput => ({
 });
 
 /**
- * Every tipo with NO provider row, with the reason the caps table gives.
+ * Every tipo the caps table does not clear, with the reason it gives. Loja
+ * Integrada sits here although it HAS a provider row (step 11, ahead of its own
+ * step-22 caps flip): the caps answer first, so it still falls back.
  *
  * Written out rather than derived: a test that loops the constant it validates
  * passes for any content. The coverage assertion below is what keeps it
@@ -58,7 +61,7 @@ describe('resolveAnuncioStatusProvider', () => {
     expect(resolveAnuncioStatusProvider(INTEGRACAO_TIPO.shopee)).toBe(shopeeAnuncioStatusProvider);
   });
 
-  it('the table above covers every tipo with no provider row', () => {
+  it('the table above covers every tipo the caps do not clear', () => {
     expect(new Set(NAO_SUPORTADOS.map(([tipo]) => tipo))).toEqual(
       new Set(
         Object.values(INTEGRACAO_TIPO).filter(
@@ -82,6 +85,25 @@ describe('resolveAnuncioStatusProvider', () => {
       expect(res.rows[0]).toMatchObject({ outcome: 'pulado', motivo });
     },
   );
+
+  it('registers exactly the tipos its providers claim', () => {
+    expect(Object.keys(PROVIDERS).sort()).toEqual(
+      [
+        String(INTEGRACAO_TIPO.mercadoLivre),
+        String(INTEGRACAO_TIPO.shopee),
+        String(INTEGRACAO_TIPO.lojaIntegrada),
+      ].sort(),
+    );
+  });
+
+  it('Loja Integrada has its row, and STILL resolves to the placeholder until the step-22 flip', () => {
+    // The rows-first middle state. Red the day `implementado` flips: then this test
+    // becomes "routes Loja Integrada to its provider", like Shopee's above.
+    expect(PROVIDERS[INTEGRACAO_TIPO.lojaIntegrada]).toBe(lojaIntegradaAnuncioStatusProvider);
+    const provider = resolveAnuncioStatusProvider(INTEGRACAO_TIPO.lojaIntegrada);
+    expect(provider).not.toBe(lojaIntegradaAnuncioStatusProvider);
+    expect(provider.tipos).toEqual([]);
+  });
 
   it('explains itself per produto, naming the conta and the reason', async () => {
     const res = await resolveAnuncioStatusProvider(INTEGRACAO_TIPO.lojaIntegrada).definirStatus(

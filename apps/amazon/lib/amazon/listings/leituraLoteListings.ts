@@ -4,8 +4,10 @@
  * reader that then judges each SKU itself. ONE read for every flow; a flow
  * binds it with the datasets it decides on (`incluir`) and its own flow name
  * (its search lines). The stock flow's binding is
- * `estoque/avaliacaoLoteEstoque.ts` (a reconcile page and a window build). It
- * reaches Amazon only through `listingsAmazon.ts`.
+ * `estoque/avaliacaoLoteEstoque.ts` (a reconcile page and a window build). A
+ * reader that is no write flow has its own word
+ * ({@link FLUXO_ANUNCIOS_AO_VIVO_AMAZON}). It reaches Amazon only through
+ * `listingsAmazon.ts`.
  *
  * ## The reads
  *
@@ -39,7 +41,8 @@
  *    binding reads nothing of it.
  *  - A failed Amazon call (a 429, a 5xx, a refusal) is thrown UNTOUCHED, with
  *    its own class: what a failure means for the batch is its caller's to
- *    decide.
+ *    decide. A caller that shows what was read before it hands in its own map
+ *    (`decididos`), which holds every SKU decided so far.
  *  - Every call asks EXACTLY the caller's `incluir`, a search and a GET alike.
  *
  * The pacing waits on the caller's sleep (`esperar`), measured on the caller's
@@ -93,6 +96,14 @@ export const INTERVALO_BUSCAS_LISTINGS_AMAZON_MS = 220;
 /** The floor between two listing GETs, in ms (module header): ≤ 3 a second, the rest the stock queue's. */
 export const INTERVALO_GETS_LISTINGS_AMAZON_MS = 334;
 
+/** The listing editor's live read: the word of a READER, never a write flow's. */
+export const FLUXO_ANUNCIOS_AO_VIVO_AMAZON = 'anuncios-ao-vivo';
+
+/** Who may read: a listings flow, or the editor's live read. */
+export type FluxoLeituraLoteListingsAmazon =
+  | FluxoListingAmazon
+  | typeof FLUXO_ANUNCIOS_AO_VIVO_AMAZON;
+
 /** The `fase` of a search's line. */
 export const FASE_BUSCA_LISTINGS_AMAZON = 'busca';
 
@@ -133,13 +144,20 @@ export interface ContextoLeituraLoteListingsAmazon {
 
 export interface OpcoesLeituraLoteListingsAmazon {
   /** The flow reading: its event names the search lines. */
-  readonly fluxo: FluxoListingAmazon;
+  readonly fluxo: FluxoLeituraLoteListingsAmazon;
   /** The datasets every call asks for (`includedData`), exactly as given. */
   readonly incluir: EntradaBuscaListings['incluir'];
   /** ms — the instant past which nothing more is started (module header, "The deadline"). */
   readonly prazoMs: number;
   /** The most `getListingsItem` calls (the confirmations and the single reads together); `null` = no cap. */
   readonly maxGets: number | null;
+  /**
+   * The caller's own EMPTY map, filled as each SKU is decided and answered as `porSku`: what the
+   * caller still holds when a later call throws. Absent, the read makes its own. ⚠️ After a throw or
+   * the deadline it can lack even a SKU no call can carry, because those are decided among the GETs:
+   * the caller asks `skuBuscavelAmazon` and `skuTemCaminhoAmazon` before it blames the failure.
+   */
+  readonly decididos?: Map<string, LeituraSkuListingsAmazon>;
 }
 
 /** One SKU, read (module header, "What it answers"). */
@@ -211,6 +229,9 @@ function exigirOpcoes(opcoes: OpcoesLeituraLoteListingsAmazon): void {
   if (opcoes.maxGets !== null && (!Number.isSafeInteger(opcoes.maxGets) || opcoes.maxGets < 0)) {
     throw new RangeError('leituraLoteListings.ts: maxGets deve ser null ou um inteiro >= 0');
   }
+  if (opcoes.decididos !== undefined && opcoes.decididos.size > 0) {
+    throw new RangeError('leituraLoteListings.ts: decididos deve começar vazio');
+  }
 }
 
 /** The floor between two calls of one kind, on the caller's clock and sleep. */
@@ -238,7 +259,7 @@ function ritmo(ctx: ContextoLeituraLoteListingsAmazon, intervaloMs: number): Rit
 /** A search's line (module header): counts, the flags and the rate; never a SKU. */
 function registrarBusca(
   logger: LoggerAmazon,
-  fluxo: FluxoListingAmazon,
+  fluxo: FluxoLeituraLoteListingsAmazon,
   contaId: string,
   campos: CamposLogAmazon,
 ): void {
@@ -260,8 +281,9 @@ function registrarBusca(
  * Amazon's live listing of every SKU of `skusPedidos` (deduplicated), paced,
  * under the deadline (module header).
  *
- * @throws {RangeError} a deadline that is not a ms instant, or a GET cap that
- *   is not `null` or a non-negative integer (nothing read).
+ * @throws {RangeError} a deadline that is not a ms instant, a GET cap that is
+ *   not `null` or a non-negative integer, or a caller's map that is not empty
+ *   (nothing read).
  * @throws the listings calls' own failures, untouched.
  */
 export async function lerListingsEmLoteAmazon(
@@ -274,7 +296,7 @@ export async function lerListingsEmLoteAmazon(
   const contaId = ctx.contexto.integracaoId;
   const skus = [...new Set(skusPedidos)].sort(porTexto);
   const chamadas = { buscas: 0, rebuscas: 0, gets: 0 };
-  const porSku = new Map<string, LeituraSkuListingsAmazon>();
+  const porSku = opcoes.decididos ?? new Map<string, LeituraSkuListingsAmazon>();
   /** The lowest rate an answer carried so far; `null` while none carried one. */
   let limiteTaxa: number | null = null;
   const anotarTaxa = (taxa: number | null) => {

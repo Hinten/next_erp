@@ -80,6 +80,52 @@ describe('atomic pedido/address-copy flows', () => {
     expect(result).toEqual({ totalMudou: true, estadoGravado: ESTADO_PEDIDO.carrinho });
   });
 
+  // The legacy app saved this copy back under NAO_INFORMADO instead of the cliente.
+  it('gives an address registered without a cliente to the cliente informed later', async () => {
+    const semCliente = 'clientes/NAO_INFORMADO/enderecos/e1';
+    const freteInicial = {
+      enderecoFreteOuterReference: `documents/${semCliente}`,
+      externalOptionId: '1',
+      valorCobrado: 20,
+    };
+    const baseline = {
+      clientePedidoOuterRef: null,
+      enderecoFiscalOuterRef: null,
+      freteInicial,
+      estado: ESTADO_PEDIDO.pago,
+      valorCobrado: 120,
+    };
+    const fake = createFakeDevolucaoPort({
+      docs: {
+        'pedidos/p1': baseline,
+        [semCliente]: { cep: '01310100', timestamp: 1, ultimaModificacao: 2 },
+      },
+    });
+    const next = {
+      ...baseline,
+      clientePedidoOuterRef: 'documents/clientes/novo',
+    } as unknown as Pedido;
+    await savePedido(fake.port, {
+      pedidoId: 'p1',
+      patch: { clientePedidoOuterRef: next.clientePedidoOuterRef },
+      baseline,
+      enderecoCopyPlan: planejarCopiasDeEndereco(next, () => 'copy')!,
+    });
+
+    expect(fake.docs.get('clientes/novo/enderecos/copy')).toMatchObject({ cep: '01310100' });
+    expect(fake.docs.get('pedidos/p1')).toMatchObject({
+      clientePedidoOuterRef: 'documents/clientes/novo',
+      // The quote and its price are kept.
+      freteInicial: {
+        ...freteInicial,
+        enderecoFreteOuterReference: 'documents/clientes/novo/enderecos/copy',
+      },
+      valorCobrado: 120,
+    });
+    // A duplicated pedido may point to the same source.
+    expect(fake.docs.has(semCliente)).toBe(true);
+  });
+
   it('writes nothing when the pedido conflicts', async () => {
     const baseline = { clientePedidoOuterRef: 'documents/clientes/antigo', numero: 'A' };
     const fake = createFakeDevolucaoPort({

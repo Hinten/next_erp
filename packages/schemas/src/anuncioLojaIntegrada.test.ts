@@ -80,6 +80,7 @@ describe('anuncioLojaIntegradaSchema', () => {
       problemas: [],
       avisos: [],
       url: null,
+      urlDe: null,
       iniciadoEm: null,
       atualizadoEm: null,
     });

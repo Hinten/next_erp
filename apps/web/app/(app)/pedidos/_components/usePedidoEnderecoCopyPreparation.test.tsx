@@ -22,7 +22,7 @@ const values = {
   freteInicial: { enderecoFreteOuterReference: origem },
 } as unknown as Pedido;
 
-function Harness() {
+function Harness({ pedido = values }: { pedido?: Pedido }) {
   const { prepareSubmit, element } = usePedidoEnderecoCopyPreparation();
   const [result, setResult] = useState('pending');
   return (
@@ -30,7 +30,7 @@ function Harness() {
       <button
         type="button"
         onClick={() => {
-          void prepareSubmit(values).then((prepared) => {
+          void prepareSubmit(pedido).then((prepared) => {
             setResult(prepared === false ? 'cancelled' : JSON.stringify(prepared));
           });
         }}
@@ -77,6 +77,54 @@ describe('usePedidoEnderecoCopyPreparation', () => {
 
     await waitFor(() => expect(screen.getByText(/clientes\/novo\/enderecos\/copy/)).toBeTruthy());
     expect(screen.getByText(/"usos":\["fiscal","entrega"\]/)).toBeTruthy();
+  });
+
+  const SEM_CLIENTE = 'documents/clientes/NAO_INFORMADO/enderecos/e1';
+  const pedidoCom = (fiscal: string | null, entrega: string) =>
+    ({
+      ...values,
+      enderecoFiscalOuterRef: fiscal,
+      freteInicial: { enderecoFreteOuterReference: entrega },
+    }) as unknown as Pedido;
+
+  it('presents an address with no customer as an inclusion, not as another customer’s', async () => {
+    render(
+      <MantineTestProvider>
+        <Harness pedido={pedidoCom(null, SEM_CLIENTE)} />
+      </MantineTestProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Preparar' }));
+
+    expect(await screen.findByText('Incluir endereço no cadastro do cliente?')).toBeTruthy();
+    expect(
+      screen.getByText(/endereço de entrega selecionado foi cadastrado sem cliente/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/outro cliente/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Incluir e salvar' }));
+    await waitFor(() => expect(screen.getByText(/clientes\/novo\/enderecos\/copy/)).toBeTruthy());
+  });
+
+  it('saves nothing when the operator chooses to review an address with no customer', async () => {
+    render(
+      <MantineTestProvider>
+        <Harness pedido={pedidoCom(SEM_CLIENTE, SEM_CLIENTE)} />
+      </MantineTestProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Preparar' }));
+    expect(await screen.findByText(/foram cadastrados sem cliente/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Revisar' }));
+    await waitFor(() => expect(screen.getByText('cancelled')).toBeTruthy());
+  });
+
+  it('keeps the copy wording when one of the two belongs to another customer', async () => {
+    render(
+      <MantineTestProvider>
+        <Harness pedido={pedidoCom(origem, SEM_CLIENTE)} />
+      </MantineTestProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Preparar' }));
+    expect(await screen.findByText('Copiar endereço para o cliente selecionado?')).toBeTruthy();
+    expect(screen.getByText(/não pertencem ao cliente deste pedido/)).toBeTruthy();
   });
 
   it('blocks before opening the dialog without address read/write permission', async () => {

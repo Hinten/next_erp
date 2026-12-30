@@ -100,6 +100,7 @@ describe('MCP protocol', () => {
           'listar_problemas_anuncios',
           'auditar_anuncios',
           'propor_anuncio',
+          'buscar_categorias_ml',
           'avaliar_migracao_uptin',
           'preparar_migracao_uptin',
           'consultar_migracao_uptin',
@@ -295,6 +296,10 @@ describe('MCP documentation', () => {
     'consultar_proposta',
     'retirar_proposta',
     'juntar_propostas',
+    'consultar_anuncios',
+    'auditar_anuncios',
+    'propor_anuncio',
+    'buscar_categorias_ml',
   ];
   it('describes every input field of the catalog tools', () => {
     const missing: string[] = [];
@@ -353,6 +358,33 @@ describe('MCP documentation', () => {
     expect(Object.keys(ajustes.properties).sort()).toEqual([...MCP_EDICAO_AREAS].sort());
     expect(GUIA_CADASTRO).toMatch(/propostasPendentesMesmoProduto/);
     expect(GUIA_CADASTRO).toMatch(/criada: false/);
+  });
+  it('walks the agent from the account to one Mercado Livre listing proposal', () => {
+    const section = GUIA_CADASTRO.split('\n## ').find((s) =>
+      s.startsWith('Anúncio no Mercado Livre'),
+    )!;
+    const order = [
+      'opcoes_catalogo',
+      'auditar_anuncios',
+      'buscar_categorias_ml usando o tipo do produto',
+      'buscar_categorias_ml com a categoria escolhida',
+      'value_id',
+      'preenchidosPeloErp',
+      'propor_vinculo_tabela',
+      'passar de 60 caracteres',
+      'propor_anuncio e confira pendencias',
+      'substitui',
+      'categoria e tipo não mudam',
+      'Quem publica é o operador',
+    ].map((step) => section.indexOf(step));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(section).toMatch(/Nunca invente/);
+    expect(section).toMatch(/nunca para "não sei"/);
+    // Research reads the catalog and the account, and is never a proposal.
+    const tool = checkTool('buscar_categorias_ml');
+    expect(tool.kind).toBe('read');
+    expect(tool.permissions).toBe(PERM.produto.read | PERM.integracao.read);
   });
   it('asks a complete edit only for the permissions of the parts it carries', () => {
     const extra = (input: Record<string, unknown>) =>

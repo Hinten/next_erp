@@ -79,7 +79,9 @@ export function getCategoriaCached(
   return categoriaCache.get([categoryId], () => api.getCategory(categoryId));
 }
 
-export function getCategoriasRaizCached(api: MercadoLivreApi): Promise<MlSiteCategory[]> {
+export function getCategoriasRaizCached(
+  api: Pick<MercadoLivreApi, 'listSiteCategories'>,
+): Promise<MlSiteCategory[]> {
   return categoriasRaizCache.get(['MLB'], () => api.listSiteCategories());
 }
 
@@ -98,7 +100,7 @@ export function getListingTypesCached(
 }
 
 export function getSugestaoCategoriasCached(
-  api: MercadoLivreApi,
+  api: Pick<MercadoLivreApi, 'suggestCategories'>,
   query: string,
   limit: number,
 ): Promise<unknown[]> {

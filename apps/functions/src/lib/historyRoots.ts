@@ -1,11 +1,14 @@
 import {
   historicoModificacaoCollection,
+  historicoModificacaoOperacaoCollection,
   historicoModificacaoPedidoCollection,
+  operacaoCollection,
   pedidoCollection,
   produtoCollection,
 } from '@delfrance/data/admin/collections';
 import {
   CAMPO_HISTORICO_PRECO_CUSTO,
+  RETENCAO_HISTORICO_OPERACAO_ANOS,
   RETENCAO_HISTORICO_PEDIDO_ANOS,
   RETENCAO_HISTORICO_PRODUTO_DIAS,
   expiraEmApos,
@@ -71,6 +74,26 @@ export const PEDIDO_HISTORY_ROOT: ModificationHistoryRoot = {
   parentIdParam: 'pedidoId',
   retencao: {
     expiraEm: (eventoMs) => expiraEmAposAnos(eventoMs, RETENCAO_HISTORICO_PEDIDO_ANOS),
+    manter: ehExclusao,
+  },
+};
+
+/**
+ * `operacao/{operacaoId}/historicoDeModificacoes`.
+ *
+ * Swept on an operação delete (`onOperacaoDeleted` walks the whole subtree), so
+ * every operação source sets `requireParentExists: true`, for the reason given on
+ * {@link PRODUTO_HISTORY_ROOT}.
+ *
+ * Retention: six calendar years, like pedido (`RETENCAO_HISTORICO_OPERACAO_ANOS`
+ * says why). A delete row here is always a REGRA's, and never expires.
+ */
+export const OPERACAO_HISTORY_ROOT: ModificationHistoryRoot = {
+  parentCollection: operacaoCollection,
+  historyCollection: historicoModificacaoOperacaoCollection,
+  parentIdParam: 'operacaoId',
+  retencao: {
+    expiraEm: (eventoMs) => expiraEmAposAnos(eventoMs, RETENCAO_HISTORICO_OPERACAO_ANOS),
     manter: ehExclusao,
   },
 };

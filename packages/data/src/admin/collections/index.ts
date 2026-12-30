@@ -41,6 +41,7 @@ export { historicoEstoqueCollection } from './historicoEstoqueCollection';
 export { fotoReferenciaCollection } from './fotoReferenciaCollection';
 export { historicoModificacaoCollection } from './historicoModificacaoCollection';
 export { historicoModificacaoPedidoCollection } from './historicoModificacaoPedidoCollection';
+export { historicoModificacaoOperacaoCollection } from './historicoModificacaoOperacaoCollection';
 export { tabelaDeMedidasCollection } from './tabelaDeMedidasCollection';
 export {
   mlChartSyncCollection,
