@@ -92,6 +92,7 @@ async function stubAnuncio(
           ...stub.card,
           ficha: corpo.ficha,
           fichaEm: ENVIADO_EM,
+          fichaEnviadaEm: ENVIADO_EM,
           atualizadoEm: ENVIADO_EM,
           emAndamento: true,
           estado: ESTADO_ANUNCIO_LI.executando,

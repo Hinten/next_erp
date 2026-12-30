@@ -50,6 +50,7 @@ export function respostaAnuncioLiFalsa(over: Partial<RespostaAnuncioLi> = {}): R
     skuIncerto: null,
     ficha: { categorias: null, marca: null, destaque: null, usado: null, descricao: null },
     fichaEm: null,
+    fichaEnviadaEm: null,
     url: null,
     atualizadoEm: null,
     vinculos: [vinculadoLi(PAI_LI, 500), vinculadoLi(FILHO_LI, 501)],

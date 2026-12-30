@@ -381,6 +381,11 @@ export const anuncioLojaIntegradaSchema = z.object({
   ficha: fichaAnuncioLiSchema.nullable().default(null),
   /** When a click last saved the card. `null` = nobody confirmed it yet. */
   fichaEm: millisSinceEpoch().nullable().default(null),
+  /**
+   * `fichaEm` of the card the last started Enviar took; no other action writes it. `null` = none
+   * ever started. Never compare `fichaEm` with `atualizadoEm` for this: a Pausar moves that one too.
+   */
+  fichaEnviadaEm: millisSinceEpoch().nullable().default(null),
 
   // The facts.
   pausado: z.boolean().default(false),

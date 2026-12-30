@@ -178,11 +178,19 @@ function matchGrupo(
   return null;
 }
 
-function matchVariante(
-  variantes: Variante[],
+/**
+ * The ERP option an ML value belongs to: by id, then by exact name, then by the
+ * two loose spellings (gender vowel, space↔hyphen).
+ *
+ * Exported for the republish (`anuncios/combinacoesVivas.ts`), which asks the same
+ * question the other way round: is this live value the one the import linked to
+ * this option?
+ */
+export function matchVariante<T extends Pick<Variante, 'id' | 'nome'>>(
+  variantes: readonly T[],
   valueId: string | null,
   valueName: string | null,
-): Variante | null {
+): T | null {
   if (valueId != null) {
     const byId = variantes.find((v) => v.id === valueId);
     if (byId) return byId;

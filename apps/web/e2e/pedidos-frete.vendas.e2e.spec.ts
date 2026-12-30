@@ -42,6 +42,8 @@ test.describe.serial('Pedidos — aba Frete', () => {
   const prefix = e2ePrefix('pfr');
 
   let fixtures: Awaited<ReturnType<typeof seedPedidoFreteFixtures>>;
+  /** Registered with no cliente, so no per-cliente cleanup reaches it. */
+  let enderecoSemClientePath: string | null = null;
 
   test.beforeAll(async ({ browser }) => {
     test.setTimeout(240_000);
@@ -50,17 +52,22 @@ test.describe.serial('Pedidos — aba Frete', () => {
   });
 
   test.afterAll(async () => {
+    if (enderecoSemClientePath) await db().doc(enderecoSemClientePath).delete();
     await cleanupPedidoFreteFixtures(prefix);
   });
 
-  /** Fill the Principal tab: cliente + operação + integração + one item. */
-  async function fillPrincipal(page: Page, precoItem: string) {
+  async function selectCliente(page: Page) {
     await selectFieldWithSearch(
       page,
       'Cliente',
       fixtures.base.clienteNome,
       new RegExp(fixtures.base.clienteNome),
     );
+  }
+
+  /** Fill the Principal tab: cliente + operação + integração + one item. */
+  async function fillPrincipal(page: Page, precoItem: string, comCliente = true) {
+    if (comCliente) await selectCliente(page);
     await page.getByRole('combobox', { name: 'Operação fiscal', exact: true }).click();
     await page.getByRole('option', { name: fixtures.base.operacaoNome }).click();
     await page.getByRole('combobox', { name: 'Integração', exact: true }).click();
@@ -226,6 +233,72 @@ test.describe.serial('Pedidos — aba Frete', () => {
     expect(frete.integracaoFreteOuterRef).toBe(`documents/int_frete/${fixtures.motoboyId}`);
     // valorCobrado = subtotal 50 + frete 20.
     expect(pedido.valorCobrado).toBe(70);
+  });
+
+  test('quotes with no cliente, then moves the address to the cliente informed later', async ({
+    page,
+  }) => {
+    await page.goto('/pedidos/novo');
+    await fillPrincipal(page, '50', false);
+
+    await page.getByRole('tab', { name: 'Frete' }).click();
+    await selectField(page, 'Modalidade de frete', 'Contratação por conta do Emitente (CIF)');
+    await page.getByRole('button', { name: /Novo endereço/ }).click();
+    const modal = page.getByRole('dialog');
+    const logradouro = `${prefix} Rua Sem Cliente`;
+    await modal.getByLabel('Logradouro', { exact: true }).fill(logradouro);
+    await modal.getByLabel('Número', { exact: true }).fill('45');
+    // Inside the seeded motoboy faixa.
+    await modal.getByLabel('CEP', { exact: true }).fill('01310200');
+    await modal.getByLabel('Cidade', { exact: true }).fill('São Paulo');
+    await modal.getByRole('combobox', { name: 'Estado (UF)', exact: true }).click();
+    await page.getByRole('option', { name: 'SP', exact: true }).click();
+    await modal.getByRole('button', { name: 'Criar', exact: true }).click();
+    await expect(modal).toBeHidden();
+    await expect(page.getByText(/Endereço sem cliente/)).toBeVisible();
+
+    await selectFieldMatching(page, 'Integração de frete', new RegExp(fixtures.motoboyNome));
+    await selectFieldMatching(page, 'Opção de entrega', /1 dias úteis/);
+
+    const semCliente = await createAndReadBack(page);
+    const pedidoRef = db()
+      .collection('pedidos')
+      .doc(page.url().match(/\/pedidos\/([^/]+)\/editar/)![1]!);
+    const freteAntes = semCliente.freteInicial as Record<string, unknown>;
+    expect(semCliente.clientePedidoOuterRef).toBeNull();
+    expect(freteAntes.valorCobrado).toBe(20);
+    expect(freteAntes.enderecoFreteOuterReference).toMatch(
+      /^documents\/clientes\/NAO_INFORMADO\/enderecos\/[^/]+$/,
+    );
+    enderecoSemClientePath = (freteAntes.enderecoFreteOuterReference as string).replace(
+      /^documents\//,
+      '',
+    );
+
+    // The customer sends their data later.
+    await page.goto(`/pedidos/${pedidoRef.id}/editar`);
+    await expect(page.getByRole('tab', { name: 'Principal' })).toBeVisible({ timeout: 15_000 });
+    await selectCliente(page);
+    await page.getByRole('button', { name: 'Salvar alterações' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Incluir endereço no cadastro do cliente?' });
+    await dialog.getByRole('button', { name: 'Incluir e salvar' }).click();
+    await page.waitForURL((url) => /\/pedidos$/.test(url.pathname), { timeout: 30_000 });
+
+    const comCliente = (await pedidoRef.get()).data() as Record<string, unknown>;
+    const freteDepois = comCliente.freteInicial as Record<string, unknown>;
+    const enderecoRef = freteDepois.enderecoFreteOuterReference as string;
+    expect(enderecoRef).toMatch(
+      new RegExp(`^documents/clientes/${fixtures.clienteId}/enderecos/[^/]+$`),
+    );
+    const copia = await db()
+      .doc(enderecoRef.replace(/^documents\//, ''))
+      .get();
+    expect(copia.data()).toMatchObject({ logradouro, cep: '01310200' });
+    expect((await db().doc(enderecoSemClientePath).get()).exists).toBe(true);
+    // The quote and the total are untouched.
+    expect(freteDepois.externalOptionId).toBe(freteAntes.externalOptionId);
+    expect(freteDepois.valorCobrado).toBe(20);
+    expect(comCliente.valorCobrado).toBe(70);
   });
 
   test('marketplace pedido renders the frete read-only', async ({ page }) => {

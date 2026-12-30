@@ -38,6 +38,7 @@ import {
   tools,
 } from './review';
 import { consoleContext, noteTarget, noteForm } from './context';
+import { stagedFile } from './media';
 import { thumbnail, stage, IMAGE_TOOLS } from './photos';
 import { McpError } from './types';
 import { annotate } from './docs';
@@ -61,6 +62,11 @@ const action = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('consentInfo'), requestId: z.uuid() }),
   z.strictObject({ action: z.literal('consent'), requestId: z.uuid(), allow: z.boolean() }),
   z.strictObject({ action: z.literal('photo'), uploadId: z.uuid() }),
+  z.strictObject({
+    action: z.literal('arquivo'),
+    uploadId: z.uuid(),
+    parte: z.number().int().nonnegative(),
+  }),
   z.strictObject({ action: z.literal('upload'), base64: z.base64() }),
   noteTarget.extend({ action: z.literal('context') }),
   noteForm.extend({ action: z.literal('saveContext') }),
@@ -82,6 +88,7 @@ async function handleConsole(actor: Principal, raw: unknown) {
     );
   if (a.action === 'upload') return stage(db, actor, { base64: a.base64 });
   if (a.action === 'photo') return thumbnail(db, actor, a.uploadId);
+  if (a.action === 'arquivo') return stagedFile(db, actor, a);
   if (
     a.action === 'list' ||
     a.action === 'get' ||

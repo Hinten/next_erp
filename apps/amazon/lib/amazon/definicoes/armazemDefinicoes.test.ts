@@ -8,7 +8,7 @@
 import { promisify } from 'node:util';
 import { gunzipSync, gzip } from 'node:zlib';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   MAX_ESQUEMA_DEFINICAO_BYTES,
   PARAMETROS_DEFINICAO,
@@ -33,6 +33,9 @@ import {
   guardarDefinicao,
   lerDefinicaoGuardada,
 } from './armazemDefinicoes';
+
+// Several cases gzip about 1 MB: headroom for a busy machine, not a budget.
+vi.setConfig({ testTimeout: 30_000 });
 
 const comprimir = promisify(gzip);
 

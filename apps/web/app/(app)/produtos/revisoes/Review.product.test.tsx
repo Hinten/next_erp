@@ -379,8 +379,9 @@ describe('product proposal in the product editor', () => {
     expect(screen.queryByText('Outros dados da proposta')).toBeNull();
     expect(screen.getAllByText(/Foto nova/)).toHaveLength(2);
     expect(screen.getByText(blue.variantePath)).toBeTruthy();
-    expect(screen.getByText('1. giro.mp4')).toBeTruthy();
-    expect(screen.getByText('1. ficha.pdf')).toBeTruthy();
+    expect(screen.getByText('giro.mp4').closest('li')?.textContent).toContain('MP4 · 1 KB');
+    expect(screen.getByText('ficha.pdf').closest('li')?.textContent).toContain('PDF · 1 KB');
+    expect(screen.getByText('Entra 1 anexo novo.')).toBeTruthy();
   });
 
   describe('photo zoom', () => {

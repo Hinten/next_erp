@@ -350,6 +350,11 @@ export async function resolveEtiquetaCartInput(
     resolveNfeChave(db, pedidoId),
     volumesOuRecusa(db, frete, itens),
   ]);
+  // The carrier needs a recipient. A pedido quoted without a cliente has a real
+  // address, so the "sem endereço" refusal above does not stop it.
+  if (!clienteDestino && !enderecoDestino.nome?.trim()) {
+    return { ok: false, error: 'Informe o cliente do pedido antes de comprar a etiqueta.' };
+  }
   // A kit whose weight cannot be computed: say which and why — the modal shows only `error`, so a
   // rejection here would disable the buy with no message at all.
   if (!volumesResolvidos.ok) return volumesResolvidos;

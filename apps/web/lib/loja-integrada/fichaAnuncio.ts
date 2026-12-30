@@ -137,10 +137,13 @@ export const MENSAGEM_FICHA_LI_PENDENTE =
   'A aba Loja Integrada tem alterações não enviadas: use «Enviar» ou «Desfazer alterações». O que ' +
   'você alterou no produto já foi salvo.';
 
-/** Saved by a click that started no Enviar: a start stamps the card and the job with one clock. */
+/**
+ * Saved by a click that started no Enviar. ⚠️ Never told by `atualizadoEm`: a Pausar or a Reativar
+ * moves it and sends none of these values.
+ */
 export function digitadaENaoEnviadaLi(card: RespostaAnuncioLi): boolean {
-  const { fichaEm, atualizadoEm } = card;
-  return fichaEm !== null && (atualizadoEm === null || fichaEm > atualizadoEm);
+  const { fichaEm, fichaEnviadaEm } = card;
+  return fichaEm !== null && fichaEm !== fichaEnviadaEm;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -183,8 +186,8 @@ export function corpoDoEnviarLi(pedido: {
  * What to say after an Enviar whose answer was lost: `aposAcaoIncertaLi`, plus the one end it cannot
  * see. `enviada`: the card the click sent.
  *
- * A save that moved the card's stamp and not the job's is only ever written with a refusal, and the
- * refusal's own sentence was lost with the answer.
+ * A save no Enviar took is only ever written with a refusal, and the refusal's own sentence was lost
+ * with the answer.
  */
 export function aposEnviarIncertoLi(
   antes: RespostaAnuncioLi,
@@ -196,7 +199,7 @@ export function aposEnviarIncertoLi(
   const recusada =
     depois !== null &&
     depois.fichaEm !== antes.fichaEm &&
-    depois.atualizadoEm === antes.atualizadoEm &&
+    digitadaENaoEnviadaLi(depois) &&
     mesmaFichaLi(depois.ficha, enviada);
   return recusada
     ? 'A resposta se perdeu. A ficha foi guardada, mas o envio não começou: clique em Enviar de ' +

@@ -68,6 +68,7 @@ describe('anuncioLojaIntegradaSchema', () => {
       orfaos: null,
       ficha: null,
       fichaEm: null,
+      fichaEnviadaEm: null,
       pausado: false,
       ocultos: {},
       intencao: null,

@@ -258,4 +258,9 @@ export const TTL_POLICIES: readonly TtlPolicy[] = [
     motivo:
       'Loja Integrada "Atualizar preços": each run\'s send counter, 30 days after its last send.',
   },
+  {
+    collectionGroup: 'problemasAnuncio',
+    motivo:
+      'Listing problems: a row 90 days after it is resolved. Open and ignored rows are never stamped.',
+  },
 ];

@@ -396,6 +396,7 @@ export function cartaoComEnvioIniciadoLi(
     ...SEM_ACHADOS,
     ficha: salva.ficha,
     fichaEm: salva.fichaEm,
+    fichaEnviadaEm: salva.fichaEm,
     emAndamento: true,
     estado: ESTADO_ANUNCIO_LI.executando,
     acao: ACAO_ANUNCIO_LI.enviar,

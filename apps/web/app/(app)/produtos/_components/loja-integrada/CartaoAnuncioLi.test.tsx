@@ -1411,7 +1411,8 @@ const FICHA: FichaAnuncioLi = {
   usado: false,
   descricao: 'Texto guardado.',
 };
-const SALVA = { ficha: FICHA, fichaEm: 1_000, atualizadoEm: 1_000 };
+/** An Enviar took this card. */
+const SALVA = { ficha: FICHA, fichaEm: 1_000, fichaEnviadaEm: 1_000, atualizadoEm: 1_000 };
 /** A product the store does not have yet. */
 const NOVO: Partial<RespostaAnuncioLi> = {
   vinculos: [semVinculoLi(PAI_LI), semVinculoLi(FILHO_LI)],
@@ -1553,6 +1554,16 @@ describe('the ficha', () => {
       'Ficha nesta lojaGuardada, mas o último Enviar não começou.',
     ],
     [
+      '⚠️ the same, long after a Pausar ended: a Pausar sends none of it',
+      { ...SALVA, estado: concluido, acao: pausar, fichaEm: 1_001, atualizadoEm: 2_000 },
+      'Ficha nesta lojaGuardada, mas o último Enviar não começou.',
+    ],
+    [
+      'saved by the first send ever, a refused one',
+      { ficha: FICHA, fichaEm: 1_000 },
+      'Ficha nesta lojaGuardada, mas o último Enviar não começou.',
+    ],
+    [
       'never saved here, with values',
       { ficha: { ...FICHA, categorias: null }, fichaEm: null },
       'Ficha nesta lojaEstes valores vieram da loja ou do cadastro do ERP.',
@@ -1567,6 +1578,11 @@ describe('the ficha', () => {
     ],
     ['never saved, and empty', {}, 'Ficha nesta loja'],
     ['sent', SALVA, 'Ficha nesta loja'],
+    [
+      'sent, and a Pausar ended since',
+      { ...SALVA, estado: concluido, acao: pausar, atualizadoEm: 2_000 },
+      'Ficha nesta loja',
+    ],
   ])('how far its values are from the store, %s', async (_caso, over, titulo) => {
     await abrir(over);
     expect(ficha().firstElementChild?.textContent).toBe(titulo);
@@ -1887,7 +1903,13 @@ describe('Enviar', () => {
 
     const enviada = { ...FICHA, descricao: 'Outro texto.' };
     anuncio.mockResolvedValue(
-      cartao({ ...rodando(enviar), ficha: enviada, fichaEm: 2_000, atualizadoEm: 2_000 }),
+      cartao({
+        ...rodando(enviar),
+        ficha: enviada,
+        fichaEm: 2_000,
+        fichaEnviadaEm: 2_000,
+        atualizadoEm: 2_000,
+      }),
     );
     resposta.resolver(iniciado());
     expect(await screen.findByText('Enviando')).toBeDefined();
@@ -2000,7 +2022,14 @@ describe('Enviar', () => {
     fireEvent.click(caixa(PROCUREI));
     // It stopped halfway, in the same doubt as before: the card asks for one more Enviar.
     anuncio.mockResolvedValue(
-      cartao({ ...incerto, estado: erro, acao: enviar, atualizadoEm: 2_100, fichaEm: 2_000 }),
+      cartao({
+        ...incerto,
+        estado: erro,
+        acao: enviar,
+        fichaEm: 2_000,
+        fichaEnviadaEm: 2_000,
+        atualizadoEm: 2_100,
+      }),
     );
     await clicarEnviar(iniciado());
     expect(corpoEnviado()?.opcoes.mostrar).toBe(false);
@@ -2311,6 +2340,7 @@ describe('the end of an Enviar', () => {
         ...SALVA,
         ficha: { ...FICHA, descricao: 'Outro texto.' },
         fichaEm: 1_500,
+        fichaEnviadaEm: 1_500,
         estado: erro,
         acao: enviar,
         codigo: 'c',
@@ -2392,6 +2422,7 @@ describe('the end of an Enviar', () => {
         ...rodando(enviar),
         ficha: { ...FICHA, descricao: 'Outro texto.' },
         fichaEm: 2_000,
+        fichaEnviadaEm: 2_000,
         atualizadoEm: 2_000,
       }),
     );

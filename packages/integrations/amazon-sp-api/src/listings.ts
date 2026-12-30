@@ -194,6 +194,7 @@ export const DADOS_LISTING_AMAZON = {
   disponibilidade: 'fulfillmentAvailability',
   relacoes: 'relationships',
   issues: 'issues',
+  tiposDeProduto: 'productTypes',
 } as const satisfies Record<string, string>;
 
 /** One `includedData` value this module sends: a closed set, from the constants above. */
