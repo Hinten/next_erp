@@ -3,8 +3,9 @@
 The existing `storage` Functions codebase exports two Gen2 HTTPS functions.
 `erpMcp` serves Streamable HTTP and the OAuth endpoints. `erpMcpConsole`
 is a separate Firebase callable for signed-in ERP users. Both start disabled.
-The Mercado Livre backend supplies a read-only preflight endpoint and retains
-its existing chart sync and UPtin migration journals. This adds no App Hosting backend.
+The Mercado Livre and Shopee backends each supply a read-only preflight endpoint.
+The Mercado Livre one retains its existing chart sync and UPtin migration journals.
+This adds no App Hosting backend.
 
 ## Human rollout
 
@@ -41,16 +42,17 @@ its existing chart sync and UPtin migration journals. This adds no App Hosting b
    below on test data. Only after review should an operator enable production.
    Before that, check who is a superuser there: see "Who has access".
 
-| Setting                       | Location                       | Value                                                                                                         |
-| ----------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------- |
-| `ERP_MCP_ML_SERVICE_ACCOUNT`  | Functions build and ML runtime | Dedicated runtime service account email. Rebuild when changing it.                                            |
-| `ERP_MCP_ML_URL`              | Functions and ML runtime       | Exact HTTPS URL of the ML backend ending in `/api/internal/mcp/preflight`. Also the Google ID token audience. |
-| `ERP_MCP_ENABLED`             | Functions and ML runtime       | `1` to enable. All other values deny access.                                                                  |
-| `ERP_MCP_ISSUER`              | Functions runtime              | Root HTTPS origin of `erpMcp`.                                                                                |
-| `ERP_MCP_WEB_ORIGIN`          | Functions runtime              | Root HTTPS origin of the authenticated ERP web app. Also include it in `ALLOWED_ADMIN_ORIGINS`.               |
-| `ERP_MCP_CLIENTS`             | Functions runtime              | JSON array of registered public client IDs and exact redirect URIs.                                           |
-| `ERP_MCP_FILE_HOSTS`          | Functions runtime, optional    | Comma-separated exact HTTPS download hosts under `.oaiusercontent.com`. Empty disables URL downloads.         |
-| `NEXT_PUBLIC_ERP_MCP_ENABLED` | Web build                      | `1` shows controls. The offline E2E build also shows them. Authorization is always server-side.               |
+| Setting                       | Location                                | Value                                                                                                                                                                 |
+| ----------------------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ERP_MCP_ML_SERVICE_ACCOUNT`  | Functions build, ML and Shopee runtimes | Dedicated runtime service account email, the same one everywhere. Rebuild when changing it.                                                                           |
+| `ERP_MCP_ML_URL`              | Functions and ML runtime                | Exact HTTPS URL of the ML backend ending in `/api/internal/mcp/preflight`. Also the Google ID token audience.                                                         |
+| `ERP_MCP_SHOPEE_URL`          | Functions and Shopee runtime, optional  | The same for the Shopee backend. Unset, the Shopee reads and proposals that need the marketplace answer "A consulta à Shopee está desativada."; nothing else changes. |
+| `ERP_MCP_ENABLED`             | Functions, ML and Shopee runtimes       | `1` to enable. All other values deny access.                                                                                                                          |
+| `ERP_MCP_ISSUER`              | Functions runtime                       | Root HTTPS origin of `erpMcp`.                                                                                                                                        |
+| `ERP_MCP_WEB_ORIGIN`          | Functions runtime                       | Root HTTPS origin of the authenticated ERP web app. Also include it in `ALLOWED_ADMIN_ORIGINS`.                                                                       |
+| `ERP_MCP_CLIENTS`             | Functions runtime                       | JSON array of registered public client IDs and exact redirect URIs.                                                                                                   |
+| `ERP_MCP_FILE_HOSTS`          | Functions runtime, optional             | Comma-separated exact HTTPS download hosts under `.oaiusercontent.com`. Empty disables URL downloads.                                                                 |
+| `NEXT_PUBLIC_ERP_MCP_ENABLED` | Web build                               | `1` shows controls. The offline E2E build also shows them. Authorization is always server-side.                                                                       |
 
 ⚠️ **Rollout order for a new proposal status.** The web console parses the
 proposal list with a strict status enum. Roll out the web app before the Functions
@@ -73,7 +75,7 @@ turned on, the user signs out and in again.
 - Removing the option or deactivating the user blocks the next tool, approval or send.
   Each one reads the profile again in its own transaction.
 - Two reads may use an answer up to 60 seconds old: opening a request, and the
-  read-only Mercado Livre lookup. Refusals are never cached, so new access works at once.
+  read-only Mercado Livre or Shopee lookup. Refusals are never cached, so new access works at once.
 - Sending a size chart or starting an UPtin migration still needs a login from the last
   10 minutes.
 
@@ -271,6 +273,36 @@ An older Functions version works with the newer backend.
 
 ⚠️ Do not reword the `pendencias` of a listing proposal. They are stored in the preview,
 and approval compares it, so a new text turns every open proposal into a conflict.
+
+## Shopee listings
+
+`propor_anuncio_shopee` creates a draft (`novo: true`), or edits a draft or a published
+listing (`linkDocId`). It accepts the title, the description, the category, the brand and
+the attributes. Price, stock, photos, status, shipping channels, publishing and discarding
+are not available to the agent, and native kits are refused.
+
+- **Approving saves to the ERP only.** The operator then uses «Publicar» (a draft) or
+  «Republicar» (a published listing) on the Shopee tab of the product. A published listing
+  carries the unsent-edit mark until then.
+- The write follows the rules of the ERP's own Shopee editor
+  (`packages/schemas/src/produto/collection/shopeeEdicaoRascunho.ts`): a listing being
+  published right now is refused, and an edit made after the preview turns the review into
+  a conflict.
+- Changing the category deletes the stored attributes, so the proposal must carry the
+  attributes of the new category. Otherwise attributes merge by `attribute_id`, and an
+  empty `values` list removes one. A refusal lists every wrong attribute.
+- The brand must be on the account's list (`buscar_marcas_shopee`), or `0` for "Sem marca".
+- `consultar_anuncios_shopee` and `buscar_marcas_shopee` read the ERP only.
+  `auditar_anuncios_shopee`, `buscar_categorias_shopee` and every proposal ask the Shopee
+  backend. No route there changes a listing.
+- Whatever still blocks publishing appears as `pendencias` and does not block the save.
+
+⚠️ **Rollout order.** Shopee backend with its variables, then the web app, then the
+Functions codebase with `ERP_MCP_SHOPEE_URL`. The Functions runtime account needs no
+Shopee credentials. To roll back, unset `ERP_MCP_SHOPEE_URL` and redeploy the functions.
+
+⚠️ As for Mercado Livre, do not reword the `pendencias`, warnings or confirmations while
+proposals are open: approval compares them.
 
 ## Migrating a legacy Mercado Livre listing
 
@@ -474,6 +506,11 @@ existing migration queue and preserve the receipts.
   read its attributes and file one `propor_anuncio`. Check the category path, that no
   color, size, GTIN or brand was sent, and that values missing from the sources were
   reported instead of invented. After approval nothing is published.
+- On a Shopee sandbox account, ask for a title change on a published listing. Check that
+  the review names the account, the category path and the brand, that approving changes
+  only the ERP, that the Shopee tab then shows an unsent edit, and that «Republicar»
+  sends it. Ask for a new draft in another category and check that the agent reads its
+  attributes first. Edit the listing in the ERP between proposal and approval: conflict.
 - Use a simulated seller for UPtin. Change the SKU or seller after review
   and verify that dispatch is blocked. Simulate a lost response and delayed
   completion. Verify a single start request and check the new IDs by variation.
