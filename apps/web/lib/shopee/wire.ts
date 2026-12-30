@@ -990,10 +990,9 @@ export const respostaReverificarShopeeSchema = z.object({
   /** `false` when the violation pull refused — the rows above are the STORED ones. */
   violacoesLidas: z.boolean(),
   modelos: z.object({ total: inteiro(), atualizados: inteiro(), ausentes: inteiro() }).nullable(),
-  avisoResolvido: z.boolean(),
   /** The native-kit recipe aviso decision this run reached; `null` when it did not run. */
   avisoReceitaKit: z.enum(['aberto', 'resolvido', 'nada']).nullable(),
-}); // STRIPPED: chamadasShopee (a budget diagnostic)
+}); // STRIPPED: chamadasShopee (a budget diagnostic), avisoResolvido (retired)
 export type RespostaReverificarShopee = z.infer<typeof respostaReverificarShopeeSchema>;
 
 /** The 202 of BOTH job starts (`importar-todos`, `atualizar-precos`). */

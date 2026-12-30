@@ -1,8 +1,14 @@
 export {
+  convergirProblemaAnuncio,
+  linksAVerificar,
+  type LeitorDeLink,
+  type LinkAVerificar,
+  type ObservacaoDoLink,
+} from './convergir';
+export {
   aplicarAcaoNoProblemaAnuncio,
   gravarProblemaAnuncio,
   type AcaoSobreProblemaAnuncio,
-  type ResultadoAcaoProblemaAnuncio,
 } from './gravarProblemaAnuncio';
 export {
   transicaoDoProblema,

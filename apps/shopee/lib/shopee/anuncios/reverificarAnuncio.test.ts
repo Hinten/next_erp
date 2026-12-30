@@ -27,11 +27,6 @@ import { reavaliarAvisoDeReceitaKit } from '@delfrance/data/admin/avisos';
 
 import { FakeDb, asDb, increment } from '../testing/fakeDb';
 import {
-  MOTIVO_AVISO_ANUNCIO,
-  avisarAnuncioComViolacao,
-  chaveAnuncioComViolacao,
-} from './avisoAnuncio';
-import {
   ACAO_REVERIFICACAO,
   CAMPOS_DO_PATCH_DE_REVERIFICACAO,
   mesmasViolacoes,
@@ -611,35 +606,6 @@ describe('reverificarAnuncioShopee — a listagem que a Shopee não tem mais', (
       ShopeeApiError,
     );
   });
-
-  it('removido resolve o aviso com motivo anuncio-removido', async () => {
-    const db = new FakeDb();
-    semearLink(db, { estadoAnuncio: ESTADO_ANUNCIO_SHOPEE.ativo });
-    await avisarAnuncioComViolacao(
-      asDb(db),
-      {
-        integracaoId: INTEGRACAO,
-        produtoId: PAI,
-        itemId: ITEM_ID,
-        motivo: MOTIVO_AVISO_ANUNCIO.violacao,
-        violacaoTipo: 'Spam',
-        prazoMs: PRAZO_MS,
-      },
-      { increment, nowMs: AGORA - 1000 },
-    );
-    const fake = clienteFake({
-      base: () => {
-        throw erroApi('error_item_not_found');
-      },
-    });
-
-    const res = await reverificarAnuncioShopee(asDb(db), alvo(), deps(fake.client));
-
-    expect(res?.avisoResolvido).toBe(true);
-    const aviso = db.store[`avisos/${chaveAnuncioComViolacao(INTEGRACAO, PAI)}`]?.data;
-    expect(aviso?.resolucaoMotivo).toBe('anuncio-removido');
-    expect(aviso?.resolvidoEm).not.toBeNull();
-  });
 });
 
 /* -------------------------------------------------------------------------- */
@@ -1008,84 +974,6 @@ describe('reverificarAnuncioShopee — o diff campo a campo', () => {
         [violacao({ suggested_category: outra })],
       ),
     ).toBe(false);
-  });
-});
-
-/* -------------------------------------------------------------------------- */
-/*  (11) the aviso resolver                                                    */
-/* -------------------------------------------------------------------------- */
-
-describe('reverificarAnuncioShopee — o aviso', () => {
-  async function comAvisoAberto(db: FakeDb): Promise<void> {
-    await avisarAnuncioComViolacao(
-      asDb(db),
-      {
-        integracaoId: INTEGRACAO,
-        produtoId: PAI,
-        itemId: ITEM_ID,
-        motivo: MOTIVO_AVISO_ANUNCIO.violacao,
-        violacaoTipo: 'Spam',
-        prazoMs: PRAZO_MS,
-      },
-      { increment, nowMs: AGORA - 1000 },
-    );
-  }
-
-  it('NORMAL e sem deboost RESOLVE o aviso', async () => {
-    const db = new FakeDb();
-    semearLink(db, { estadoAnuncio: ESTADO_ANUNCIO_SHOPEE.pausado });
-    await comAvisoAberto(db);
-    const fake = clienteFake({
-      base: () => baseInfo([linhaBase()]),
-      violacoes: () => violationInfoVazio(),
-    });
-
-    const res = await reverificarAnuncioShopee(asDb(db), alvo(), deps(fake.client));
-
-    expect(res?.avisoResolvido).toBe(true);
-    const aviso = db.store[`avisos/${chaveAnuncioComViolacao(INTEGRACAO, PAI)}`]?.data;
-    expect(aviso?.resolucaoMotivo).toBe('anuncio-normalizado');
-  });
-
-  it('⚠️ NEAR-MISS: NORMAL COM deboost não resolve', async () => {
-    const db = new FakeDb();
-    semearLink(db, { estadoAnuncio: ESTADO_ANUNCIO_SHOPEE.ativo });
-    await comAvisoAberto(db);
-    const fake = clienteFake({
-      base: () => baseInfo([linhaBase({ deboost: true })]),
-      violacoes: () => violationInfoVazio(),
-    });
-
-    const res = await reverificarAnuncioShopee(asDb(db), alvo(), deps(fake.client));
-
-    expect(res?.avisoResolvido).toBe(false);
-    expect(
-      db.store[`avisos/${chaveAnuncioComViolacao(INTEGRACAO, PAI)}`]?.data.resolvidoEm,
-    ).toBeNull();
-  });
-
-  it('⚠️ NEAR-MISS: NORMAL com uma violação lida não resolve', async () => {
-    const db = new FakeDb();
-    semearLink(db, { estadoAnuncio: ESTADO_ANUNCIO_SHOPEE.ativo });
-    await comAvisoAberto(db);
-    const fake = clientePadrao();
-
-    const res = await reverificarAnuncioShopee(asDb(db), alvo(), deps(fake.client));
-
-    expect(res?.avisoResolvido).toBe(false);
-  });
-
-  it('o resolvido é uma TRANSIÇÃO — sem aviso aberto responde false', async () => {
-    const db = new FakeDb();
-    semearLink(db, { estadoAnuncio: ESTADO_ANUNCIO_SHOPEE.pausado });
-    const fake = clienteFake({
-      base: () => baseInfo([linhaBase()]),
-      violacoes: () => violationInfoVazio(),
-    });
-
-    const res = await reverificarAnuncioShopee(asDb(db), alvo(), deps(fake.client));
-
-    expect(res?.avisoResolvido).toBe(false);
   });
 });
 

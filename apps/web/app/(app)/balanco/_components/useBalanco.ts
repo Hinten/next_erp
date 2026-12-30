@@ -2,6 +2,7 @@
 
 import { useMemo } from 'react';
 import { useDocSnapshot } from '@delfrance/data/hooks';
+import { useRecordPresence, type RecordPresence } from '@delfrance/ui';
 import {
   estadoBalanco,
   idFromRef,
@@ -16,7 +17,8 @@ export interface BalancoCarregado {
   /** `'aberto'` when `estado` is null — never compare the field by hand. */
   estado: EstadoBalancoVisivel;
   depositoId: string;
-  loading: boolean;
+  /** Whether there is a balanço to show; only `missing` means that it does not exist. */
+  presence: RecordPresence;
   error: Error | undefined;
 }
 
@@ -29,16 +31,15 @@ export interface BalancoCarregado {
 export function useBalanco(balancoId: string): BalancoCarregado {
   const db = getFirebaseFirestore();
   const ref = useMemo(() => balancoCollection.docRef(db, {}, balancoId), [db, balancoId]);
-  const { data, loading, error } = useDocSnapshot<Balanco>(ref);
-  // `useDocSnapshot` wraps the doc as `{ id, data }`, `null` when it does not
-  // exist and `undefined` before the first emission — three distinct states the
-  // screens branch on.
+  const snap = useDocSnapshot<Balanco>(ref);
+  const { data, error } = snap;
+  const presence = useRecordPresence(snap, ref);
   const balanco = data === undefined ? undefined : (data?.data ?? null);
   return {
     balanco,
     estado: balanco ? estadoBalanco(balanco) : 'aberto',
     depositoId: balanco ? idFromRef(balanco.depositoOuterRef) : '',
-    loading,
+    presence,
     error,
   };
 }

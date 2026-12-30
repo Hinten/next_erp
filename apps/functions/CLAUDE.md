@@ -406,6 +406,10 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   first-touch create still initializes `ultimaModificacao: now` like every other
   create path). ⚠️ On the app's critical path: the staging estoque tab + the estoque
   Playwright e2e only work once this is DEPLOYED — see the Deploying section in `apps/functions/CLAUDE.md`.
+- **`ignorarProblemasAnuncio`** (`onCall`) — "Ignorar"/"Reabrir" on
+  `/produtos/problemas` (`problemasAnuncio` is `serverOwned`). `PERM.produto.write`
+  or `su`. Each row is written only while it still holds the problem the operator
+  saw; the others are reported, not failed.
 - **`reconciliarPagamentoPedido`** (`onCall`) — server-owned pedido `estado`
   reconcile for the web client (#308). The client SDK can't read a query inside
   `runTransaction`, so summing a pedido's pagamentos client-side before the tx

@@ -11,6 +11,7 @@ import {
   ESTADO_ANUNCIO_SHOPEE,
   SHOPEE_ITEM_STATUS,
   estadoAnuncioShopeeSchema,
+  itemIdEnderecavelShopee,
   shopeeViolacaoSchema,
   type ShopeeViolacao,
 } from './produto/collection/shopeeLink';
@@ -221,6 +222,71 @@ function codigosOrdenados(codigos: readonly string[]): string[] {
 }
 
 /* -------------------------------------------------------------------------- */
+/*                    The `ignorarProblemasAnuncio` callable                  */
+/* -------------------------------------------------------------------------- */
+
+/** The export name in apps/functions IS the deployed name the browser calls. */
+export const IGNORAR_PROBLEMAS_ANUNCIO_CALLABLE = 'ignorarProblemasAnuncio';
+/** Rows per call. */
+export const MAX_PROBLEMAS_POR_COMANDO = 100;
+
+const idDaLinhaSchema = z
+  .string()
+  .min(1)
+  .max(1500)
+  .regex(/^[^/]+$/);
+
+/** `reabrir` undoes `ignorar`. */
+export const comandoProblemasAnuncioSchema = z.discriminatedUnion('acao', [
+  z.object({
+    acao: z.literal('ignorar'),
+    motivo: z.string().trim().min(1).max(MAX_MOTIVO_IGNORAR_PROBLEMA),
+    itens: z
+      .array(
+        z.object({
+          id: idDaLinhaSchema,
+          /** {@link assinaturaDoProblema} of the row on the operator's screen. */
+          assinatura: z.string().min(1),
+        }),
+      )
+      .min(1)
+      .max(MAX_PROBLEMAS_POR_COMANDO),
+  }),
+  z.object({
+    acao: z.literal('reabrir'),
+    itens: z
+      .array(z.object({ id: idDaLinhaSchema }))
+      .min(1)
+      .max(MAX_PROBLEMAS_POR_COMANDO),
+  }),
+]);
+export type ComandoProblemasAnuncio = z.infer<typeof comandoProblemasAnuncioSchema>;
+
+export const resultadoAcaoProblemaAnuncioSchema = z.enum([
+  'aplicado',
+  'sem-mudanca',
+  'mudou',
+  'resolvido',
+  'inexistente',
+]);
+export type ResultadoAcaoProblemaAnuncio = z.infer<typeof resultadoAcaoProblemaAnuncioSchema>;
+/** Named members of {@link resultadoAcaoProblemaAnuncioSchema}. */
+export const RESULTADO_ACAO_PROBLEMA_ANUNCIO = {
+  aplicado: 'aplicado',
+  /** Already in the requested state. */
+  semMudanca: 'sem-mudanca',
+  /** The problem is no longer the one on the operator's screen. */
+  mudou: 'mudou',
+  resolvido: 'resolvido',
+  inexistente: 'inexistente',
+} as const satisfies Record<string, ResultadoAcaoProblemaAnuncio>;
+
+export const respostaProblemasAnuncioSchema = z.object({
+  resultados: z.array(z.object({ id: z.string(), resultado: resultadoAcaoProblemaAnuncioSchema })),
+});
+export type RespostaProblemasAnuncio = z.infer<typeof respostaProblemasAnuncioSchema>;
+
+/* -------------------------------------------------------------------------- */
 /*                                  Readings                                  */
 /* -------------------------------------------------------------------------- */
 
@@ -375,6 +441,24 @@ function problemaMl(
       }),
     ),
   );
+}
+
+/** The Shopee listing this link speaks for, or `null` (a draft). */
+export function anuncioDoLinkShopee(link: Documento): string | null {
+  const itemId = itemIdEnderecavelShopee(link.item_id);
+  return itemId === null ? null : String(itemId);
+}
+
+/** Who a Shopee row belongs to: the link document itself (Shopee has no member links). */
+export function donoDoLinkShopee(
+  documento: { readonly produtoId: string; readonly linkDocId: string },
+  link: Documento,
+): { produtoId: string; linkDocId: string; sku: string | null } {
+  return {
+    produtoId: documento.produtoId,
+    linkDocId: documento.linkDocId,
+    sku: typeof link.sku === 'string' && link.sku !== '' ? link.sku : null,
+  };
 }
 
 /** Codes of ours, for a Shopee problem that arrives without a `violation_type`. */

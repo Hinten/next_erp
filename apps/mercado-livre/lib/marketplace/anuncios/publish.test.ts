@@ -3553,7 +3553,7 @@ describe('loadTabelaBinding — why no chart bound (#1087)', () => {
  * takes the same branch and would mask nothing — but a child with NO tagged
  * parent photo either falls to the parent set, which already carries the chart.
  */
-describe('publishProduto — the chart photo on a User-Products family (#1087)', () => {
+describe('publishProduto — the chart photo reaches every variation (#1087)', () => {
   /** `fotosForVariacao` rung 2: a parent foto tagged for this child's variante. */
   const TAGGED = 'documents/grupoDeVariacoes/g-tam/variacoes/v-m';
 
@@ -3740,23 +3740,129 @@ describe('publishProduto — the chart photo on a User-Products family (#1087)',
     expect(pics).not.toContain('PIC-X8');
   });
 
-  it('⚠️ the LEGACY path is untouched — the chart photo stays at ITEM level', async () => {
-    // ⚠️ The control. Legacy sends ONE item whose top-level `pictures` carries
-    // the chart photo, with per-variation `picture_ids` beside it — correct
-    // before this change. Without this assertion the fix could silently move
-    // the chart photo into every variation's list and every other test here
-    // would still pass.
-    const db = new FakeDb();
-    seedChartFamily(db);
-    const { api, mocks } = makeApi(); // untagged account ⇒ legacy model
+  /**
+   * The legacy `variations[]` model. ML shows a buyer the SELECTED variation's
+   * `picture_ids`, so a chart photo carried by the item gallery alone is never
+   * seen — and the items a User-Products migration creates came back with those
+   * lists, without the chart (MLB8267914390, 30/12/2026). Flutter's
+   * `getPicturesVariacao` sent it in both.
+   */
+  describe('legacy `variations[]` model', () => {
+    function pictureLists(call: unknown): { item: string[]; variations: string[][] } {
+      const payload = call as {
+        pictures?: Array<{ id: string }>;
+        variations: Array<{ picture_ids: string[] }>;
+      };
+      return {
+        item: (payload.pictures ?? []).map((p) => p.id),
+        variations: payload.variations.map((v) => v.picture_ids),
+      };
+    }
 
-    await publishProduto(makeDeps(db, api), PROD);
+    /** `n` extra cached photos on the parent, `PIC-X0`… */
+    function seedExtras(db: FakeDb, n: number): void {
+      for (let i = 0; i < n; i++) {
+        db.seed('arquivos', `arq-x${String(i)}`, {
+          filename: `x${String(i)}.jpg`,
+          contentType: 'image/jpeg',
+          url: `https://storage/x${String(i)}.jpg`,
+          externalIds: [
+            { externalId: `PIC-X${String(i)}`, integracaoPath: `documents/integracao/${CONTA}` },
+          ],
+        });
+      }
+    }
 
-    const payload = mocks.createItem!.mock.calls[0]![0] as Record<string, unknown>;
-    const itemPics = ((payload.pictures ?? []) as Array<{ id: string }>).map((p) => p.id);
-    expect(itemPics).toEqual(['PIC-CACHED', 'PIC-CHART']);
-    const variation = (payload.variations as Array<Record<string, unknown>>)[0]!;
-    expect(variation.picture_ids).toEqual(['PIC-CACHED']);
+    it('sends the chart photo LAST in the item gallery AND in the variation', async () => {
+      const db = new FakeDb();
+      seedChartFamily(db);
+      const { api, mocks } = makeApi(); // untagged account ⇒ legacy model
+
+      await publishProduto(makeDeps(db, api), PROD);
+
+      expect(pictureLists(mocks.createItem!.mock.calls[0]![0])).toEqual({
+        item: ['PIC-CACHED', 'PIC-CHART'],
+        variations: [['PIC-CACHED', 'PIC-CHART']],
+      });
+      expect(mocks.uploadPicture).not.toHaveBeenCalled();
+    });
+
+    it('a REPUBLISH of an existing variation carries it too, from untagged photos', async () => {
+      // The shape measured on the real listing: children with no photos of their
+      // own, a parent gallery with no variante tag, an update of a live listing.
+      const db = new FakeDb();
+      seedChartFamily(db);
+      seedExtras(db, 1);
+      db.docs('produtos').get(PROD)!.fotos = [
+        { arquivoOuterRef: 'documents/arquivos/arq-1' },
+        { arquivoOuterRef: 'documents/arquivos/arq-x0' },
+      ];
+      Object.assign(db.docs(LINKS_PATH).get('ML-DOC-1')!, { id: 'MLB777', estado: 'p' });
+      db.seed('produtos/child-1/variacaoMercadoLivre', 'var-1', {
+        id: 555,
+        produtoVariacaoOuterRef: 'documents/produtos/child-1',
+        produtoMercadoLivreOuterRef: `documents/produtos/${PROD}/produtoMercadoLivre/ML-DOC-1`,
+      });
+      const { api, mocks } = makeApi({
+        getItem: vi.fn(async () => ({
+          ...ITEM_RESPONSE,
+          variations: [
+            {
+              id: 555,
+              price: 79.9,
+              available_quantity: 4,
+              attribute_combinations: [
+                { id: 'SIZE', name: 'Tamanho', value_id: null, value_name: 'M' },
+              ],
+            },
+          ],
+        })),
+      });
+
+      await publishProduto(makeDeps(db, api), PROD);
+
+      expect(mocks.createItem).not.toHaveBeenCalled();
+      expect(pictureLists(mocks.updateItem!.mock.calls[0]![1])).toEqual({
+        item: ['PIC-CACHED', 'PIC-X0', 'PIC-CHART'],
+        variations: [['PIC-CACHED', 'PIC-X0', 'PIC-CHART']],
+      });
+    });
+
+    it('⚠️ at the cap the variation REPLACES its last photo; only the item gallery takes an 11th', async () => {
+      const db = new FakeDb();
+      seedChartFamily(
+        db,
+        Array.from({ length: 11 }, (_, i) => ({
+          arquivoOuterRef: `documents/arquivos/arq-x${String(i)}`,
+          variantePath: TAGGED,
+        })),
+      );
+      seedExtras(db, 11);
+      const { api, mocks } = makeApi();
+
+      await publishProduto(makeDeps(db, api), PROD);
+
+      const { item, variations } = pictureLists(mocks.createItem!.mock.calls[0]![0]);
+      expect(item).toHaveLength(11);
+      expect(item[10]).toBe('PIC-CHART');
+      expect(variations[0]).toHaveLength(10);
+      expect(variations[0]![9]).toBe('PIC-CHART');
+      expect(variations[0]).not.toContain('PIC-X8');
+    });
+
+    it('a tabela with NO photo leaves both lists alone', async () => {
+      const db = new FakeDb();
+      seedChartFamily(db);
+      db.docs('tabMedi').get('tm-1')!.fotos = [];
+      const { api, mocks } = makeApi();
+
+      await publishProduto(makeDeps(db, api), PROD);
+
+      expect(pictureLists(mocks.createItem!.mock.calls[0]![0])).toEqual({
+        item: ['PIC-CACHED'],
+        variations: [['PIC-CACHED']],
+      });
+    });
   });
 });
 

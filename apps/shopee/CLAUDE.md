@@ -343,8 +343,7 @@ a page of the 3-day queue irreversibly.
   Every producer shares them, so the shape and the dedup key agree; the doc id
   still carries each tick's own clock, so each producer owes its own
   idempotence.
-- `lib/shopee/avisos/pushSaude.ts` — the push-health aviso producer, one of the
-  **eight** avisos-inbox writers. It holds NO `millisToMicros`: it takes the µs
+- `lib/shopee/avisos/pushSaude.ts` — the push-health aviso producer. It holds NO `millisToMicros`: it takes the µs
   helpers from `avisos/autorizacao.ts`, which stays the one module on the AVISOS
   path that knows the unit (the three pedido seams above are the others).
 - `lib/shopee/testing/fakeDb.ts` (+ `fakeBucket.ts` for Cloud Storage) — the
