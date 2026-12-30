@@ -378,7 +378,12 @@ describe('TableView', () => {
       expect(new URL(window.location.href).searchParams.has('inicioDespacho')).toBe(false);
     });
     it('ANDs a page-owned `basePredicate` with the preset and never offers to clear it', () => {
-      const daPagina = { field: 'tipo', op: 'in' as const, value: ['0', '1'], fanOut: true };
+      const daPagina = {
+        field: 'tipo',
+        op: 'in' as const,
+        value: ['0', '1'],
+        fanOut: true as const,
+      };
       buildPipelineSpy.mockClear();
       const tabela = (
         <TableView
