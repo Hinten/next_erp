@@ -62,9 +62,11 @@ vi.mock('./tabs', () => {
       form,
       disabled,
       podeVincularItemTikTok,
+      podeIncluirClienteTardio,
       pedidoId,
     }: {
       disabled?: boolean;
+      podeIncluirClienteTardio?: boolean;
       podeVincularItemTikTok?: boolean;
       pedidoId?: string;
       form: {
@@ -98,6 +100,9 @@ vi.mock('./tabs', () => {
         </button>
         <span data-testid="principal-lock" hidden>
           {String(disabled)}:{String(podeVincularItemTikTok)}
+        </span>
+        <span data-testid="cliente-tardio" hidden>
+          {String(podeIncluirClienteTardio)}
         </span>
         <span>{`vendedor:${String(form.getValues('vendedorPedidoOuterRef'))}`}</span>
         <span>{`pedido:${String(pedidoId)}`}</span>
@@ -684,6 +689,47 @@ describe('PedidoForm — Pagamento lock follows the shared NF-e predicate', () =
     fireEvent.click(screen.getByRole('tab', { name: 'Pagamento' }));
 
     expect(screen.getByTestId('pagamentos-section').getAttribute('data-disabled')).toBe('true');
+  });
+});
+
+describe('PedidoForm — a cliente informed after the estado lock', () => {
+  const tardio = () => screen.getByTestId('cliente-tardio').textContent;
+
+  beforeEach(() => {
+    nfeSnap.data = [];
+    nfeSnap.loading = false;
+    nfeSnap.fromCache = false;
+  });
+
+  it('allows it on a paid pedido saved without one', () => {
+    renderEditForm({ liveEstado: ESTADO_PEDIDO.pago });
+    expect(tardio()).toBe('true');
+    // Choosing one does not lock the field before it is saved.
+    fireEvent.click(screen.getByText('Trocar cliente'));
+    expect(tardio()).toBe('true');
+  });
+
+  it.each<[string, () => void, Record<string, unknown>, EstadoPedido]>([
+    [
+      'a saved cliente',
+      () => {},
+      { clientePedidoOuterRef: 'documents/clientes/c1' },
+      ESTADO_PEDIDO.pago,
+    ],
+    ['a cancelled pedido', () => {}, {}, ESTADO_PEDIDO.cancelado],
+    ['the "Desvincular NF-e" copy', () => {}, { nfeDesvinculadaDe: 'p/1' }, ESTADO_PEDIDO.pago],
+    [
+      'an aprovada NF-e',
+      () => (nfeSnap.data = [{ data: { estado: ESTADO_NFE.aprovada } }]),
+      {},
+      ESTADO_PEDIDO.pago,
+    ],
+    ['an NF-e still loading', () => (nfeSnap.loading = true), {}, ESTADO_PEDIDO.pago],
+    ['an NF-e read from cache', () => (nfeSnap.fromCache = true), {}, ESTADO_PEDIDO.pago],
+  ])('refuses it for %s', (_nome, preparar, overrides, estado) => {
+    preparar();
+    renderEditForm({ defaults: pedidoSalvo(overrides), liveEstado: estado });
+    expect(tardio()).toBe('false');
   });
 });
 

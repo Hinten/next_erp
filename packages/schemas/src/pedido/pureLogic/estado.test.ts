@@ -5,6 +5,7 @@ import {
   estadoAoGerarLinkPagamento,
   nfeFiscalEncerrada,
   pagamentoInesperado,
+  permiteIncluirClienteTardio,
   podeGerarLinkPagamento,
   podeTrocar,
   travarInclusaoProduto,
@@ -63,6 +64,25 @@ describe('travarInclusaoProduto', () => {
       'fraude',
       'finalizado',
     ] as const) {
+      expect(travarInclusaoProduto(estado)).toBe(true);
+    }
+  });
+});
+
+describe('permiteIncluirClienteTardio', () => {
+  it('accepts a first cliente in the live estados past the cart, and in no other', () => {
+    // Over EVERY estado, so a new one has to be placed on purpose.
+    expect(Object.values(ESTADO_PEDIDO).filter(permiteIncluirClienteTardio).sort()).toEqual([
+      'aguardandoConfirmacaoDePagamento',
+      'emAnalise',
+      'emProcessamento',
+      'pagamentoNaoRealizado',
+      'pago',
+    ]);
+  });
+
+  it('only names estados that the item lock covers', () => {
+    for (const estado of Object.values(ESTADO_PEDIDO).filter(permiteIncluirClienteTardio)) {
       expect(travarInclusaoProduto(estado)).toBe(true);
     }
   });

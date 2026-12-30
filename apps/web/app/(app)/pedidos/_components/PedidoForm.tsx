@@ -17,6 +17,7 @@ import {
   MARKETPLACE_PEDIDO_TIPO,
   nfeFiscalEncerrada,
   pagamentosTravadosPorNFe,
+  permiteIncluirClienteTardio,
   pedidoPageIssues,
   travarInclusaoProduto,
   type EstadoPedido,
@@ -55,6 +56,7 @@ import { flattenItens } from './flattenItens';
 import type { NovoPedidoDefaults } from './novoPedidoDefaults';
 import { normalizeFreteInicial } from './freteDerivation';
 import { pedidoTabs, summarizePedidoErrors, TAB_OF_FIELD } from './pedidoErrorTabs';
+import type { CepCotado } from './tabs/frete/cepCotado';
 import type { FlatItem, PedidoFormState } from './types';
 
 export interface PedidoSubmitPreparation {
@@ -365,6 +367,9 @@ export function PedidoForm({
   const [incidentesOpened, setIncidentesOpened] = useState(false);
   const [linkPgtoOpened, setLinkPgtoOpened] = useState(false);
   const [incidenteDirty, setIncidenteDirty] = useState(false);
+  // Held here, not in FreteTab: an ordinary tab unmounts on a switch, and the
+  // "CEP changed after the quote" warning must survive one.
+  const [cepCotado, setCepCotado] = useState<CepCotado | null>(null);
   const incidenteFlushRef = useRef<IncidenteFlush | null>(null);
   // An invalid pedido still runs the pre-write address confirmation so an
   // independent incidente can be flushed safely. Keep that confirmation for
@@ -684,6 +689,19 @@ export function PedidoForm({
   // editable (legacy `pedidoCadastro.dart:532`), so it stays on the bare
   // write-permission `disabled`.
   const dadosGeraisDisabled = disabled || itensTravados;
+  // The one general field that outlives that lock: a quote closed, or even paid,
+  // without a cliente must still get its FIRST one (label and NF-e need it).
+  // Read from the SAVED pedido, so it locks again as soon as one is stored.
+  const podeIncluirClienteTardio =
+    canWrite &&
+    pedidoId != null &&
+    defaultValues != null &&
+    defaultValues.clientePedidoOuterRef == null &&
+    permiteIncluirClienteTardio(estadoNow) &&
+    !ehCopiaDesvinculo &&
+    !nfeCarregando &&
+    nfeFromCache === false &&
+    !nfeBloqueiaFiscal;
   // Default-deny: while the NF-e snapshot is still resolving (edit mode), keep
   // Fiscal locked so an aprovada NF-e can't be bypassed in the load window.
   const fiscalDisabled = disabled || nfeBloqueiaFiscal || nfeCarregando;
@@ -817,6 +835,7 @@ export function PedidoForm({
               disabled={dadosGeraisDisabled}
               observacoesDisabled={disabled}
               podeVincularItemTikTok={podeVincularItemTikTok}
+              podeIncluirClienteTardio={podeIncluirClienteTardio}
               pedidoId={pedidoId}
             />
           </Tabs.Panel>
@@ -838,6 +857,8 @@ export function PedidoForm({
               disabled={dadosGeraisDisabled}
               pedidoId={pedidoId}
               liberarEnderecoAteEtiqueta={!disabled}
+              cepCotado={cepCotado}
+              onCepCotadoChange={setCepCotado}
             />
           </Tabs.Panel>
 

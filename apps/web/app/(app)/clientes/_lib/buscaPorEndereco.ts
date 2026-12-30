@@ -6,6 +6,7 @@ import type { Firestore } from 'firebase/firestore';
 // binding evaluates the module, so the two were merged.
 import { execute, or, regexContains } from 'firebase/firestore/pipelines';
 import { buildSimilarityPattern, isPipelineSupported } from '@delfrance/data/pipeline-queries';
+import { ENDERECO_SEM_CLIENTE_ID } from '@delfrance/schemas';
 
 /** Address fields scanned by the "find a client by address" search. */
 const ENDERECO_SEARCH_FIELDS = ['logradouro', 'bairro', 'cidade', 'complemento', 'cep'];
@@ -64,6 +65,9 @@ export async function searchClienteIdsByEndereco(db: Firestore, term: string): P
     // ref: endereco doc → parent: enderecos collection → parent: cliente doc.
     const clienteId = result.ref?.parent?.parent?.id;
     if (!clienteId || seen.has(clienteId)) continue;
+    // Addresses of pedidos without a cliente: there is no cliente to return, and
+    // it would take one of the slots.
+    if (clienteId === ENDERECO_SEM_CLIENTE_ID) continue;
     seen.add(clienteId);
     ids.push(clienteId);
     if (ids.length >= ENDERECO_SEARCH_LIMIT) break;

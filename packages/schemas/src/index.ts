@@ -164,6 +164,7 @@ export {
 } from './valorMascarado';
 
 export {
+  ENDERECO_SEM_CLIENTE_ID,
   endereco,
   enderecoSchema,
   enderecoMeta,

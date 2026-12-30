@@ -1,4 +1,4 @@
-import type { Pedido } from '@delfrance/schemas';
+import { ENDERECO_SEM_CLIENTE_ID, type Pedido } from '@delfrance/schemas';
 import type { PedidoDocData, PedidoWriteOp } from './port';
 
 const CLIENTE_REF_RE = /^documents\/clientes\/([^/]+)$/;
@@ -55,6 +55,11 @@ function parseCanonicalEnderecoRef(
     path: `clientes/${ownerClienteId}/enderecos/${enderecoId}`,
     ownerClienteId,
   };
+}
+
+/** Whether a canonical address ref was registered on a pedido without a cliente. */
+export function ehEnderecoSemCliente(ref: unknown): boolean {
+  return parseCanonicalEnderecoRef(ref)?.ownerClienteId === ENDERECO_SEM_CLIENTE_ID;
 }
 
 function enderecoRefForUso(values: Pedido, uso: PedidoEnderecoUso): unknown {
