@@ -2,10 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Center, Group, Loader, SimpleGrid, Stack } from '@mantine/core';
-import { getDoc } from 'firebase/firestore';
 import { FirebaseError } from 'firebase/app';
 import { useSearchParams } from 'next/navigation';
-import { flattenPedidoItens, type EstadoFrete, type ScanLogEntry } from '@delfrance/schemas';
+import {
+  flattenPedidoItens,
+  type EstadoFrete,
+  type Pedido,
+  type ScanLogEntry,
+} from '@delfrance/schemas';
 import { PERM } from '@delfrance/auth';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useAuth, usePermission } from '@/lib/auth';
@@ -23,6 +27,7 @@ import {
   showCopyableNotification,
   showErrorNotification,
 } from '@/lib/notifications/showErrorNotification';
+import { RegistroNaoConferidoError, lerDocConferido } from '@/lib/data/lerDocConferido';
 import { pedidoCollection } from '@/lib/data/pedidoCollection';
 import {
   CheckoutPedidoNotFoundError,
@@ -139,6 +144,12 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
       } catch (err) {
         if (err instanceof CheckoutPedidoNotFoundError) {
           dispatch({ type: 'load/error', epoch, message: `Pedido ${pedidoId} não encontrado.` });
+        } else if (err instanceof RegistroNaoConferidoError) {
+          dispatch({
+            type: 'load/error',
+            epoch,
+            message: `Não foi possível abrir o pedido ${pedidoId}. ${err.message}`,
+          });
         } else if (err instanceof FirebaseError) {
           dispatch({ type: 'load/error', epoch, message: 'Erro ao carregar o pedido.' });
           showErrorNotification({ title: 'Erro ao carregar', message: err.message });
@@ -176,6 +187,15 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
       } catch (err) {
         const active = epoch === currentEpoch();
         if (active) dispatch({ type: 'finder/busy', busy: false });
+        if (err instanceof RegistroNaoConferidoError) {
+          if (active) {
+            showErrorNotification({
+              title: 'Não foi possível conferir o pedido',
+              message: err.message,
+            });
+          }
+          return;
+        }
         if (!(err instanceof FirebaseError)) throw err;
         if (active) showErrorNotification({ title: 'Erro ao buscar', message: err.message });
       }
@@ -303,8 +323,15 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
 
     try {
       // 1. Fresh re-fetch for the gates + tx re-validation baseline.
-      const freshSnap = await getDoc(pedidoCollection.docRef(db, {}, pedidoId));
-      const freshData = freshSnap.exists() ? freshSnap.data() : null;
+      //    `null` blocks the save with "o pedido foi excluído".
+      let freshData: Pedido | null;
+      try {
+        freshData = await lerDocConferido(pedidoCollection.docRef(db, {}, pedidoId));
+      } catch (err) {
+        if (!(err instanceof RegistroNaoConferidoError)) throw err;
+        showErrorNotification({ title: 'Não foi possível salvar', message: err.message });
+        return;
+      }
       const fresh = freshData
         ? {
             estado: freshData.estado,
