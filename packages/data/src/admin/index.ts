@@ -26,6 +26,7 @@ export {
   isTransientGrpcError,
 } from './grpcErrors';
 export { sha256Hex } from './hash';
+export { consumirLimite } from './limite';
 export {
   CodigoMunicipioNaoResolvidoError,
   resolveCodigoMunicipio,

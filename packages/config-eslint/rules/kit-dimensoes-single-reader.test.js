@@ -169,7 +169,7 @@ const LEITORES_DO_CANAL = {
   pesoEfetivoOuRecusa: ['packages/schemas/src/produto/pureLogic/precoEmMassa.ts'],
   computeRecalculoRow: ['packages/schemas/src/produto/pureLogic/precoEmMassa.ts'],
   // MCP — inside the tool's transaction
-  dimensoesNaTransacao: ['apps/functions/src/mcp/catalogBase.ts'],
+  dimensoesNaTransacao: ['packages/data/src/admin/catalogo/leitura.ts'],
   dimensoesDaPrevia: ['apps/functions/src/mcp/catalogVariants.ts'],
 };
 
@@ -187,6 +187,8 @@ const INVENTARIO = {
     'R — THE reader: dimensoesEfetivas / medidasEfetivasParaMapa / maisPesadoDaFamilia over dimensoesDoKit, plus the component projections its loaders share (produtoParaDimensoesArmazenado, projetarMedidas)',
   'packages/data/src/admin/produtos/dimensoes.ts':
     'R — CarregadorDimensoes: the Admin loader, masked getAll over CAMPOS_PRODUTO_PARA_DIMENSOES in waves driven by idsFaltandoParaDimensoes, per-instance memo only (never admin/cache)',
+  'packages/data/src/admin/catalogo/leitura.ts':
+    'R — dimensoesNaTransacao: the same waves as CarregadorDimensoes inside the caller’s transaction, for the MCP and the WhatsApp attendant; the readers beside it return whole records and pick no field',
   'apps/web/lib/produtos/medidas.ts':
     "R — the client loader: getDocsByIds(..., {source:'server'}) waves driven by idsFaltandoParaDimensoes, behind TanStack fetchQuery",
   'apps/web/lib/produtos/dimensoesDoRascunho.ts':

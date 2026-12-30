@@ -285,8 +285,8 @@ const INVENTARIO = {
     'C — two ML reads (the by-id message, then the whole paged pack thread) precede the transaction, so the conversa patch is built entirely from outside input. Tier 2 in **ms**, same field and same shape as the WhatsApp inbound guard below: re-reads the conversa with `tx.get` and drops the patch when the incoming `ultimaModificacaoIntegracao` is strictly older than the stored one. ⚠️ The watermark is `max(newest message, conversation_status.status_date)`, NOT the message time alone — a thread going `blocked` usually carries no new message, and a message-only clock would let a stale `active` snapshot land afterwards and reopen a closed thread (#817 by another road). The mensagens are written OUTSIDE the transaction on purpose: keyed by ML id, they can only add history, never contradict whatever the newer snapshot decided.',
   'apps/whatsapp/lib/whatsapp/processMessages.ts':
     'B/C — provider payload and cached media arrive before tx; tx rereads canonical chat/message mapping, guards event time and monotonic recency. Every downloaded arquivo anchor is read inside the message transaction, serializing against the orphan sweep delete; a missing anchor aborts for notification retry. Manual replay revalidates the human decision/revision, canonical reservation and exact retained payload; history-only recovery writes no identity, destination or recency. Auto-reply compares current recipient/window and daily marker inside its tx.',
-  'apps/functions/src/mcp/auth.ts':
-    'A — the UID rate window is incremented only from the transaction snapshot.',
+  'packages/data/src/admin/limite.ts':
+    'A — a rate window (the MCP’s per-UID one) is incremented only from the transaction snapshot.',
   'apps/functions/src/mcp/oauth.ts':
     'B — consent, code, refresh and session checks bind the exact registered client, current expiry, grant generation and token hash inside each mutation. Replay revokes the family.',
   'apps/functions/src/mcp/http.ts':

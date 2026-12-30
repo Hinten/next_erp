@@ -1,9 +1,15 @@
 import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import type { z } from 'zod';
+import type { Projecao, Projetado } from '@delfrance/data/admin/catalogo';
 import type { Principal } from './auth';
 
-/** Only explicitly safe, operator-facing failures may cross the transport. */
-export class McpError extends Error {}
+/**
+ * Only explicitly safe, operator-facing failures may cross the transport. The
+ * catalogue readers throw them too, so it is one class: a second one would turn
+ * their refusals into "Falha interna".
+ */
+export { CatalogoError as McpError } from '@delfrance/data/admin/catalogo';
+export type { Projecao, Projetado } from '@delfrance/data/admin/catalogo';
 
 /**
  * A one-time right to stage a file (an upload ticket), re-read inside the
@@ -14,16 +20,6 @@ export type Staged = { uploadId: string; expiresAt: number };
 export type Claim = (
   tx: Transaction,
 ) => Promise<{ done: Staged | null; use: (staged: Staged) => void }>;
-
-/** Fields a proposal will save on one produto; `novo` when it also creates the document. */
-export type Projetado = { id: string; data: Record<string, unknown>; novo?: true };
-/**
- * The family as the earlier parts of the same proposal leave it, by produto id. Only
- * `propor_edicao_produto` fills it: each part then reads what the previous ones will save,
- * so a price follows the kit saved with it. The documents are still read in the
- * transaction and these fields are laid over them, so every `versao` is the stored one.
- */
-export type Projecao = ReadonlyMap<string, Omit<Projetado, 'id'>>;
 
 export type ToolContext = {
   db: Firestore;
