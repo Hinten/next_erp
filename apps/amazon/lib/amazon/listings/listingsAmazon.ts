@@ -6,9 +6,10 @@
  * (`enviarDisponibilidadeAmazon`) and offer patch (`enviarOfertaAmazon`, both
  * `patchListingsItem`), across `lib/`, `app/`, `functions/src` and `scripts/`.
  * The stock sync reaches Amazon's listings through here and nowhere else, and so
- * do every price send and the two link routes (step 9, `vinculos/vinculoManual.ts`:
- * the two reads only, never a patch), so no script can spend the seller's
- * per-seller listings budget beside them.
+ * does every price send. The two link routes (step 9, `vinculos/vinculoManual.ts`)
+ * and the listing editor's live read (step 11, through `leituraLoteListings.ts`)
+ * use the two reads only, never a patch. The person-run scripts that read listings
+ * come through here too, so no code spends the per-seller budget another way.
  *
  * ## The two reads ride their own refresh rule; the patches ride the engine's
  *
