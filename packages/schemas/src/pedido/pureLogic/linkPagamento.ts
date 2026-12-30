@@ -86,7 +86,7 @@ export const MOTIVO_RECUSA_LINK = {
 /** Operator-facing (pt-BR) sentence for each {@link MotivoRecusaLink}. */
 export const MOTIVO_RECUSA_LINK_LABELS: Record<MotivoRecusaLink, string> = {
   entrada: 'Links de pagamento só existem em pedidos de saída.',
-  canal: 'O canal de venda (marketplace) decide o estado deste pedido.',
+  canal: 'Este pedido foi importado de um marketplace, e é o canal que decide o estado dele.',
   estado: 'O estado do pedido não permite gerar links de pagamento.',
   nfe: 'A NF-e deste pedido bloqueia pagamentos.',
   semValor: 'Não há valor restante a cobrar.',
@@ -109,9 +109,10 @@ export interface BloqueioLinkPagamentoInput {
   ehSaida: boolean | null | undefined;
   estado: EstadoPedido;
   /**
-   * The pedido's sales channel is a marketplace (`ehMarketplace(integracao.tipo)`,
-   * FAIL CLOSED: an unknown or missing integração counts as a marketplace). A
-   * marketplace pedido's estado belongs to the marketplace ladder, but the
+   * The pedido was imported from a marketplace: it was not created in the ERP
+   * (`pedidoCriadoNoErp`) and its channel is one (`ehMarketplace(integracao.tipo)`,
+   * FAIL CLOSED: an unknown or missing integração counts as a marketplace). An
+   * imported pedido's estado belongs to the marketplace ladder, but the
    * payment reconcile has no such gate — a link payment would jump it straight
    * to `pago` and authorise dispatch.
    */
@@ -160,7 +161,7 @@ export const LIMITES_LINK_PAGAMENTO = {
  * surface:
  *
  * 1. `entrada`  — links exist only on saída pedidos (`ehSaida === false` blocks).
- * 2. `canal`    — a marketplace channel.
+ * 2. `canal`    — imported from a marketplace channel.
  * 3. `estado`   — {@link podeGerarLinkPagamento}.
  * 4. `nfe`      — an NF-e locks the pagamentos.
  * 5. `semValor` — less left to charge than ONE link may charge

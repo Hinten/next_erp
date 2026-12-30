@@ -121,6 +121,26 @@ describe('parseMlCausas — the documented body', () => {
   });
 });
 
+describe('parseMlCausas — translated codes', () => {
+  const corpo = (code: string) => ({
+    cause: [{ cause_id: 260, type: 'error', code, message: 'You cannot change attribute…' }],
+  });
+
+  it('explains in Portuguese a combination ML refuses to change, keeping the code', () => {
+    const code = 'item.variations.attribute_combinations.invalid.has_bids';
+    const [causa] = parseMlCausas(httpErr(400, corpo(code)));
+    expect(causa).toMatchObject({ code, causaId: 260 });
+    expect(causa!.mensagem).toMatch(/não permite mudar os atributos .* já teve vendas/);
+  });
+
+  it("near-miss: another code of the same family keeps ML's own text", () => {
+    const [causa] = parseMlCausas(
+      httpErr(400, corpo('item.variations.attribute_combinations.invalid')),
+    );
+    expect(causa!.mensagem).toBe('You cannot change attribute…');
+  });
+});
+
 describe('resolveCampos — the reference table', () => {
   it.each([
     ['item.title', 'title'],

@@ -762,6 +762,12 @@ Cached `getDefinitionsProductType` (locale `pt_BR`) for publishing. Not needed b
   - **Two numbers:** what is only empty ("faltam") and what is wrong ("com problema"). Each is the length of the list its filter shows, and a row that speaks only of other listings is in no number of this one.
   - **A rule that only waits for what the ERP fills in at the send is not announced.** Any other rule nobody could check gives one line that sends the person to the validation at Amazon.
   - **How serious an answer is, and for which store, is one rule** for the price push and the editor (`issueAmazon.ts`). The stock push keeps its own, on purpose.
+- **Amendment (2026-12-30, PR 11-e1: what Amazon has now, the wire format and the reading; no route yet):**
+  - **Four states per SKU:** listed; incomplete (Amazon has it with no summary for our store: a submission that failed, or one still being processed); absent (Amazon's own 404 only); and **not read**, with why. A SKU nobody could read is never shown as absent, or a live listing would open as a new one.
+  - **The attributes and the issues travel raw and whole.** Their readers choose by store and language.
+  - **The product type is the form's:** `PRODUCT`, Amazon's root type, which the stock patch names for every SKU, never counts, and two different submitted types give none.
+  - **What was read before a failure is kept:** the shared live read may fill the caller's own map. Without one it behaves as before, so the stock and price reads do not change.
+  - **Next (11-e2):** the route, 1 to 20 SKUs, read only, behind the editor switch.
 
 ### Step 12: Stock sync — PRE
 

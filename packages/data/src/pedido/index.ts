@@ -53,6 +53,7 @@ export {
   aplicarPlanoDeCopiaDeEndereco,
   buildEnderecoCopyOps,
   detectarEnderecosDeOutroCliente,
+  ehEnderecoSemCliente,
   enderecoCopyReadPaths,
   planejarCopiasDeEndereco,
   type PedidoEnderecoCopyEntry,

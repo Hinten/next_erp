@@ -163,10 +163,10 @@ export function divergenciasDoMembro(
  * importer's `skuPaiFromAttributes` (trim + lower-case). ML's own attributes
  * always carry an id, so a custom can never match one of them.
  */
-function atributoAtual(
+export function atributoAtual<T extends { id?: string | null; name?: string | null }>(
   pretendido: MlAttribute,
-  atuais: readonly AtributoAtual[],
-): AtributoAtual | undefined {
+  atuais: readonly T[],
+): T | undefined {
   if (pretendido.id != null && pretendido.id !== '') {
     return atuais.find((a) => a.id === pretendido.id);
   }

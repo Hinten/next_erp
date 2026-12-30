@@ -124,7 +124,7 @@ export type RespostaTiposAmazon = z.infer<typeof respostaTiposAmazonSchema>;
  * `AMAZON_CHAMADAS_DESLIGADAS`).
  *
  * ⚠️ A SEVENTH closed set on purpose, never a widening of another: `apps/web` keeps an
- * exhaustive copy per set. Every value is unique across all seven (`vinculoAmazon.test.ts`).
+ * exhaustive copy per set. Every value is unique across all eight (`vinculoAmazon.test.ts`).
  *
  * - `AMAZON_DEFINICAO_CONSULTA_INVALIDA` — 400: the query is not the route's strict shape.
  * - `AMAZON_DEFINICAO_EDITOR_DESLIGADO` — 503: the editor switch is not `on`; nothing was read.

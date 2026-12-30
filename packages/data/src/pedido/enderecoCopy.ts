@@ -1,4 +1,4 @@
-import type { Pedido } from '@delfrance/schemas';
+import { ENDERECO_SEM_CLIENTE_ID, type Pedido } from '@delfrance/schemas';
 import type { PedidoDocData, PedidoWriteOp } from './port';
 
 const CLIENTE_REF_RE = /^documents\/clientes\/([^/]+)$/;
@@ -55,6 +55,11 @@ function parseCanonicalEnderecoRef(
     path: `clientes/${ownerClienteId}/enderecos/${enderecoId}`,
     ownerClienteId,
   };
+}
+
+/** Whether a canonical address ref was registered on a pedido without a cliente. */
+export function ehEnderecoSemCliente(ref: unknown): boolean {
+  return parseCanonicalEnderecoRef(ref)?.ownerClienteId === ENDERECO_SEM_CLIENTE_ID;
 }
 
 function enderecoRefForUso(values: Pedido, uso: PedidoEnderecoUso): unknown {
@@ -138,7 +143,12 @@ export function aplicarPlanoDeCopiaDeEndereco(
   let freteInicial = values.freteInicial;
   for (const copy of plan.copies) {
     if (copy.usos.includes('fiscal')) fiscalRef = copy.targetOuterRef;
-    if (copy.usos.includes('entrega') && freteInicial) {
+    // Only the block that still points at the address the operator confirmed: an
+    // edit can apply the plan to a stored block someone else has since changed.
+    if (
+      copy.usos.includes('entrega') &&
+      freteInicial?.enderecoFreteOuterReference === copy.sourceOuterRef
+    ) {
       freteInicial = { ...freteInicial, enderecoFreteOuterReference: copy.targetOuterRef };
     }
   }
@@ -160,7 +170,7 @@ export function aplicarPlanoDeCopiaAoPatch(
   if (plan.copies.some((copy) => copy.usos.includes('fiscal'))) {
     next.enderecoFiscalOuterRef = rewritten.enderecoFiscalOuterRef;
   }
-  if (plan.copies.some((copy) => copy.usos.includes('entrega'))) {
+  if (rewritten.freteInicial !== values.freteInicial) {
     next.freteInicial = rewritten.freteInicial;
   }
   return next;

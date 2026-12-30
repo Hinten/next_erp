@@ -4,7 +4,13 @@ import { useMemo, type ReactNode } from 'react';
 import Link from 'next/link';
 import { Anchor, Badge, Group, Stack, Text, Tooltip } from '@mantine/core';
 import type { Firestore } from 'firebase/firestore';
-import { INTEGRACAO_TIPO, nomeDoItem, type Produto, type ItemDoPedido } from '@delfrance/schemas';
+import {
+  INTEGRACAO_TIPO,
+  ehMarketplace,
+  nomeDoItem,
+  type Produto,
+  type ItemDoPedido,
+} from '@delfrance/schemas';
 import { useDocSnapshot } from '@delfrance/data/hooks';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { produtoCollection } from '@/lib/data/produtoCollection';
@@ -32,7 +38,16 @@ export function useIntegracaoPedido(db: Firestore, integracaoOuterRef: unknown) 
     () => dereferenceOuterRef(db, integracaoDoc?.data.depositoOuterRef)?.id ?? null,
     [db, integracaoDoc],
   );
-  return { ehAmazon, depositoId };
+  // `null` = not known: the ref is malformed, or its doc is loading or missing.
+  // A caller that unlocks something for a non-marketplace pedido must treat it
+  // as a refusal. No integração at all is a plain "no".
+  const canalMarketplace: boolean | null =
+    integracaoOuterRef == null
+      ? false
+      : integracaoDoc
+        ? ehMarketplace(integracaoDoc.data.tipo)
+        : null;
+  return { ehAmazon, depositoId, canalMarketplace };
 }
 
 export function useProdutoDoPedido(db: Firestore, produtoUid: string | null) {

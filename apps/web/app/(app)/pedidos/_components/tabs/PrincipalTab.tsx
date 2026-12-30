@@ -67,6 +67,12 @@ export interface PrincipalTabProps {
    */
   observacoesDisabled?: boolean;
   podeVincularItemTikTok?: boolean;
+  /**
+   * The saved pedido has no cliente and still accepts one past the estado lock
+   * (`disabled`). The channel half of the decision — never on a marketplace
+   * pedido, whose importer owns the cliente — is taken here.
+   */
+  podeIncluirClienteTardio?: boolean;
   /** Absent in create mode: an unsaved line has nothing to link. */
   pedidoId?: string;
 }
@@ -78,6 +84,7 @@ export function PrincipalTab({
   disabled,
   observacoesDisabled,
   podeVincularItemTikTok,
+  podeIncluirClienteTardio,
   pedidoId,
 }: PrincipalTabProps) {
   const ehSaida = form.watch('ehSaida') ?? true;
@@ -90,7 +97,9 @@ export function PrincipalTab({
   const listaDePrecosOuterRef = form.watch('listaDePrecosOuterRef');
   const integracaoOuterRef = form.watch('integracaoPedidoOuterRef');
 
-  const { ehAmazon, depositoId } = useIntegracaoPedido(db, integracaoOuterRef);
+  const { ehAmazon, depositoId, canalMarketplace } = useIntegracaoPedido(db, integracaoOuterRef);
+  const clienteLiberado =
+    disabled === true && podeIncluirClienteTardio === true && canalMarketplace === false;
 
   const fieldArray = useFieldArray({
     control: form.control,
@@ -305,12 +314,18 @@ export function PrincipalTab({
             value={field.value}
             onChange={field.onChange}
             onBlur={field.onBlur}
-            disabled={disabled}
+            disabled={disabled && !clienteLiberado}
             error={fieldState.error?.message}
             showCustomerLink
           />
         )}
       />
+      {clienteLiberado && (
+        <Text size="xs" c="dimmed">
+          Cliente liberado: este pedido foi salvo sem cliente. Depois de salvo, o campo volta a ser
+          bloqueado.
+        </Text>
+      )}
 
       <Stack gap="xs">
         <Title order={4}>Itens</Title>
