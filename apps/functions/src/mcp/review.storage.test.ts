@@ -428,6 +428,34 @@ it('chooses and links a size chart with no account, no integration permission an
   expect(await review(db, operator, { action: 'get', id: named })).toMatchObject({ id: named });
 });
 
+it('lists the known proposals when one was stored by a newer version of the functions', async () => {
+  const known = randomUUID();
+  const newer = randomUUID();
+  await runTool(db, delegated, 'propor_produto', {
+    requestId: known,
+    sku: 'ROL' + known.slice(0, 8),
+    nome: 'Camisa',
+  });
+  const stored = await mcpRecords.proposals.docRef(db, {}, known).get();
+  const row = JSON.parse(z.string().parse(stored.get('json'))) as Record<string, unknown>;
+  await mcpRecords.proposals.docRef(db, {}, newer).set({
+    uid: operator.uid,
+    updatedAt: Date.now(),
+    json: JSON.stringify({ ...row, id: newer, tool: 'propor_do_futuro' }),
+  });
+  for (const actor of [operator, delegated]) {
+    const listed = z
+      .object({ items: z.array(z.object({ id: z.string() })) })
+      .parse(await review(db, actor, { action: 'list' }));
+    const ids = listed.items.map((item) => item.id);
+    expect(ids).toContain(known);
+    expect(ids).not.toContain(newer);
+  }
+  await expect(review(db, operator, { action: 'get', id: newer })).rejects.toThrow(
+    'Ferramenta desconhecida.',
+  );
+});
+
 it('lets the agent replace its own pending proposal: twin warning, full read-back and a withdrawal that loses every race', async () => {
   const sku = 'DUP' + randomUUID().slice(0, 8);
   const first = randomUUID();

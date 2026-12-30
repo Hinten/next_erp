@@ -14,6 +14,24 @@ const labels: TextosCallable = {
 };
 
 const fields = z.record(z.string(), z.unknown());
+/**
+ * What the agent joined into this proposal: the originals it took the place of, and
+ * every value it had to choose. `proposta: null` is the value already in the ERP.
+ */
+const juncao = z.object({
+  propostas: z.array(
+    z.object({ id: z.string(), tool: z.string(), comentario: z.string().nullish() }),
+  ),
+  decisoes: z.array(
+    z.object({
+      campo: z.string(),
+      opcoes: z.array(z.object({ proposta: z.string().nullable(), valor: z.unknown() })),
+      escolhido: z.unknown(),
+    }),
+  ),
+  motivo: z.string().nullish(),
+});
+export type Juncao = z.infer<typeof juncao>;
 export const proposalSchema = z.object({
   id: z.string().min(1),
   revision: z.number().int(),
@@ -40,6 +58,7 @@ export const proposalSchema = z.object({
   links: z.array(z.string()),
   comment: z.string().nullish(),
   send: fields.nullish(),
+  juncao: juncao.nullish(),
 });
 export type Proposal = z.infer<typeof proposalSchema>;
 export type Target = { scope: 'global' } | { scope: 'product' | 'integration'; id: string };
