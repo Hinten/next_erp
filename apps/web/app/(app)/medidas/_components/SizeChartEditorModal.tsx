@@ -54,6 +54,7 @@ import {
   extractGridTemplates,
   mainAttributeCandidates,
   maxRows as gridMaxRows,
+  measureTypeLabel,
   resolveChartAttributeValue,
 } from '@/lib/mercado-livre/chartSpec';
 import { SizeChartConflictError } from '@/lib/mercado-livre/chartConflict';
@@ -87,11 +88,6 @@ export interface SizeGroupOption {
   nome: string;
   variantes: Array<{ id: string; nome: string }>;
 }
-
-const MEASURE_LABELS: Record<ChartMeasureType, string> = {
-  BODY_MEASURE: 'Medidas do corpo',
-  CLOTHING_MEASURE: 'Medidas da peça',
-};
 
 export interface SizeChartEditorModalProps {
   opened: boolean;
@@ -947,7 +943,7 @@ export function SizeChartEditorModal({
                   onChange={(v) => {
                     setMeasureType(v as ChartMeasureType);
                   }}
-                  data={measureOptions.map((m) => ({ value: m, label: MEASURE_LABELS[m] }))}
+                  data={measureOptions.map((m) => ({ value: m, label: measureTypeLabel(m) }))}
                   disabled={sent}
                 />
               </div>

@@ -12,6 +12,7 @@ import {
   parseRef,
   integracaoTipoSchema,
   nowMicros,
+  pedidoCriadoNoErp,
   travarInclusaoProduto,
   type EstadoPedido,
   type Pagamento,
@@ -546,14 +547,14 @@ export async function reconcilePedidoFromPagamento(
  *     must stay there: ML's advance guards only move a pedido FROM
  *     `emProcessamento`, so reconciling it off that estado strands it (#703
  *     blocker 1);
- *  2. the pedido's channel is NOT a marketplace ({@link canalDecideOEstado}).
+ *  2. the pedido was not imported from a marketplace ({@link canalDecideOEstado}).
  *     Gate 1 alone leaves the other half of the same hazard open: the ML
  *     payments topic stores an `aprovado` pagamento on a pedido still in
  *     `carrinho`/`escolhendoFormaDePagamento` and advances nothing until
  *     `podeAvancarParaPago` holds (#791). An item edit in that window would
  *     jump the pedido straight to `pago` past those prerequisites — and `pago`
  *     authorizes dispatch and NF-e, and leaves the ML pre-payment ladder for
- *     good. A marketplace pedido's estado is the channel's ladder, not the
+ *     good. An imported pedido's estado is the channel's ladder, not the
  *     payment sum (#703's verdict), so this path leaves it alone entirely.
  *
  * The pagamento path never sets the flag, so its behaviour is unchanged — it
@@ -591,15 +592,22 @@ export async function reconcilePedidoEstado(
 }
 
 /**
- * Whether the pedido's sales channel owns its `estado` — i.e. it is NOT one of
- * the three known non-marketplace integração tipos (`nenhuma`, `whatsapp`,
- * `balcao`). Reads the integração inside the caller's transaction.
+ * Whether the pedido's sales channel owns its `estado`: it was not created in the
+ * ERP, and its integração is NOT one of the three known non-marketplace tipos
+ * (`nenhuma`, `whatsapp`, `balcao`). Reads the integração inside the caller's
+ * transaction.
  *
- * The discriminator is the referenced integração's `tipo`, never the ref's
- * presence: the pedido form REQUIRES `integracaoPedidoOuterRef` on a manual
- * sale too (`apps/mercado-livre/CLAUDE.md`), and `lastMarketplaceUpdate` is
- * blind to every ML pedido the legacy importer wrote (#703's verdict comment).
- * `tipo` is the same numeric wire enum in the legacy corpus.
+ * Two questions, in this order:
+ *
+ *  1. `pedidoCriadoNoErp` — no importer ever updates a pedido created here, so the
+ *     ERP owns its estado WHATEVER the channel. The pedido form REQUIRES
+ *     `integracaoPedidoOuterRef` on a manual sale too, and operators do pick a
+ *     marketplace there (VEN-000107, on a Loja Integrada channel, was refused a
+ *     payment link when the tipo alone decided).
+ *  2. Otherwise the referenced integração's `tipo`, never the ref's presence and
+ *     never `lastMarketplaceUpdate` alone, which is blind to every ML pedido the
+ *     legacy importer wrote (#703's verdict comment). `tipo` is the same numeric
+ *     wire enum in the legacy corpus.
  *
  * Fails CLOSED — answers "the channel decides" — whenever it cannot tell: an
  * integração that no longer exists, or a `tipo` outside the enum. The cost of
@@ -622,6 +630,13 @@ export async function canalDecideOEstado(
   db: FirebaseAdminFirestore,
   pedidoSnap: DocumentSnapshot,
 ): Promise<boolean> {
+  const criadoNoErp = pedidoCriadoNoErp({
+    numero: pedidoSnap.get('numero'),
+    lastMarketplaceUpdate: pedidoSnap.get('lastMarketplaceUpdate'),
+    marketplace: pedidoSnap.get('marketplace'),
+  });
+  if (criadoNoErp) return false;
+
   const ref: unknown = pedidoSnap.get('integracaoPedidoOuterRef');
   const integracaoId = typeof ref === 'string' ? idFromRef(ref) : '';
   if (integracaoId === '') return false;

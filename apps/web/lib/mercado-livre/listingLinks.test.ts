@@ -10,6 +10,7 @@ import {
   publishSummary,
   isStockLatched,
   listingModel,
+  mlStatusLabel,
   listingPermalink,
   membroParaLink,
   parseEstado,
@@ -45,6 +46,14 @@ describe('parseEstado / estadoLabel', () => {
     expect(parseEstado('zz')).toBeNull();
     expect(estadoLabel('zz')).toBe('zz');
     expect(estadoLabel(null)).toBe('Desconhecido');
+  });
+});
+
+describe('mlStatusLabel', () => {
+  it('labels a known status and keeps an unknown one', () => {
+    expect(mlStatusLabel('paused')).toBe('Pausado');
+    expect(mlStatusLabel('payment_required')).toBe('payment_required');
+    expect(mlStatusLabel('constructor')).toBe('constructor');
   });
 });
 

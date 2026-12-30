@@ -19,6 +19,8 @@ export interface DirecaoConfig {
   newButtonLabel: string;
   docLabel: string;
   savedToast: string;
+  /** Link from a cliente to this list filtered to them. */
+  verPedidosClienteLabel: string;
 }
 
 export const DIRECAO: Record<Direcao, DirecaoConfig> = {
@@ -33,6 +35,7 @@ export const DIRECAO: Record<Direcao, DirecaoConfig> = {
     newButtonLabel: 'Novo pedido',
     docLabel: 'Pedido',
     savedToast: 'Pedido salvo.',
+    verPedidosClienteLabel: 'Ver pedidos do cliente',
   },
   entrada: {
     ehSaida: false,
@@ -45,6 +48,7 @@ export const DIRECAO: Record<Direcao, DirecaoConfig> = {
     newButtonLabel: 'Nova entrada',
     docLabel: 'Entrada',
     savedToast: 'Entrada salva.',
+    verPedidosClienteLabel: 'Ver devoluções do cliente',
   },
 };
 

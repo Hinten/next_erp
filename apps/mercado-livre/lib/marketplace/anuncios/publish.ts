@@ -85,6 +85,7 @@ import {
   resolveListingModel,
   resolveSkuPaiAtributo,
 } from './publishCore';
+import { vincularVariacoesVivas } from './combinacoesVivas';
 import { garantirMembroUnico } from './upSoleMemberWrite';
 import {
   type FormaDoAnuncio,
@@ -100,6 +101,7 @@ import {
   enviarDadosFiscais,
   registradoFiscal,
 } from './dadosFiscais';
+import { idDaVariacao } from './variacoesFantasma';
 import { quantidadeParaEnvio } from '../estoque/bulkEstoquePlan';
 import { readListaDePrecos } from './listaDePrecosCache';
 import {
@@ -544,7 +546,9 @@ export async function publishProduto(deps: PublishDeps, produtoId: string): Prom
       produto: toPublishProduto(child.id, child.data, DIMENSOES_KIT_INDEFINIDAS),
       variacoesUid: child.data.variacoesUid ?? [],
       availableQuantity: childAvailable,
-      mlVariationId: existingVar?.mlId ?? null,
+      // `idDaVariacao`, not `mlId`: a Flutter-authored link can hold the id as a
+      // string, and reading it as "none" would re-create a variation ML has.
+      mlVariationId: idDaVariacao(existingVar?.raw.id),
       storedCombinations: storedCombinationsOf(existingVar?.raw),
     });
   }
@@ -724,6 +728,25 @@ export async function publishProduto(deps: PublishDeps, produtoId: string): Prom
     ? ((await readListaDePrecos(db, priceListId))?.nome ?? null)
     : null;
 
+  // ---- The live listing (legacy `variations[]` republish only) -----------
+  // ML refuses a change to the combination of a variation that sold, so the ones
+  // it already has keep their own — see `combinacoesVivas.ts`. Read ONCE, and
+  // reused for the price of a variation being added. A listing with no variation
+  // and a first publish read nothing.
+  let itemVivo: MlItem | null = null;
+  let variacoesParaEnviar = variations;
+  if (link?.id && listingModel !== 'user-products' && variations.length > 0) {
+    try {
+      itemVivo = await api.getItem(link.id);
+    } catch (err) {
+      if (err instanceof MercadoLivreError) await stampErrorLinkDoc(err, err.message, 'item');
+      throw err;
+    }
+    const problemas: string[] = [];
+    variacoesParaEnviar = vincularVariacoesVivas(variations, itemVivo, problemas);
+    if (problemas.length > 0) throw new MercadoLivrePublishError(problemas);
+  }
+
   const input = assemblePublishInput({
     produto: pubProduto,
     condicao,
@@ -732,7 +755,7 @@ export async function publishProduto(deps: PublishDeps, produtoId: string): Prom
     priceListNome,
     availableQuantity,
     pictures,
-    variations,
+    variations: variacoesParaEnviar,
     grupos,
     link,
     linkDocId,
@@ -780,13 +803,10 @@ export async function publishProduto(deps: PublishDeps, produtoId: string): Prom
       item = family.items[0]!;
     } else {
       // A republish never changes a price, but a variation being ADDED to a live
-      // listing needs one: it takes the listing's own, read here. No variation
-      // added, no read.
+      // listing needs one: it takes the listing's own, off the live read above.
       const precisaDoPrecoVivo =
         input.isUpdate && (input.variations ?? []).some((v) => v.mlVariationId == null);
-      const precoDoAnuncio = precisaDoPrecoVivo
-        ? precoVivoDoAnuncio(await api.getItem(link!.id!))
-        : null;
+      const precoDoAnuncio = precisaDoPrecoVivo && itemVivo ? precoVivoDoAnuncio(itemVivo) : null;
       if (precisaDoPrecoVivo && precoDoAnuncio == null) {
         throw new MercadoLivrePublishError([
           'O Mercado Livre não informou o preço atual do anúncio, necessário para incluir a nova variação. Tente novamente.',

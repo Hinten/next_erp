@@ -30,6 +30,7 @@ export {
   RETENCAO_ENVIO_PRECO_ML_DIAS,
   RETENCAO_ENVIO_PRECO_SHOPEE_DIAS,
   RETENCAO_FEED_AMAZON_DIAS,
+  RETENCAO_HISTORICO_OPERACAO_ANOS,
   RETENCAO_HISTORICO_PEDIDO_ANOS,
   RETENCAO_HISTORICO_PRODUTO_DIAS,
   RETENCAO_VINCULO_WHATSAPP_DIAS,
@@ -164,6 +165,7 @@ export {
 } from './valorMascarado';
 
 export {
+  ENDERECO_SEM_CLIENTE_ID,
   endereco,
   enderecoSchema,
   enderecoMeta,
@@ -1320,6 +1322,11 @@ export {
 } from './operacao';
 
 export {
+  historicoModificacaoOperacao,
+  historicoModificacaoOperacaoMeta,
+} from './operacaoHistoricoModificacoes';
+
+export {
   motivoIncidente,
   motivoIncidenteSchema,
   motivoIncidenteMeta,
@@ -2233,6 +2240,14 @@ export {
   type TipoOfertaPrecoAmazon,
 } from './precoAmazon';
 
+// How one issue of Amazon reads: its level, and whether it is about our store. The price push and the
+// listing editor (`./amazon-ficha`) decide with the same words. Not a collection.
+export {
+  CATEGORIAS_ISSUE_PRECO_AMAZON,
+  issueDeOutraLojaAmazon,
+  nivelDaIssueAmazon,
+} from './issueAmazon';
+
 // The Amazon listing link's wire contract (step 9): the two link routes' strict bodies, their
 // 200 answer, their own (sixth) closed code set, the motivo slugs and the envelope, and the
 // unbound line's incidente id with its parser. Not a collection: no meta, nothing to register.
@@ -2315,7 +2330,13 @@ export {
   buscaNumeroPedido,
   type BuscaNumeroPedido,
 } from './pedido/buscaNumero';
-export { PEDIDO_NUMERO_WIDTH, formatPedidoNumero } from './pedido/numeroErp';
+export {
+  PEDIDO_NUMERO_WIDTH,
+  ehNumeroPedidoErp,
+  formatPedidoNumero,
+  pedidoCriadoNoErp,
+  type OrigemPedidoInput,
+} from './pedido/numeroErp';
 export * from './relatorios/filtros';
 export * from './relatorios/consulta';
 export * from './relatorios/maisVendidos';

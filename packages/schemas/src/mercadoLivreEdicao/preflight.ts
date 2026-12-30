@@ -132,6 +132,14 @@ export const mlPreflightSchema = z.strictObject({
       tabMediId: mlDocumentId,
       chartIndex: z.number().int().min(0).max(200),
     }),
+    // `termo` suggests, `categoria` opens one node, neither lists the roots.
+    z
+      .strictObject({
+        tipo: z.literal('categorias'),
+        termo: z.string().trim().min(2).max(120).nullable(),
+        categoria: mlCategory.nullable(),
+      })
+      .refine((q) => !(q.termo && q.categoria)),
   ]),
 });
 export type MlPreflight = z.infer<typeof mlPreflightSchema>;
@@ -158,12 +166,29 @@ export const mlCategoryFacts = categoriaAtributosSchema.extend({
   category_id: mlCategory,
   dominio: z.string().nullable(),
   usaGuia: z.boolean(),
+  /** Names root-first, the category last. Absent from an older backend. */
+  caminho: z.array(z.string()).nullish(),
+});
+/** Categories offered to a `categorias` query: suggestions, roots or direct children. */
+export const mlCategoryNavigation = z.object({
+  /** The opened node's own path; null for suggestions and roots. */
+  caminho: z.array(z.string()).nullable(),
+  itens: z.array(
+    z.object({
+      category_id: mlCategory,
+      nome: z.string().nullable(),
+      caminho: z.array(z.string()).nullable(),
+      /** Null ⇒ not known at this level. Only a leaf takes a listing. */
+      leaf: z.boolean().nullable(),
+    }),
+  ),
 });
 export const mlPreflightResult = z.object({
   sellerId: z.number().int().positive(),
   modeloUP: z.boolean(),
   uptin: mlUptinPreview.nullish(),
   categorias: z.array(mlCategoryFacts).nullish(),
+  navegacao: mlCategoryNavigation.nullish(),
   guiasVinculo: z
     .array(z.object({ guia: mlSizeChartWriteSchema, versao: z.string().regex(/^[0-9a-f]{64}$/) }))
     .max(10)

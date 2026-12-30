@@ -31,13 +31,15 @@ import {
   mlAttrInput,
   findChartRow,
   type MlPreflight,
-  type MlPreflightResult,
+  type AttrRow,
   type AttrWire,
 } from '@delfrance/schemas/mercado-livre';
 import { produtoMercadoLivreLinkCollection } from '@delfrance/data/admin/collections';
 import { McpError, type Tool, type ToolContext } from './types';
 import { edit, see, productFamily, readTable, verifiedAccount } from './mlCommon';
+import { canEdit, categoryView, productSource, type Category } from './mlCategories';
 import { sameUptinTarget } from './mlUptin';
+import { Problems } from './problems';
 
 const target = z.strictObject({
   integracaoId: mlDocumentId,
@@ -55,7 +57,6 @@ const propose = target.extend({
   attributes: z.array(mlAttrInput).max(64).optional(),
 });
 type Audit = z.infer<typeof audit>;
-type Category = NonNullable<MlPreflightResult['categorias']>[number];
 
 export function listingRead(
   name: string,
@@ -93,42 +94,66 @@ export function listingRead(
   return undefined;
 }
 
+/** The row one change saves, or why it is refused. */
+function attributeRow(
+  attr: Category['atributos'][number],
+  c: z.infer<typeof mlAttrInput>,
+): AttrRow | string {
+  if (c.value_id === '-1') return naRow(attr.id);
+  const name = c.value_name ?? null;
+  const kind = widgetKind(attr);
+  if (kind === 'select' || kind === 'multiselect' || c.value_id) {
+    const selected = c.value_id ?? name;
+    return selectOptions(attr).some((o) => o.value === selected)
+      ? rowFromSelect(attr, selected)
+      : 'Opção inválida em ' + attr.id + '. Use em value_id o id de uma das opções da categoria.';
+  }
+  if (!name || (attr.valueMaxLength != null && name.length > attr.valueMaxLength))
+    return 'Valor inválido em ' + attr.id;
+  if ((kind === 'number_unit' || attr.valueType === 'number') && !/^\d+(?:[.,]\d+)?$/.test(name))
+    return (
+      'Número inválido em ' +
+      attr.id +
+      (kind === 'number_unit'
+        ? '. Envie só o número em value_name e a unidade em unit_id, ou o id de uma opção em value_id.'
+        : '. Envie só o número em value_name.')
+    );
+  if (
+    kind === 'number_unit'
+      ? !unitOptions(attr).some((u) => u.value === c.unit_id)
+      : c.unit_id != null
+  )
+    return 'Unidade inválida em ' + attr.id;
+  return { id: c.id, value_name: name, value_id: null, unit_id: c.unit_id ?? null };
+}
+/** Refuses with every wrong attribute at once, so the agent fixes them in one go. */
 export function applyAttributes(
   existing: AttrWire[] | null,
   changes: z.infer<typeof mlAttrInput>[],
   metadata: Category,
 ) {
+  const problems = new Problems();
   const ids = new Set<string>();
-  const attrs = changes.map((c) => {
+  const attrs: Category['atributos'] = [];
+  const rows: AttrRow[] = [];
+  for (const c of changes) {
     const attr = metadata.atributos.find((a) => a.id === c.id);
-    if (ids.has(c.id) || !attr || attr.readOnly || widgetKind(attr) === 'unsupported')
-      throw new McpError('Atributo repetido ou não editável nesta categoria: ' + c.id);
-    ids.add(c.id);
-    return attr;
-  });
-  const rows = changes.map((c, i) => {
-    const attr = attrs[i]!;
-    if (c.value_id === '-1') return naRow(attr.id);
-    const name = c.value_name ?? null;
-    const kind = widgetKind(attr);
-    if (kind === 'select' || kind === 'multiselect' || c.value_id) {
-      const selected = c.value_id ?? name;
-      if (!selectOptions(attr).some((o) => o.value === selected))
-        throw new McpError('Opção inválida em ' + attr.id);
-      return rowFromSelect(attr, selected);
+    const source = productSource(c.id);
+    if (ids.has(c.id)) problems.add('Atributo repetido: ' + c.id);
+    else if (source) problems.add('Não envie ' + c.id + ' no anúncio. ' + source);
+    else if (!attr || !canEdit(attr))
+      problems.add('Atributo não editável nesta categoria: ' + c.id);
+    else {
+      const row = attributeRow(attr, c);
+      if (typeof row === 'string') problems.add(row);
+      else {
+        attrs.push(attr);
+        rows.push(row);
+      }
     }
-    if (!name || (attr.valueMaxLength != null && name.length > attr.valueMaxLength))
-      throw new McpError('Valor inválido em ' + attr.id);
-    if ((kind === 'number_unit' || attr.valueType === 'number') && !/^\d+(?:[.,]\d+)?$/.test(name))
-      throw new McpError('Número inválido em ' + attr.id);
-    if (
-      kind === 'number_unit'
-        ? !unitOptions(attr).some((u) => u.value === c.unit_id)
-        : c.unit_id != null
-    )
-      throw new McpError('Unidade inválida em ' + attr.id);
-    return { id: c.id, value_name: name, value_id: null, unit_id: c.unit_id ?? null };
-  });
+    ids.add(c.id);
+  }
+  problems.done();
   // Only the explicitly edited rows participate. Keep values unknown to this version intact.
   return attributesForSave(attrs, rows, existing);
 }
@@ -220,14 +245,21 @@ async function readListings(ctx: ToolContext, r: Audit, diagnose: boolean) {
       ...(diagnose
         ? {
             consulta: remote ? 'Mercado Livre e ERP' : 'Apenas ERP',
-            categorias: remote?.categorias ?? [],
+            categorias: (remote?.categorias ?? []).map(categoryView),
           }
         : {}),
     },
     links: ['/produtos/' + r.produtoId],
-    warnings: diagnose
-      ? ['Diagnóstico sem publicação. A validação final ocorre no envio pelo ERP.']
-      : [],
+    warnings: [
+      ...(diagnose
+        ? ['Diagnóstico sem publicação. A validação final ocorre no envio pelo ERP.']
+        : []),
+      ...(anuncios.length
+        ? []
+        : [
+            'Este produto não tem anúncio nesta conta. Para criar um, escolha a categoria com buscar_categorias_ml e use propor_anuncio com novo = true.',
+          ]),
+    ],
   };
 }
 
@@ -235,7 +267,8 @@ export const listingTools: Record<string, Tool> = {
   consultar_anuncios: {
     kind: 'read',
     permissions: see,
-    description: 'Consulte os dados e diagnósticos locais dos anúncios de um produto e conta.',
+    description:
+      'Consulte os dados e diagnósticos locais dos anúncios de um produto e conta, sem perguntar ao Mercado Livre. Para revisar atributos e pendências, use auditar_anuncios.',
     schema: target,
     run: (ctx, raw) => readListings(ctx, { ...target.parse(raw), online: false }, false),
   },
@@ -243,7 +276,7 @@ export const listingTools: Record<string, Tool> = {
     kind: 'read',
     permissions: see,
     description:
-      'Revise até dez anúncios e cinquenta itens por família, atributos de categoria e elegibilidade UPtin de anúncios legados. Sem gravações em anúncios.',
+      'Revise até dez anúncios e cinquenta itens por família: pendências, atributos da categoria e elegibilidade UPtin de anúncios legados. Leia antes de propor_anuncio. Sem gravações em anúncios.',
     schema: audit,
     run: (ctx, raw) => readListings(ctx, audit.parse(raw), true),
   },
@@ -251,7 +284,7 @@ export const listingTools: Record<string, Tool> = {
     kind: 'proposal',
     permissions: edit,
     description:
-      'Proponha uma correção em um link exato ou prepare um novo rascunho (novo=true). Sem publicação, exclusão ou alterações em estoque e preços.',
+      'Proponha uma correção em um link exato ou prepare um novo rascunho (novo=true), com a categoria e os atributos de buscar_categorias_ml. Sem publicação, exclusão ou alterações em estoque e preços.',
     schema: propose,
     async run(ctx, raw) {
       const r = propose.parse(raw);
@@ -307,9 +340,14 @@ export const listingTools: Record<string, Tool> = {
       const edited = toPatchValues(values);
       const category = remote.categorias?.find((c) => c.category_id === values.category_id);
       if (r.category_id && !category?.leaf)
-        throw new McpError('Escolha uma categoria final do Mercado Livre.');
+        throw new McpError(
+          'Escolha uma categoria final do Mercado Livre com buscar_categorias_ml.',
+        );
       if (r.attributes) {
-        if (!category?.leaf) throw new McpError('Faltam metadados para alterar atributos.');
+        if (!category?.leaf)
+          throw new McpError(
+            'Os atributos dependem de uma categoria final. Escolha uma com buscar_categorias_ml e envie category_id.',
+          );
         edited.attributes = applyAttributes(base.attributes, r.attributes, category);
       }
       const patch: Record<string, unknown> = {};

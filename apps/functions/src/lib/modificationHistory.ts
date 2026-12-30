@@ -13,10 +13,10 @@ import { resolveUsuarioOuterRef } from './authContext';
  * OWNING ROOT document.
  *
  * The root is INJECTED ({@link ModificationHistoryRoot}), so one implementation
- * serves `produtos/{produtoId}/historicoDeModificacoes` and
- * `pedidos/{pedidoId}/historicoDeModificacoes`; a source's `resolve()` decides
- * WHICH root document a given event belongs to, and whether the event came from
- * the root document itself or one of its covered subcollections.
+ * serves the `historicoDeModificacoes` of `produtos`, `pedidos` and `operacao`; a
+ * source's `resolve()` decides WHICH root document a given event belongs to, and
+ * whether the event came from the root document itself or one of its covered
+ * subcollections.
  *
  * The concrete roots live in `./historyRoots`, not here — the same split as
  * `cascadeCaroGenerico.ts` (generic) vs `../cascades/caroGenericoTriggers.ts`
