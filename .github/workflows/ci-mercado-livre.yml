@@ -66,8 +66,9 @@ name: CI — Mercado Livre (Firestore emulator)
 #     on Enterprise a missing index does not throw — it silently full-scans and
 #     bills the scan. That is guard C/D in
 #     packages/data/src/admin/notifications/notificationGuardrails.test.ts. The
-#     staging job observes READINESS for exactly two queries — the #1200 audit's
-#     collection-group walk and open-avisos read — and through a PIPELINE proxy
+#     staging job observes READINESS for exactly three queries — the #1200
+#     audit's collection-group walk and open-avisos read, and the price job's
+#     anchors page (precoPlan.staging.test.ts) — and through a PIPELINE proxy
 #     (Enterprise refuses classic explain): a proxy PASS proves the index is
 #     READY and serves the predicate, not the classic query's own plan.
 #   - The Cloud Tasks SCHEDULING DELAY. `scheduleDelaySeconds` is ignored by the

@@ -304,6 +304,12 @@ export const fetchPrecoPage: FetchPrecoPage = async (db, args) => {
   // per #705. The field mask keeps the page light (produtos docs carry heavy
   // media arrays).
   //
+  // Measured on staging (2026-12-30, `precoPlan.staging.test.ts`): the index is
+  // bounded on `paiId [null]` only, so every page scans the index entry of
+  // every ROOT produto and tests the conta on each. That is cheap (entries are
+  // billed by bytes) and was left alone; the documents a page fetches are its
+  // own, and that suite reds if either stops being true.
+  //
   // ⚠️ No `publicado == true`: see the module docblock's "Discovery scope".
   // `integracoesComProduto` already carries the live-listing question, in real
   // time; `publicado` is a catalogue flag, and gating on it was #804's class 1.

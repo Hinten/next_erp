@@ -1,24 +1,37 @@
 /**
- * What ONE page of the price job's anchors query reads, measured on the real
- * staging Firestore (Enterprise).
+ * What ONE page of the price job's anchors query reads, on the real staging
+ * Firestore (Enterprise) — a guard over the plan measured on 2026-12-30.
  *
- * The question (2026-12-29 cost review): the query is `paiId == null` +
- * `integracoesComProduto array-contains <conta>`, ordered by document id, in
- * pages of 25. It rides `produtos(paiId ASC, integracoesComProduto ASC,
- * __name__ ASC)`. If the planner can only bound that index on `paiId` — the
- * array term a filter on each entry, the id order a sort — then EVERY page
- * reads every root produto of the project, and a job of N anchors reads
- * N / 25 × (all roots). The stock gate (`scripts/check-stock-indexes.mjs`)
- * asserts the `paiId [null]` bound and nothing about the conta, so it cannot
- * tell the two apart.
+ * The query is `paiId == null` + `integracoesComProduto array-contains <conta>`,
+ * ordered by document id, in pages of 25 (`consultaDeAncoras`; Shopee's
+ * `lerPaginaDeFamiliasDePreco` has the same shape). What the planner does with
+ * it today, and what this suite pins:
  *
- * This suite can: it seeds root produtos for a conta of its own, interleaved in
- * id order with as many neighbours that lack the conta, and holds the
- * plan's read counters against a ceiling a page that only reads its own rows
- * stays under and every other plan exceeds.
+ *  1. It bounds the index on `paiId [null]` ONLY. The conta is a filter applied
+ *     to each index entry, so every page scans the entry of every ROOT produto
+ *     of the project — never a variation child's.
+ *  2. The conta is tested on the INDEX ENTRY, before any document is fetched:
+ *     no page reads the document of a produto that lacks the conta.
+ *  3. A page WITH a cursor seeks by key and stops at its limit: it fetches its
+ *     own documents and no more.
+ *  4. The page WITHOUT a cursor may sort instead: it then fetches the document
+ *     of every anchor of the conta to return one page. Once per job.
+ *
+ * (1) is a rescan, and it is deliberately left alone. Index entries are billed
+ * by BYTES — a plan's read units were `documents + ceil(index bytes / 4 KiB)`
+ * on all three plans measured (59 entries + 9 documents = 12 units) — so in
+ * production it is a few hundred units per page, a few cents per full send. A
+ * `CONTAINS` index was not worth its build and two deploys, and #705 had
+ * already seen the planner prefer the ASC form with both declared.
+ *
+ * What would be expensive is losing (1), (2) or (3): a scan that also walks the
+ * variation children (several per root produto), or a page
+ * that fetches documents it then discards — produto documents are large, and a
+ * document is billed whole. Each ceiling below is one of those, and the seed
+ * makes each failing plan read provably past it.
  *
  * Mock data only, under a per-run `e2e-` prefix, removed in `afterAll`; a
- * crashed run's leftovers are reclaimed by the next run.
+ * crashed run's leftovers are reclaimed by a later run.
  */
 import { randomBytes } from 'node:crypto';
 import type { Firestore } from 'firebase-admin/firestore';
@@ -41,10 +54,15 @@ const X = `${RUN}-x`;
 /** The neighbours' conta. */
 const VIZINHA = `${RUN}-w`;
 /**
- * Carried by EVERY produto this suite seeds, in every run: the handle the stale
- * sweep finds a crashed run's leftovers by, through the very query under test.
+ * Carried by EVERY root produto this suite seeds, in every run: the handle the
+ * stale sweep finds a crashed run's roots by, through the very query under test.
  */
 const MARCA_DA_SUITE = `${PREFIXO_DA_SUITE}suite`;
+/**
+ * `paiId` of EVERY variation child this suite seeds, in every run — a parent
+ * that is never created, and the handle the stale sweep finds the children by.
+ */
+const PAI_DA_SUITE = `${PREFIXO_DA_SUITE}pai`;
 /** A leftover older than this is a crashed run's, never a live one's. */
 const IDADE_SOBRA_MS = 2 * 60 * 60 * 1000;
 const LIMITE_DE_SOBRAS = 200;
@@ -55,6 +73,8 @@ const PAGINA = 3;
 const ANCORAS_DE_X = 3 * PAGINA;
 /** Neighbours seeded per anchor of X, sorted just BEFORE it by id. */
 const VIZINHOS_POR_ANCORA = 1;
+/** Variation children carrying X: what a scan not bounded on `paiId` also walks. */
+const FILHOS_DE_X = 6;
 /**
  * Subtree deletes run this many at a time. One at a time, 27 produtos did not
  * finish inside the 120 s hook limit on staging (2026-12-30): each walk lists
@@ -66,35 +86,41 @@ const LIMITE_DA_LIMPEZA_MS = 240_000;
 
 const id = (i: number) => `${RUN}-${String(i).padStart(3, '0')}`;
 /**
- * Ids in key order: n, X, n, X, … — so a walk in id order that tests the
- * conta on each row passes {@link VIZINHOS_POR_ANCORA} neighbour per anchor.
+ * The ROOT produtos, ids in key order: n, X, n, X, … — so a walk in id order
+ * that tests the conta on each row passes {@link VIZINHOS_POR_ANCORA} neighbour
+ * per anchor.
  */
 const SEMENTE = Array.from({ length: ANCORAS_DE_X * (VIZINHOS_POR_ANCORA + 1) }, (_, i) => ({
   id: id(i),
   conta: i % (VIZINHOS_POR_ANCORA + 1) === VIZINHOS_POR_ANCORA ? X : VIZINHA,
 }));
 const IDS_DE_X = SEMENTE.filter((s) => s.conta === X).map((s) => s.id);
+const IDS_DOS_FILHOS = Array.from({ length: FILHOS_DE_X }, (_, i) => `${RUN}-f${i}`);
+const TODOS_OS_IDS = [...SEMENTE.map((s) => s.id), ...IDS_DOS_FILHOS];
+
+/* ------------------------------- the ceilings ------------------------------ */
 
 /**
- * The most rows a page may read, index entries and documents each: its own
- * rows, plus one for a scan that peeks past its limit.
+ * (1) Index entries a page may scan beyond the project's root produtos: the
+ * seeking page scanned one more than the root count on both measured runs, and
+ * another lane may create a root produto between the count and the plan.
  */
-const LEITURA_MAXIMA = PAGINA + 1;
+const FOLGA_DE_RAIZES = 3;
+/** (3) Documents a page WITH a cursor may fetch: its own, plus one peeked. */
+const DOCUMENTOS_DA_PAGINA_COM_CURSOR = PAGINA + 1;
+/** (2)+(4) Documents the page WITHOUT a cursor may fetch: the conta's anchors. */
+const DOCUMENTOS_DA_PRIMEIRA_PAGINA = ANCORAS_DE_X;
+
+/** The cursor of the page judged for (3): the last anchor of X's FIRST page. */
+const CURSOR = IDS_DE_X[PAGINA - 1]!;
 /**
- * The FEWEST rows any other plan reads on this seed, on at least one of the two
- * pages judged:
- *  - a SORT over the conta's entries reads all of them on the first page;
- *  - a walk in id order that tests the conta per row reads the neighbours too;
- *  - a cursor tested per row re-reads every earlier anchor on the last page;
- *  - a range bounded on `paiId` alone reads every seeded produto (and every
- *    real root produto of the project besides).
+ * The FEWEST documents a page with that cursor fetches under each plan (3)
+ * rules out:
+ *  - a sort (the cursor-less page's plan) fetches every later anchor of X;
+ *  - a walk in id order that fetches each document to test the conta reads the
+ *    neighbours in between, until the page is full.
  */
-const PISO_DAS_FALHAS = Math.min(
-  ANCORAS_DE_X,
-  PAGINA * (VIZINHOS_POR_ANCORA + 1),
-  ANCORAS_DE_X - PAGINA,
-  SEMENTE.length,
-);
+const PISO_COM_CURSOR = Math.min(ANCORAS_DE_X - PAGINA, PAGINA * (VIZINHOS_POR_ANCORA + 1));
 
 function relatar(linha: string): void {
   process.stdout.write(`${linha}\n`);
@@ -128,18 +154,34 @@ async function explainProxy(
   };
 }
 
+/** How many ROOT produtos the project holds right now (an aggregation, no documents). */
+async function contarRaizes(db: Firestore): Promise<number> {
+  const snap = await produtoCollection.ref(db, {}).where('paiId', '==', null).count().get();
+  return snap.data().count;
+}
+
 async function semear(db: Firestore): Promise<void> {
   const writer = db.bulkWriter();
+  // RAW, through the handle's `docRef`: only the fields the query reads. `nome`
+  // is the id, so it carries the `e2e-` prefix too: the web e2e lanes' stale
+  // sweep finds leaked produtos by their `nome`.
   for (const { id: produtoId, conta } of SEMENTE) {
-    // RAW, through the handle's `docRef`: only the fields the query reads.
     void writer.set(produtoCollection.docRef(db, {}, produtoId), {
-      // The id, so the name carries the `e2e-` prefix too: the web e2e lanes'
-      // stale sweep finds leaked produtos by their `nome`.
       nome: produtoId,
       paiId: null,
       publicado: false,
       precos: {},
       integracoesComProduto: [conta, MARCA_DA_SUITE],
+    });
+  }
+  for (const produtoId of IDS_DOS_FILHOS) {
+    void writer.set(produtoCollection.docRef(db, {}, produtoId), {
+      nome: produtoId,
+      paiId: PAI_DA_SUITE,
+      publicado: false,
+      precos: {},
+      // The conta under test: only `paiId` keeps a child out of X's pages.
+      integracoesComProduto: [X],
     });
   }
   await writer.close();
@@ -163,7 +205,7 @@ async function apagar(db: Firestore, ids: readonly string[]): Promise<void> {
 
 async function sobrasDaRodada(db: Firestore): Promise<string[]> {
   const porProduto = await Promise.all(
-    SEMENTE.map(async ({ id: produtoId }) => {
+    TODOS_OS_IDS.map(async (produtoId) => {
       const restos: string[] = [];
       const ref = produtoCollection.docRef(db, {}, produtoId);
       if ((await ref.get()).exists) restos.push(ref.path);
@@ -177,22 +219,29 @@ async function sobrasDaRodada(db: Firestore): Promise<string[]> {
 }
 
 /**
- * Reclaim what a crashed run left: every suite produto older than two hours.
+ * Reclaim what a crashed run left: every suite produto older than two hours —
+ * the roots through their marker, the children through their `paiId`.
  * Returns how many it deleted, and how many younger ones of OTHER runs it saw
  * and left alone (a run in progress, or a leak not yet old enough).
  */
 async function varrerSobrasAntigas(db: Firestore): Promise<{ apagados: number; vistos: number }> {
-  const snap = await consultaDeAncorasSemProjecao(db, {
+  const raizes = await consultaDeAncorasSemProjecao(db, {
     integracaoId: MARCA_DA_SUITE,
     pageLimit: LIMITE_DE_SOBRAS,
     afterAnchorId: null,
   })
     .select()
     .get();
+  const filhos = await produtoCollection
+    .ref(db, {})
+    .where('paiId', '==', PAI_DA_SUITE)
+    .select()
+    .limit(LIMITE_DE_SOBRAS)
+    .get();
   const limite = Date.now() - IDADE_SOBRA_MS;
   // Only an id of this suite: the marker on any other produto would be a bug
   // somewhere, never a reason to delete a real produto on a shared project.
-  const daSuite = snap.docs.filter((d) => d.id.startsWith(PREFIXO_DA_SUITE));
+  const daSuite = [...raizes.docs, ...filhos.docs].filter((d) => d.id.startsWith(PREFIXO_DA_SUITE));
   const velhos = daSuite.filter((d) => d.createTime.toMillis() < limite).map((d) => d.id);
   await apagar(db, velhos);
   return { apagados: velhos.length, vistos: daSuite.length - velhos.length };
@@ -211,40 +260,56 @@ describe.skipIf(!STAGING)('the price job’s anchors page on the real staging Fi
         'younger produto(s) of other runs',
     );
     await semear(db);
-    relatar(`[staging] run ${RUN} seeded ${SEMENTE.length} root produtos (${ANCORAS_DE_X} of X)`);
+    relatar(
+      `[staging] run ${RUN} seeded ${SEMENTE.length} root produtos (${ANCORAS_DE_X} of X) and ` +
+        `${FILHOS_DE_X} variation children of X`,
+    );
     // POSITIVE existence: a mis-targeted database would make an empty page pass.
     expect((await produtoCollection.docRef(db, {}, IDS_DE_X[0]!).get()).exists).toBe(true);
+    expect((await produtoCollection.docRef(db, {}, IDS_DOS_FILHOS[0]!).get()).exists).toBe(true);
   });
 
   afterAll(async () => {
     if (db == null) return;
-    const todos = SEMENTE.map((s) => s.id);
-    await apagar(db, todos);
+    await apagar(db, TODOS_OS_IDS);
     let restos = await sobrasDaRodada(db);
     if (restos.length > 0) {
       // A deployed trigger can still be landing (a late history row); one more pass.
       await new Promise((r) => setTimeout(r, 3_000));
-      await apagar(db, todos);
+      await apagar(db, TODOS_OS_IDS);
       restos = await sobrasDaRodada(db);
     }
     expect(restos, `staging cleanup left documents behind under ${RUN}`).toEqual([]);
   }, LIMITE_DA_LIMPEZA_MS);
 
-  it('PLAN — a page of anchors reads its own rows, not the root produtos of every conta', async () => {
-    // Anti-vacuity: a ceiling at or above what a failure reads proves nothing.
+  it('PLAN — a page of anchors scans root produtos only, and fetches no document it discards', async () => {
+    // Anti-vacuity: a ceiling at or above what a failing plan reads proves nothing.
     expect(
-      LEITURA_MAXIMA,
-      'the read ceiling must sit below what a sort, a per-row conta test, a per-row cursor or a ' +
-        'paiId-only range reads on this seed — re-derive it after changing the seed',
-    ).toBeLessThan(PISO_DAS_FALHAS);
+      FOLGA_DE_RAIZES,
+      '(1) a scan not bounded on paiId must read past the root count by more than the slack — ' +
+        'seed more children than the slack',
+    ).toBeLessThan(FILHOS_DE_X);
+    expect(
+      DOCUMENTOS_DA_PRIMEIRA_PAGINA,
+      '(2) a plan that fetches root documents before testing the conta must read past the ' +
+        'first-page ceiling — seed more neighbours',
+    ).toBeLessThan(SEMENTE.length);
+    expect(
+      DOCUMENTOS_DA_PAGINA_COM_CURSOR,
+      '(3) a sort, or a per-document conta test, must read past the cursor-page ceiling — ' +
+        're-derive it after changing the seed',
+    ).toBeLessThan(PISO_COM_CURSOR);
 
-    const julgarPagina = async (
+    const raizesAntes = await contarRaizes(db);
+
+    const lerPagina = async (
       rotulo: string,
       afterAnchorId: string | null,
       esperado: readonly string[],
-    ): Promise<string[]> => {
+    ): Promise<{ rotulo: string; indice: number | null; documentos: number | null }> => {
       const pagina = { integracaoId: X, pageLimit: PAGINA, afterAnchorId };
-      // The production query's own page, derived from the seed.
+      // The production query's own page, derived from the seed: X's anchors in
+      // id order — no neighbour, and no variation child although each carries X.
       const producao = (await consultaDeAncoras(db, pagina).get()).docs.map((d) => d.id);
       expect(producao, `the production query’s ${rotulo}`).toEqual(esperado);
 
@@ -259,38 +324,48 @@ describe.skipIf(!STAGING)('the price job’s anchors page on the real staging Fi
 
       const contadores = contadoresDoCabecalho(plano!);
       const indice = contadores['index row scanned'] ?? null;
-      const entidades = contadores['entity row scanned'] ?? null;
+      const documentos = contadores['entity row scanned'] ?? null;
       relatar(
         `[staging] anchors, ${rotulo}: index rows scanned ${indice ?? '?'}, entity rows scanned ` +
-          `${entidades ?? '?'}, read units ${contadores['read units'] ?? '?'} — ceiling ` +
-          `${LEITURA_MAXIMA}, a failing plan reads at least ${PISO_DAS_FALHAS}`,
+          `${documentos ?? '?'}, read units ${contadores['read units'] ?? '?'}`,
       );
-
-      const motivos: string[] = [];
-      // No counter is no proof: a plan that prints neither must not pass.
-      if (indice == null && entidades == null) motivos.push(`${rotulo} — NO_READ_COUNTER`);
-      if (indice != null && indice > LEITURA_MAXIMA) {
-        motivos.push(`${rotulo} — INDEX_ROWS ${indice} > ${LEITURA_MAXIMA}`);
-      }
-      if (entidades != null && entidades > LEITURA_MAXIMA) {
-        motivos.push(`${rotulo} — ENTITY_ROWS ${entidades} > ${LEITURA_MAXIMA}`);
-      }
-      return motivos;
+      return { rotulo, indice, documentos };
     };
 
-    // The FIRST page and the LAST: a sort costs most on the first (it reads the
-    // conta's every entry before its limit), a cursor tested per row on the last.
-    const motivos = [
-      ...(await julgarPagina('first page', null, IDS_DE_X.slice(0, PAGINA))),
-      ...(await julgarPagina(
-        'last page',
-        IDS_DE_X[ANCORAS_DE_X - PAGINA - 1]!,
-        IDS_DE_X.slice(-PAGINA),
-      )),
-    ];
+    const primeira = await lerPagina('first page', null, IDS_DE_X.slice(0, PAGINA));
+    const comCursor = await lerPagina('second page', CURSOR, IDS_DE_X.slice(PAGINA, 2 * PAGINA));
+
+    // The larger count: a root created or deleted by another lane meanwhile
+    // moves the ceiling by one, never the verdict (the slack covers it).
+    const raizes = Math.max(raizesAntes, await contarRaizes(db));
+    const tetoDoIndice = raizes + FOLGA_DE_RAIZES;
+    relatar(
+      `[staging] anchors: ${raizes} root produtos — index ceiling ${tetoDoIndice}; a scan that ` +
+        `also walks the seeded children reads at least ${raizes + FILHOS_DE_X}`,
+    );
+
+    const motivos: string[] = [];
+    const julgar = (
+      { rotulo, indice, documentos }: typeof primeira,
+      tetoDeDocumentos: number,
+    ): void => {
+      // No counter is no proof: a plan that omits one must not pass on it.
+      if (indice == null) motivos.push(`${rotulo} — NO_INDEX_COUNTER`);
+      else if (indice > tetoDoIndice) {
+        motivos.push(`${rotulo} — INDEX_ROWS ${indice} > ${tetoDoIndice} (not bounded on paiId)`);
+      }
+      if (documentos == null) motivos.push(`${rotulo} — NO_DOCUMENT_COUNTER`);
+      else if (documentos > tetoDeDocumentos) {
+        motivos.push(`${rotulo} — DOCUMENTS ${documentos} > ${tetoDeDocumentos}`);
+      }
+    };
+    julgar(primeira, DOCUMENTOS_DA_PRIMEIRA_PAGINA);
+    julgar(comCursor, DOCUMENTOS_DA_PAGINA_COM_CURSOR);
+
     expect(
       motivos,
-      'a page of the anchors query read more than its own rows — read the plans printed above',
+      'a page of the anchors query reads more than the plan measured on 2026-12-30 — read the ' +
+        'plans printed above before raising a ceiling',
     ).toEqual([]);
   });
 });
