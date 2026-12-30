@@ -35,6 +35,8 @@ vi.mock('@/lib/shopee/client', async (importOriginal) => ({
 }));
 import { AdminClientNetworkError } from '@/lib/firebase/callable';
 import { ShopeeClientNetworkError } from '@/lib/shopee/client';
+import { CHAVE_PRODUTOS_COM_PROBLEMA } from '@/lib/problemasAnuncio/filtroProdutos';
+import { CHAVE_CONTAGEM_PROBLEMAS } from '@/lib/problemasAnuncio/useContagemProblemas';
 import { CelulaMotivo } from './celulas';
 import { useIgnorarProblemas } from './useIgnorarProblemas';
 import { useReverificarProblemas } from './useReverificarProblemas';
@@ -85,9 +87,9 @@ describe('Ignorar', () => {
     );
   }
 
-  function abrir() {
+  function abrir(client = new QueryClient()) {
     render(
-      <QueryClientProvider client={new QueryClient()}>
+      <QueryClientProvider client={client}>
         <MantineTestProvider>
           <Tela />
         </MantineTestProvider>
@@ -111,6 +113,20 @@ describe('Ignorar', () => {
       motivo: 'fora de linha',
       itens: linhas.map(({ id, data }) => ({ id, assinatura: assinaturaDoProblema(data) })),
     });
+  });
+
+  it('refreshes the menu count and the products filter', async () => {
+    h.comandar.mockResolvedValue({ resultados: [] });
+    const client = new QueryClient();
+    const chaves = [CHAVE_CONTAGEM_PROBLEMAS, [...CHAVE_PRODUTOS_COM_PROBLEMA, 'principais']];
+    for (const chave of [...chaves, ['outra']]) client.setQueryData(chave, 1);
+    abrir(client);
+    fireEvent.change(screen.getByLabelText(/Motivo/), { target: { value: 'fora de linha' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Ignorar' }));
+    await waitFor(() => expect(concluido).toBe(true));
+    const vencida = (chave: readonly unknown[]) => client.getQueryState(chave)?.isInvalidated;
+    expect(chaves.map(vencida)).toEqual([true, true]);
+    expect(vencida(['outra'])).toBe(false);
   });
 
   it('keeps the dialog and the typed reason when the call fails', async () => {

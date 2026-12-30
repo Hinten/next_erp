@@ -5992,13 +5992,20 @@ export async function escreverAvisoReal(conta: string, loja: string): Promise<st
  */
 export async function escreverProblemaAnuncioReal(
   conta: string,
-  p: { anuncioId: string; sku: string; efeito: EfeitoProblemaAnuncio; codigo: string },
+  p: {
+    anuncioId: string;
+    sku: string;
+    efeito: EfeitoProblemaAnuncio;
+    codigo: string;
+    /** Default: a produto that does not exist. */
+    produtoId?: string;
+  },
 ): Promise<string> {
   const alvo = { canal: CANAL_PROBLEMA_ANUNCIO.shopee, contaId: conta, anuncioId: p.anuncioId };
   await gravarProblemaAnuncio(
     db(),
     alvo,
-    { produtoId: `${conta}-produto`, sku: p.sku, linkDocId: null },
+    { produtoId: p.produtoId ?? `${conta}-produto`, sku: p.sku, linkDocId: null },
     {
       tipo: 'problema',
       conteudo: {

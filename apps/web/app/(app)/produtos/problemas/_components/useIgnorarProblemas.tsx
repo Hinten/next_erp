@@ -15,6 +15,7 @@ import type { SnapshotRow } from '@delfrance/data/hooks';
 import type { ActionConfig } from '@delfrance/ui';
 import { AdminClientHttpError, AdminClientNetworkError } from '@/lib/firebase/callable';
 import { comandarProblemasAnuncio, resumoDoComando } from '@/lib/problemasAnuncio/client';
+import { CHAVE_PRODUTOS_COM_PROBLEMA } from '@/lib/problemasAnuncio/filtroProdutos';
 import { CHAVE_CONTAGEM_PROBLEMAS } from '@/lib/problemasAnuncio/useContagemProblemas';
 
 type Linha = SnapshotRow<ProblemaAnuncio>;
@@ -55,7 +56,9 @@ export function useIgnorarProblemas(): {
       throw err;
     } finally {
       // After a failure too: some rows may have been written before it.
-      void queryClient.invalidateQueries({ queryKey: CHAVE_CONTAGEM_PROBLEMAS });
+      for (const queryKey of [CHAVE_CONTAGEM_PROBLEMAS, CHAVE_PRODUTOS_COM_PROBLEMA]) {
+        void queryClient.invalidateQueries({ queryKey });
+      }
     }
   }
 
