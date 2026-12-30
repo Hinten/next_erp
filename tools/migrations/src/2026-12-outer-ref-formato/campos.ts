@@ -408,6 +408,8 @@ export const COLECOES_NAO_CAMINHADAS: Readonly<Record<string, string>> = {
   'pedidos/{pedidoId}/historicoFtIni':
     'the legacy model has this collection but no ref field in it; `onPedidoChanged`, the only ' +
     'writer here, emits the canonical form',
+  'operacao/{operacaoId}/historicoDeModificacoes':
+    'written only by this app (canonical); not in the legacy model',
   'pedidos/{pedidoId}/historicoDeModificacoes':
     'written only by this app (canonical); not in the legacy model',
   'produtos/{produtoId}/fotosReferencia':

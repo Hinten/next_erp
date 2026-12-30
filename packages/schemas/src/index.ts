@@ -30,6 +30,7 @@ export {
   RETENCAO_ENVIO_PRECO_ML_DIAS,
   RETENCAO_ENVIO_PRECO_SHOPEE_DIAS,
   RETENCAO_FEED_AMAZON_DIAS,
+  RETENCAO_HISTORICO_OPERACAO_ANOS,
   RETENCAO_HISTORICO_PEDIDO_ANOS,
   RETENCAO_HISTORICO_PRODUTO_DIAS,
   RETENCAO_VINCULO_WHATSAPP_DIAS,
@@ -1318,6 +1319,11 @@ export {
   type IndPresOperacao,
   type IndIntermedOperacao,
 } from './operacao';
+
+export {
+  historicoModificacaoOperacao,
+  historicoModificacaoOperacaoMeta,
+} from './operacaoHistoricoModificacoes';
 
 export {
   motivoIncidente,
