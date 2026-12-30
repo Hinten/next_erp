@@ -11,6 +11,7 @@ import { gitGrep, REPO_ROOT } from './lib/repo-scan.js';
 // that distinction. Behavioral tests in the owning workspaces pin the contract;
 // this small source guard prevents the known copies from returning unnoticed.
 const ML_REFS = 'apps/mercado-livre/lib/marketplace/core/linkRefs.ts';
+const ML_LINK = 'packages/schemas/src/produto/collection/mercadoLivreLink.ts';
 const SHARED_MATCHER = 'packages/schemas/src/integracao.ts';
 
 const ADAPTERS = [
@@ -36,8 +37,10 @@ const ADAPTERS = [
 // functions, not whole files, so another repository parser beside one still reds
 // CI. The comments explain why each surviving grammar cannot use idFromRef.
 const MODULES = {
+  [ML_LINK]: [
+    'parseProdutoMercadoLivreOuterRef', // Reads the ML link hierarchy with its existing tolerant grammar.
+  ],
   [ML_REFS]: [
-    'parsePmlOuterRef', // Reads the ML link hierarchy with its existing tolerant grammar.
     'lastSegment', // ML notification resources also carry bare provider ids.
     'parseItemIdFromResource', // A provider resource, not a stored document ref.
   ],
@@ -202,7 +205,7 @@ function implementationPaths(name) {
   // Discover files once, then parse only candidates. Parsing the entire monorepo
   // would retain thousands of unrelated ASTs just to inspect two function names.
   namedSources ??= gitGrep({
-    patterns: ['parsePmlOuterRef', 'refMatchesIntegracao'],
+    patterns: ['parsePmlOuterRef', 'parseProdutoMercadoLivreOuterRef', 'refMatchesIntegracao'],
     pathspecs: ['apps/**/*.ts', 'apps/**/*.tsx', 'packages/**/*.ts', 'packages/**/*.tsx'],
     mode: 'fixed',
   })
@@ -213,7 +216,8 @@ function implementationPaths(name) {
 
 describe('shared repository reference adoption (#836)', () => {
   it('has exactly one PML parser and one integration matcher implementation', () => {
-    expect(implementationPaths('parsePmlOuterRef')).toEqual([ML_REFS]);
+    expect(implementationPaths('parsePmlOuterRef')).toEqual([]);
+    expect(implementationPaths('parseProdutoMercadoLivreOuterRef')).toEqual([ML_LINK]);
     expect(implementationPaths('refMatchesIntegracao')).toEqual([SHARED_MATCHER]);
   });
 

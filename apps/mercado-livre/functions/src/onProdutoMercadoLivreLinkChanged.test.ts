@@ -36,13 +36,13 @@ vi.mock('../../lib/marketplace/anuncios/integracoesComProduto', async () => {
 
 // Wrapped, not replaced: by default the REAL second arm runs, so the zero-read
 // assertions below cover both arms' gates.
-const moderacao = vi.hoisted(() => ({ tratar: vi.fn() }));
-vi.mock('../../lib/marketplace/anuncios/avisoModeracao', async () => {
+const problema = vi.hoisted(() => ({ tratar: vi.fn() }));
+vi.mock('../../lib/marketplace/anuncios/problemaDoAnuncio', async () => {
   const real = await vi.importActual<
-    typeof import('../../lib/marketplace/anuncios/avisoModeracao')
-  >('../../lib/marketplace/anuncios/avisoModeracao');
-  moderacao.tratar.mockImplementation(real.tratarModeracaoDoLink);
-  return { ...real, tratarModeracaoDoLink: moderacao.tratar };
+    typeof import('../../lib/marketplace/anuncios/problemaDoAnuncio')
+  >('../../lib/marketplace/anuncios/problemaDoAnuncio');
+  problema.tratar.mockImplementation(real.tratarProblemaDoLink);
+  return { ...real, tratarProblemaDoLink: problema.tratar };
 });
 
 const admin = vi.hoisted(() => ({ db: { __fake: 'db' }, getDb: vi.fn() }));
@@ -92,6 +92,7 @@ const link = (over: Record<string, unknown> = {}) => ({
   contaOuterRef: `documents/integracao/${CONTA}`,
   id: 'MLB777',
   estado: 'p',
+  status: 'active',
   title: 'Camiseta',
   ...over,
 });
@@ -204,18 +205,18 @@ describe('onProdutoMercadoLivreLinkChanged wiring', () => {
     expect(core.adicionarConta).not.toHaveBeenCalled();
   });
 
-  it('hands a listing ML paused to the aviso arm, even when membership did not move', async () => {
-    moderacao.tratar.mockResolvedValueOnce(undefined);
+  it('hands a listing ML paused to the problem arm, even when membership did not move', async () => {
+    problema.tratar.mockResolvedValueOnce(undefined);
     const antes = link({ id: 'MLB777', status: 'active' });
     const depois = { ...antes, status: 'under_review', sub_status: ['waiting_for_patch'] };
     await run(antes, depois);
     expect(core.adicionarConta).not.toHaveBeenCalled();
-    expect(moderacao.tratar).toHaveBeenCalledWith(
+    expect(problema.tratar).toHaveBeenCalledWith(
       admin.getDb,
       { origem: 'pai', produtoId: PRODUTO, linkDocId: LINK },
       antes,
       depois,
-      expect.objectContaining({ increment: expect.any(Function), nowMs: expect.any(Number) }),
+      expect.objectContaining({ nowMs: expect.any(Number) }),
     );
   });
 });

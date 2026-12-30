@@ -11,6 +11,7 @@ import {
   ESTADO_ANUNCIO_SHOPEE,
   SHOPEE_ITEM_STATUS,
   estadoAnuncioShopeeSchema,
+  itemIdEnderecavelShopee,
   shopeeViolacaoSchema,
   type ShopeeViolacao,
 } from './produto/collection/shopeeLink';
@@ -440,6 +441,24 @@ function problemaMl(
       }),
     ),
   );
+}
+
+/** The Shopee listing this link speaks for, or `null` (a draft). */
+export function anuncioDoLinkShopee(link: Documento): string | null {
+  const itemId = itemIdEnderecavelShopee(link.item_id);
+  return itemId === null ? null : String(itemId);
+}
+
+/** Who a Shopee row belongs to: the link document itself (Shopee has no member links). */
+export function donoDoLinkShopee(
+  documento: { readonly produtoId: string; readonly linkDocId: string },
+  link: Documento,
+): { produtoId: string; linkDocId: string; sku: string | null } {
+  return {
+    produtoId: documento.produtoId,
+    linkDocId: documento.linkDocId,
+    sku: typeof link.sku === 'string' && link.sku !== '' ? link.sku : null,
+  };
 }
 
 /** Codes of ours, for a Shopee problem that arrives without a `violation_type`. */

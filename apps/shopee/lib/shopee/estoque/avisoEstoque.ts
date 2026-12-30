@@ -52,8 +52,8 @@ import { type AvisoDeps, agoraUsDe, depsDeEscrita } from '../avisos/autorizacao'
 /**
  * The dedup identity — and the Firestore document id — of the clamp aviso.
  *
- * ⚠️ `entidade` is the **produtoId**, never the Shopee `item_id`, for the same
- * three reasons `anuncios/avisoAnuncio.ts` gives: `urlInterna` is built from
+ * ⚠️ `entidade` is the **produtoId**, never the Shopee `item_id`, for
+ * three reasons: `urlInterna` is built from
  * it; every caller holds a produto context; and a produto republished under a
  * NEW `item_id` must collapse onto the SAME row instead of minting a second one
  * for a problem the operator already knows about.

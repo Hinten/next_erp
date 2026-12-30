@@ -2372,56 +2372,6 @@ describe('aplicarPublicacao — a relistagem', () => {
 });
 
 /* ========================================================================== */
-/*  (12) the aviso resolver                                                    */
-/* ========================================================================== */
-
-describe('aplicarPublicacao — o aviso de violação', () => {
-  it('uma leitura de volta limpa fecha o aviso aberto', async () => {
-    const db = new FakeDb();
-    semearCatalogo(db);
-    const { avisarAnuncioComViolacao, MOTIVO_AVISO_ANUNCIO } = await import('./avisoAnuncio');
-    const { increment } = await import('../testing/fakeDb');
-    await avisarAnuncioComViolacao(
-      asDb(db),
-      {
-        integracaoId: INTEGRACAO,
-        produtoId: PAI,
-        itemId: ITEM_ID,
-        motivo: MOTIVO_AVISO_ANUNCIO.violacao,
-        violacaoTipo: 'Spam',
-        prazoMs: null,
-      },
-      { increment, nowMs: AGORA - 1000 },
-    );
-
-    const fake = clienteFake({
-      addItem: () => ecoDeItem(),
-      getItemBaseInfo: () => baseInfo([linhaDeLeitura({ has_model: false })]),
-    });
-    const { plano } = await planejar(db, fake);
-    const r = await aplicarPublicacao(deps(db, fake), plano);
-
-    expect(r.avisoResolvido).toBe(true);
-  });
-
-  it('⛔ NEAR-MISS: violações ARMAZENADAS mantêm o aviso aberto', async () => {
-    const db = new FakeDb();
-    semearCatalogo(db);
-    semearLink(db, {
-      violations: [{ violation_type: 'Spam', kind: 'status' }],
-    });
-    const fake = clienteFake({
-      updateItem: () => ecoDeItem(),
-      getItemBaseInfo: () => baseInfo([linhaDeLeitura({ has_model: false })]),
-    });
-
-    const { plano } = await planejar(db, fake);
-    const r = await aplicarPublicacao(deps(db, fake), plano);
-    expect(r.avisoResolvido).toBe(false);
-  });
-});
-
-/* ========================================================================== */
 /*  (13) publicarAnuncioShopee — the glue                                      */
 /* ========================================================================== */
 

@@ -1374,7 +1374,6 @@ export interface ResumoResultadoPublicacao {
     readonly lidaDeVolta: number | null;
     readonly fotoLidaDeVolta: boolean | null;
   };
-  readonly avisoResolvido: boolean;
   readonly chamadasShopee: number;
   readonly modelos: {
     readonly acao: 'init' | 'update' | 'nenhuma';
@@ -1428,7 +1427,6 @@ export function resumoDoResultado(res: ResultadoPublicacao): ResumoResultadoPubl
       lidaDeVolta: res.tabelaDeMedidas.lidaDeVolta,
       fotoLidaDeVolta: res.tabelaDeMedidas.fotoLidaDeVolta,
     },
-    avisoResolvido: res.avisoResolvido,
     chamadasShopee: res.chamadasShopee,
     modelos: {
       acao: res.modelos.acao,
@@ -1499,9 +1497,7 @@ export function renderResumoResultado(r: ResumoResultadoPublicacao): string[] {
   if (r.tabelaDeMedidas.avisoObrigatoria) {
     linhas.push('  ⚠️ a categoria declara tabela OBRIGATÓRIA e nenhuma foi enviada');
   }
-  linhas.push(
-    `  aviso de violação ....... ${r.avisoResolvido ? 'RESOLVIDO por esta publicação' : 'sem transição'}`,
-  );
+  linhas.push();
   linhas.push(`  chamadas à Shopee ....... ${String(r.chamadasShopee)}`);
 
   linhas.push('');

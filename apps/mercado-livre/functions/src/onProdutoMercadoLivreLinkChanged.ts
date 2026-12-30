@@ -1,5 +1,4 @@
 import { logger } from 'firebase-functions';
-import { FieldValue } from 'firebase-admin/firestore';
 import { FUNCTIONS_REGION } from './options';
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { linkHasLiveListing, produtoMercadoLivre } from '@delfrance/schemas';
@@ -10,7 +9,7 @@ import {
   removerContaSeOrfa,
   sobrevivemLinksDoProduto,
 } from '../../lib/marketplace/anuncios/integracoesComProduto';
-import { tratarModeracaoDoLink } from '../../lib/marketplace/anuncios/avisoModeracao';
+import { tratarProblemaDoLink } from '../../lib/marketplace/anuncios/problemaDoAnuncio';
 import { getDb } from './lib/admin';
 
 /**
@@ -47,12 +46,12 @@ import { getDb } from './lib/admin';
  * `mergeIfExists` — so the overwhelming majority of invocations must cost zero
  * reads and zero writes.
  *
- * Second arm: the `anuncioComViolacao` aviso for a listing ML paused until the
- * seller fixes it (`avisoModeracao.ts`). It shares this trigger rather than
+ * Second arm: the listing's row in `problemasAnuncio`, when ML stopped, demoted
+ * or removed it (`problemaDoAnuncio.ts`). It shares this trigger rather than
  * adding one, because a function of its own would be invoked on every link write
  * too. Its gate is payload-only as well, and it runs whatever the first arm did.
  *
- * No loop risk: besides `avisos`, it writes ONE key on `produtos`, which has no
+ * No loop risk: besides `problemasAnuncio`, it writes ONE key on `produtos`, which has no
  * trigger that writes back to `produtos`. `onProdutoChanged` does fire, which is why
  * `integracoesComProduto` sits in its `PRODUTO_HISTORY_IGNORE_FIELDS` — denorm
  * churn is not an operator edit.
@@ -106,12 +105,12 @@ export const onProdutoMercadoLivreLinkChanged = onDocumentWritten(
       });
     }
 
-    await tratarModeracaoDoLink(
+    await tratarProblemaDoLink(
       getDb,
       { origem: 'pai', produtoId, linkDocId: linkId },
       before,
       after,
-      { increment: (by) => FieldValue.increment(by), nowMs: Date.now(), logger },
+      { nowMs: Date.now(), logger },
     );
   },
 );

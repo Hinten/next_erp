@@ -451,7 +451,6 @@ function resultado(over: Partial<ResultadoPublicacao> = {}): ResultadoPublicacao
     falhasDeFoto: p.falhasDeFoto,
     taxInfoOmitido: null,
     relistagem: 'unlist',
-    avisoResolvido: true,
     leituraDeVolta: true,
     tabelaDeMedidas: {
       sizeChartId: MODELO_TABELA,

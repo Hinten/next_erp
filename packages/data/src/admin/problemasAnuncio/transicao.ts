@@ -70,8 +70,17 @@ export function transicaoDoProblema(
       return resolver(viva, agoraMs);
 
     case 'saudavel':
-    case 'desvinculado':
       return resolver(viva, agoraMs);
+
+    case 'desvinculado':
+      // A listing moved to another produto is linked there before this link goes
+      // away: the row is already that link's, and only its own link closes it.
+      return resolver(
+        viva &&
+          atual.produtoId === identidade.produtoId &&
+          atual.linkDocId === identidade.linkDocId,
+        agoraMs,
+      );
 
     case 'problema': {
       const lido: Campos = {

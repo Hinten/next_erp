@@ -233,7 +233,6 @@ export interface ResumoReverificacao {
     readonly atualizados: number;
     readonly ausentes: number;
   } | null;
-  readonly avisoResolvido: boolean;
   readonly avisoReceitaKit: string | null;
   readonly chamadasShopee: number;
 }
@@ -257,7 +256,6 @@ export function resumoDaReverificacao(res: ResultadoReverificacao): ResumoReveri
             atualizados: res.modelos.atualizados,
             ausentes: res.modelos.ausentes,
           },
-    avisoResolvido: res.avisoResolvido,
     avisoReceitaKit: res.avisoReceitaKit,
     chamadasShopee: res.chamadasShopee,
   };
@@ -299,7 +297,6 @@ export function renderizarReverificacao(res: ResultadoReverificacao): string[] {
         : `${String(r.modelos.total)} na Shopee · ${String(r.modelos.atualizados)} atualizados · ` +
           `${String(r.modelos.ausentes)} marcados ausentes (só os DESTE anúncio)`
     }`,
-    `  aviso do anúncio . ${r.avisoResolvido ? 'resolvido agora' : 'sem mudança'}`,
     `  aviso de receita . ${frasesDoAvisoDeReceita(res.avisoReceitaKit)}`,
     `  chamadas Shopee .. ${String(r.chamadasShopee)}`,
   ];
