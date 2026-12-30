@@ -2320,6 +2320,32 @@ export {
   type RespostaDefinicaoAmazon,
   type RespostaTiposAmazon,
 } from './definicaoAmazon';
+
+// What Amazon has now for a few SKUs (step 11): the live read route's strict body, its answer (one
+// row per SKU, a row nobody could read said as such), its own (eighth) closed code set and
+// motivos. Not a collection.
+export {
+  CODIGO_ERRO_ANUNCIOS_AO_VIVO_AMAZON,
+  ESTADO_ANUNCIO_AO_VIVO_AMAZON,
+  MAX_SKUS_ANUNCIOS_AO_VIVO_AMAZON,
+  MOTIVO_ANUNCIOS_AO_VIVO_AMAZON,
+  anuncioAoVivoAmazonSchema,
+  codigoErroAnunciosAoVivoAmazonSchema,
+  corpoAnunciosAoVivoAmazonSchema,
+  erroAnunciosAoVivoAmazonSchema,
+  estadoAnuncioAoVivoAmazonSchema,
+  motivoAnunciosAoVivoAmazonSchema,
+  respostaAnunciosAoVivoAmazonSchema,
+  type AnuncioAoVivoAmazon,
+  type AnuncioAoVivoAmazonEnviado,
+  type CodigoErroAnunciosAoVivoAmazon,
+  type CorpoAnunciosAoVivoAmazon,
+  type ErroAnunciosAoVivoAmazon,
+  type EstadoAnuncioAoVivoAmazon,
+  type MotivoAnunciosAoVivoAmazon,
+  type RespostaAnunciosAoVivoAmazon,
+  type RespostaAnunciosAoVivoAmazonEnviada,
+} from './anunciosAoVivoAmazon';
 export * from './tiktokCsv';
 
 export {
