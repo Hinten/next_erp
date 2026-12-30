@@ -537,7 +537,7 @@ Uma recusa lista todos os problemas encontrados: corrija todos antes de repetir.
 6. Não envie os atributos de preenchidosPeloErp (cor, tamanho, GTIN, SKU, peso, embalagem, marca, tabela de medidas): corrija-os no produto. Se usaGuia = true, o produto precisa de uma tabela de medidas (propor_vinculo_tabela).
 7. Título: se o nome do produto passar de 60 caracteres, envie um title mais curto. Sem title, o anúncio novo usa o nome inteiro e não pode ser publicado.
 8. Proponha tudo de uma vez com propor_anuncio e confira pendencias na resposta. Para corrigir, envie outra proposta completa com substitui.
-- Em um anúncio já publicado, categoria e tipo não mudam, e o título só muda sem vendas.
+- Em um anúncio já publicado, categoria e tipo não mudam, e o título só muda sem vendas. Os atributos de agrupamento (em auditar_anuncios; por exemplo, modelo) também não mudam: definem a família no Mercado Livre. Se o ERP estiver diferente, proponha o valor que o Mercado Livre já tem.
 - É uma proposta separada: não entra em propor_edicao_produto nem em juntar_propostas. A aprovação só salva no ERP. Quem publica é o operador, na tela do produto.
 
 ## Fora do MCP
