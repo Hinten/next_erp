@@ -8,7 +8,7 @@ description: >-
   vídeo/video, anexo/attachment, storage, file, media, PhotoManager,
   VideoManager, uploadProductImage, uploadProductVideo, uploadChatFile, uploadFile, uploadFromUrl,
   arquivoOuterRef, buildFotoRefs, derivative/thumbnail, orphan sweep,
-  onArquivoDeleted, onProdutoMediaChanged, onMensagemDeleted, markedForDeletionAt, resizeProductImage,
+  onArquivoDeleted, reconcileProdutoMediaMarks, onMensagemDeleted, markedForDeletionAt, resizeProductImage,
   reconcileArquivoOrphans, content-addressed, create-first, doc-anchored.
 ---
 
@@ -243,7 +243,7 @@ The storage lifecycle functions (codebase `storage`, region `FUNCTIONS_REGION`,
 | `resizeProductImage` | `onObjectFinalized` | `uploadState→'finalized'` + generate 200/400/jpeg derivatives |
 | `reconcileProductImages` | `onSchedule` 48h | backfill derivatives the trigger missed (`where resizeState=='pending'`); an undecodable original becomes `'failed'` instead of aborting the run |
 | `onArquivoDeleted` | `onDocumentDeleted('arquivos/{id}')` | free the object + cascade derivatives (with a dedup-resurrection guard) |
-| `onProdutoChanged` (media step; `onProdutoMediaChanged` until it is removed) / `onTabMediMediaChanged` | owner updates | eagerly mark removed owner media (clear on re-add) |
+| `onProdutoChanged` (media step) / `onTabMediMediaChanged` | owner updates | eagerly mark removed owner media (clear on re-add) |
 | `onMensagemDeleted` | mensagem delete | mark governed `whatsapp/` / `chat/` media; never delete shared media directly |
 | `onFotoReferenciaDeleted` | `fotosReferencia` delete | mark the file of a deleted reference photo |
 | `reconcileArquivoOrphans` | `onSchedule` 48h | `sweepMarkedForDeletion` → `sweepPhantomDocs` → `sweepUnreferencedArquivos` |

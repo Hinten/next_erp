@@ -6,8 +6,8 @@ import { reconcileMediaMarks } from './mediaMarks';
 
 /**
  * On any `tabMedi/{id}` write, eagerly (un)mark the arquivos a tabela-de-medidas
- * photo edit removed/re-added — the tabMedi analogue of {@link onProdutoMediaChanged},
- * sharing {@link reconcileMediaMarks}.
+ * photo edit removed/re-added — the tabMedi analogue of the media step of
+ * `onProdutoChanged`, sharing {@link reconcileMediaMarks}.
  *
  * Uses `onDocumentWritten` (not just `onDocumentUpdated`) so it ALSO covers a
  * tabela DELETE: `after` is empty → every `before` foto ref is marked, then

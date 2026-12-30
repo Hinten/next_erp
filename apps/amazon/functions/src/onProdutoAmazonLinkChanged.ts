@@ -10,6 +10,7 @@ import {
   removerContaDaRaizAmazonSeOrfa,
 } from '../../lib/amazon/ancora/integracoesComProdutoAmazon';
 import { LOGGER_STDOUT_AMAZON, registrarEventoAmazon } from '../../lib/amazon/core/log';
+import { encerrarProblemaDoLinkAmazon } from '../../lib/amazon/problemas/encerrarProblema';
 import { getDb } from './lib/admin';
 
 /**
@@ -37,8 +38,14 @@ import { getDb } from './lib/admin';
  * Every step-12/13 outcome write-back lands on a link document, thousands a day once those flows
  * send. None of them moves the conta ref or the `sku`, so the plan is empty and the handler
  * returns with ZERO reads and ZERO writes; so does any status field, and a conta ref rewritten
- * between its equal forms. `produtoId` comes from the PATH, never from a field; the link's own id
- * is never read (link ids come in more than one shape, and the form of new ones is step 9's).
+ * between its equal forms. `produtoId` comes from the PATH, never from a field; the anchor
+ * never reads the link's own id (link ids come in more than one shape, and the form of new ones
+ * is step 9's).
+ *
+ * ---- The listing's row in `problemasAnuncio` ----
+ * A link that stops naming its SKU (deleted, or re-pointed) closes that SKU's row unless another
+ * link still names it, because the daily read that fills those rows never sees an unlinked SKU
+ * again. It too decides from the payload, before `getDb()`.
  *
  * ---- Rule 7 ----
  * On a non-empty plan, ONE masked read of the holder (`paiId`), outside any guarded write: a
@@ -93,7 +100,7 @@ export const onProdutoAmazonLinkChanged = onDocumentWritten(
   },
   async (event) => {
     // The middle `{produtoId}` wildcard sits inside the meta-derived prefix, so its type is not
-    // inferred into `event.params`; it is present at runtime. The link id is never read.
+    // inferred into `event.params`; it is present at runtime.
     const { produtoId } = event.params as { produtoId: string; linkId: string };
     const antes = event.data?.before.exists
       ? (event.data.before.data() as Record<string, unknown>)
@@ -101,6 +108,8 @@ export const onProdutoAmazonLinkChanged = onDocumentWritten(
     const depois = event.data?.after.exists
       ? (event.data.after.data() as Record<string, unknown>)
       : null;
+
+    await encerrarProblemaDoLinkAmazon(getDb, antes, depois, Date.now());
 
     const plano = planejarMudancaDeLinkAmazon(antes, depois);
     if (plano.add.length === 0 && plano.check.length === 0) return; // 0 reads, 0 writes

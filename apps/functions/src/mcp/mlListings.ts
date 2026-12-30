@@ -30,7 +30,11 @@ import {
   mlCategory,
   mlAttrInput,
   findChartRow,
+  mesmoValorDeAtributoMl,
+  nomeEnviadoAoMl,
+  textoDoValorMl,
   type MlPreflight,
+  type MlPreflightResult,
   type AttrRow,
   type AttrWire,
 } from '@delfrance/schemas/mercado-livre';
@@ -157,6 +161,39 @@ export function applyAttributes(
   // Only the explicitly edited rows participate. Keep values unknown to this version intact.
   return attributesForSave(attrs, rows, existing);
 }
+type Live = NonNullable<MlPreflightResult['anuncios']>[number];
+/**
+ * Mercado Livre refuses, on a republish, a new value for an attribute that defines
+ * a published family, so saving one here only blocks the listing. ML's own value is
+ * accepted: that is how an ERP that already diverged is put back.
+ */
+function checkFamilyAttributes(
+  live: Live | undefined,
+  changed: string[],
+  attributes: AttrWire[],
+  metadata: Category,
+) {
+  const problems = new Problems();
+  for (const held of live?.agrupamento ?? []) {
+    const wanted = changed.includes(held.id) && attributes.find((a) => a.id === held.id);
+    if (!wanted) continue;
+    const sent = { value_id: wanted.value_id, value_name: nomeEnviadoAoMl(wanted) };
+    if (mesmoValorDeAtributoMl(sent, held)) continue;
+    const name = metadata.atributos.find((a) => a.id === held.id)?.name ?? held.id;
+    const now = textoDoValorMl(held);
+    problems.add(
+      name +
+        ' (' +
+        held.id +
+        ') não muda em um anúncio já publicado: ele define a família no Mercado Livre, que hoje tem ' +
+        (now ? '"' + now + '"' : 'nenhum valor') +
+        ' e recusaria a republicação. ' +
+        (now ? 'Envie esse mesmo valor ou deixe' : 'Deixe') +
+        ' o atributo fora da proposta.',
+    );
+  }
+  problems.done();
+}
 function pending(link: ProdutoMercadoLivreLink, meta?: Category) {
   const issues: string[] = [];
   if (!link.category_id) issues.push('Selecione a categoria do Mercado Livre.');
@@ -224,6 +261,7 @@ async function readListings(ctx: ToolContext, r: Audit, diagnose: boolean) {
         ? {
             pendencias: [...pendencias, ...(item?.pendencias ?? [])],
             itens: item?.itens ?? null,
+            agrupamento: item?.agrupamento ?? null,
             legado,
             uptin: uptin ?? null,
             recomendacaoUptin:
@@ -348,7 +386,15 @@ export const listingTools: Record<string, Tool> = {
           throw new McpError(
             'Os atributos dependem de uma categoria final. Escolha uma com buscar_categorias_ml e envie category_id.',
           );
-        edited.attributes = applyAttributes(base.attributes, r.attributes, category);
+        const attributes = applyAttributes(base.attributes, r.attributes, category);
+        if (base.id != null)
+          checkFamilyAttributes(
+            live,
+            r.attributes.map((a) => a.id),
+            attributes,
+            category,
+          );
+        edited.attributes = attributes;
       }
       const patch: Record<string, unknown> = {};
       for (const key of OPERATOR_OWNED_KEYS)

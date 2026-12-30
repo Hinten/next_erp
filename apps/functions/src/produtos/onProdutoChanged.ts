@@ -628,7 +628,7 @@ export const LIMITE_DE_REENTREGA_MS = 6 * 3_600_000;
  *
  * An UPDATE that removed or re-added a photo, video or anexo (un)marks its
  * `arquivos` document (`reconcileProdutoMediaMarks`). It used to be a function of
- * its own, `onProdutoMediaChanged`, which a bulk price recalculation started
+ * its own (the removed `onProdutoMediaChanged`), which a bulk price recalculation started
  * 102,214 times on 2026-12-29 to do nothing: a price change touches no media. Here
  * a write with no media change costs a pure diff and no read.
  *

@@ -19,7 +19,13 @@ import { documentId, execute, field } from 'firebase/firestore/pipelines';
 import { getAuth } from 'firebase-admin/auth';
 import { db, ensureTestUser, getApp, grantAllPerms } from '@delfrance/test-fixtures';
 import { loadTopProductsReport as loadOnServer } from '@delfrance/data/admin/relatorios';
-import { ESTADO_PEDIDO, FILETYPE, INTEGRACAO_TIPO, type PipelineOps } from '@delfrance/schemas';
+import {
+  EFEITO_PROBLEMA_ANUNCIO,
+  ESTADO_PEDIDO,
+  FILETYPE,
+  INTEGRACAO_TIPO,
+  type PipelineOps,
+} from '@delfrance/schemas';
 import {
   buildTopProductsPipeline,
   hydrateTopProductsRows,
@@ -27,7 +33,11 @@ import {
   topProductsDateRange,
   type TopProductsFilters,
 } from '../lib/reports/topProducts';
-import { e2ePrefix } from './_helpers/seed-data';
+import {
+  cleanupProblemasAnuncio,
+  e2ePrefix,
+  escreverProblemaAnuncioReal,
+} from './_helpers/seed-data';
 import { readEmulatorAccessConfig } from './_helpers/verify-emulator-access';
 
 // The Admin SDK's own expression functions, resolved from its manifest: this app
@@ -363,6 +373,47 @@ test.describe.serial('Best-selling products — complete quantities and persiste
     await expect(page.getByRole('columnheader', { name: 'Ano anterior' })).toHaveCount(0);
     await page.getByRole('button', { name: 'Limpar filtros' }).click();
     await expect(page.getByRole('columnheader', { name: /Vendidos/ })).toHaveCount(0);
+  });
+
+  test('with the listing problem filter, keeps its own order and only the products in both', async ({
+    page,
+  }) => {
+    const problems: string[] = [];
+    try {
+      // Oldest problem on the best seller: the problem order alone would list it last.
+      for (const [i, produtoId] of [parentId, invalidKitId, otherId].entries()) {
+        problems.push(
+          await escreverProblemaAnuncioReal(prefix, {
+            anuncioId: String(9200 + i),
+            sku: produtoId,
+            efeito: EFEITO_PROBLEMA_ANUNCIO.parado,
+            codigo: 'cod',
+            produtoId,
+          }),
+        );
+      }
+      const sales = JSON.stringify({
+        start: '2026-01-10',
+        end: '2026-01-11',
+        mode: 'periodo',
+        accounts: [accountId],
+      });
+      const url = (filters: Record<string, string>) =>
+        '/produtos?' + new URLSearchParams(filters).toString();
+      const rows = page.locator('tbody tr').filter({ hasText: prefix });
+
+      await page.goto(url({ maisVendidos: 'eq:' + sales, problemas: 'eq:principais' }));
+      await expect(rows).toHaveCount(2);
+      await expect(rows.first()).toContainText(prefix + '-Shirt');
+      await expect(rows.last()).toContainText(prefix + '-Other');
+      await expect(page.getByRole('columnheader', { name: /Vendidos/ })).toBeVisible();
+      await expect(page.getByRole('columnheader', { name: 'Problema' })).toBeVisible();
+
+      await page.getByRole('button', { name: /Remover filtro Mais vendidos/ }).click();
+      await expect(rows.first()).toContainText(prefix + '-Other');
+    } finally {
+      await cleanupProblemasAnuncio(problems);
+    }
   });
 
   test('keeps quantities across reloads until explicitly refreshed', async ({ page }) => {

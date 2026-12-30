@@ -21,7 +21,6 @@ export {
 export { resizeProductImage } from './product-images/resizeProductImage';
 export { reconcileProductImages } from './product-images/reconcileSweep';
 export { onArquivoDeleted } from './arquivos/onArquivoDeleted';
-export { onProdutoMediaChanged } from './arquivos/onProdutoMediaChanged';
 export { onTabMediMediaChanged } from './arquivos/onTabMediMediaChanged';
 export { onMensagemDeleted } from './arquivos/onMensagemDeleted';
 export { onFotoReferenciaDeleted } from './arquivos/onFotoReferenciaDeleted';

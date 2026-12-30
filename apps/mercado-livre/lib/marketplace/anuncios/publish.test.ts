@@ -2492,6 +2492,36 @@ describe('publishProduto — User-Products model resolution (#798)', () => {
       expect(mocks.updateItem!.mock.calls.map((c) => c[0])).toEqual(['MLB901', 'MLB902']);
     });
 
+    it('⚠️ an axis ML spells its own way is no edit — it publishes, and never rides the PUT', async () => {
+      // The live refusal of 30/12/2026: the ERP option "Azul Marinho" is held by
+      // ML as "Azul-marinho" (id 283161), and the whole família was blocked by it.
+      const db = new FakeDb();
+      seedFamilyOfTwo(db);
+      seedPublishedFamily(db, ['child-1', 'child-2']);
+      const grupo = db.docs('grupoDeVariacoes').get('g-tam')!;
+      (grupo.variacoes as { nome: string }[]).find((v) => v.nome === 'M')!.nome = 'Extra Grande';
+      const { api, mocks } = upApi({
+        updateItem: echo(),
+        getUserProductFamilyDetail: vi.fn(async () => FAMILIA),
+        getItem: vi.fn(async (id: string) => ({
+          ...ITEM_RESPONSE,
+          id,
+          family_id: 4260899048783356,
+          attributes:
+            id === 'MLB901'
+              ? [{ id: 'SIZE', value_id: '77', value_name: 'Extra-grande' }]
+              : ML_MEMBROS_PUBLICADOS[id],
+        })),
+      });
+
+      await publishProduto(makeDeps(db, api), PROD);
+
+      expect(mocks.updateItem!.mock.calls.map((c) => c[0])).toEqual(['MLB901', 'MLB902']);
+      for (const call of mocks.updateItem!.mock.calls) {
+        expect(attrsOf(call).find((a) => a.id === 'SIZE')).toBeUndefined();
+      }
+    });
+
     it('⚠️ an imported família — axes only in the ROOT attribute_combinations — republishes', async () => {
       // The shape `mapUpMemberToImport` reads: the variation identity at the item
       // root, `attributes` holding only the rest. Comparing `attributes` alone read

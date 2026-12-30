@@ -1,28 +1,30 @@
-import { GoogleAuth } from 'google-auth-library';
-import {
-  mlPreflightSchema,
-  mlPreflightResult,
-  type MlPreflight,
-} from '@delfrance/schemas/mercado-livre';
+import { mlPreflightSchema, mlPreflightResult } from '@delfrance/schemas/mercado-livre';
+import { shopeePreflightResult, shopeePreflightSchema } from '@delfrance/schemas/shopee-preflight';
 import { problemTools } from './listingProblems';
 import { categoryRead, categoryTools } from './mlCategories';
 import { chartTools, chartRead } from './mlCharts';
 import { listingTools, listingRead } from './mlListings';
 import { uptinRead, uptinTools } from './mlUptin';
+import { askPreflight } from './preflightClient';
+import { shopeeCategoryRead, shopeeCategoryTools } from './shopeeCategories';
+import { shopeeListingRead, shopeeListingTools } from './shopeeListings';
 import { McpError, type Tool } from './types';
 
-export const marketplaceTools: Record<string, Tool> = {
+const mercadoLivreTools: Record<string, Tool> = {
   ...listingTools,
-  ...problemTools,
   ...categoryTools,
   ...chartTools,
   ...uptinTools,
 };
+const shopeeTools: Record<string, Tool> = { ...shopeeListingTools, ...shopeeCategoryTools };
+export const marketplaceTools: Record<string, Tool> = {
+  ...mercadoLivreTools,
+  ...shopeeTools,
+  // Every channel at once, read from the ERP.
+  ...problemTools,
+};
 
-/**
- * Only a deployment-configured Google service identity crosses this boundary.
- * The browser's Firebase credentials, MCP grant and ML tokens stay at their respective ends.
- */
+/** What a tool asks its channel before it runs, or `undefined` when it asks nothing. */
 export async function marketplaceRemote(
   name: string,
   input: Record<string, unknown>,
@@ -31,32 +33,35 @@ export async function marketplaceRemote(
   const tool = marketplaceTools[name];
   if (!tool) throw new McpError('Consulta indisponível.');
   const checked = tool.schema.parse(input);
-  const read =
+  const { integracaoId } = checked;
+  if (Object.hasOwn(shopeeTools, name)) {
+    const consulta = shopeeListingRead(name, checked) ?? shopeeCategoryRead(name, checked);
+    if (!consulta) return undefined;
+    return askPreflight(
+      {
+        url: process.env.ERP_MCP_SHOPEE_URL,
+        disabled: 'A consulta à Shopee está desativada.',
+        refused:
+          'Não foi possível confirmar a conta, a categoria ou os anúncios na Shopee. Revise os identificadores e tente uma seleção menor.',
+        result: shopeePreflightResult,
+      },
+      shopeePreflightSchema.parse({ uid, integracaoId, consulta }),
+    );
+  }
+  const consulta =
     listingRead(name, checked) ??
     categoryRead(name, checked) ??
     chartRead(name, checked) ??
     uptinRead(name, checked);
-  if (!read) return undefined;
-  const payload: MlPreflight = mlPreflightSchema.parse({
-    uid,
-    integracaoId: checked.integracaoId,
-    consulta: read,
-  });
-  const audience = process.env.ERP_MCP_ML_URL;
-  if (!audience || !/^https:\/\/[a-z0-9.-]+\/api\/internal\/mcp\/preflight$/.test(audience))
-    throw new McpError('A consulta ao Mercado Livre está desativada.');
-  const client = await new GoogleAuth().getIdTokenClient(audience);
-  const token = await client.idTokenProvider.fetchIdToken(audience);
-  const response = await fetch(audience, {
-    method: 'POST',
-    redirect: 'error',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(30_000),
-  });
-  if (!response.ok)
-    throw new McpError(
-      'Não foi possível confirmar a conta, a categoria, a guia ou os anúncios no Mercado Livre. Revise os identificadores e tente uma seleção menor.',
-    );
-  return mlPreflightResult.parse(await response.json());
+  if (!consulta) return undefined;
+  return askPreflight(
+    {
+      url: process.env.ERP_MCP_ML_URL,
+      disabled: 'A consulta ao Mercado Livre está desativada.',
+      refused:
+        'Não foi possível confirmar a conta, a categoria, a guia ou os anúncios no Mercado Livre. Revise os identificadores e tente uma seleção menor.',
+      result: mlPreflightResult,
+    },
+    mlPreflightSchema.parse({ uid, integracaoId, consulta }),
+  );
 }

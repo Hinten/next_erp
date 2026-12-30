@@ -27,7 +27,7 @@ function getDb() {
 
 const id = () => randomUUID().replace(/-/g, '');
 
-describe.skipIf(!EMULATED)('onProdutoMediaChanged — reconcileMediaMarks (emulator)', () => {
+describe.skipIf(!EMULATED)('reconcileMediaMarks (emulator)', () => {
   /** Seed a finalized arquivo doc; `marked` stamps an existing past mark. */
   const seedArquivo = async (
     db: ReturnType<typeof getDb>,
