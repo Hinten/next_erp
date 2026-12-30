@@ -238,8 +238,8 @@ function situacaoParadaLi(
     return situacao(
       'Oculto na loja',
       'yellow',
-      'O primeiro envio não terminou de mostrar o produto. Marque «Mostrar na loja quando terminar» ' +
-        'e clique em Enviar.',
+      'O primeiro envio não terminou de mostrar o produto. Clique em Enviar com «Mostrar na loja ' +
+        'quando terminar» marcado.',
     );
   }
   if (card.pausado) {
@@ -339,7 +339,7 @@ export function motivoDesligadoLi(acao: AcaoDoCartaoLi, card: RespostaAnuncioLi)
   }
   if (temProblemaLi(principalLi(card).tipo)) return DESVINCULE_ANTES;
   return acao === ACAO_ANUNCIO_LI.reativar && !card.primeiraTerminada
-    ? 'O primeiro envio não terminou. Marque «Mostrar na loja quando terminar» e clique em Enviar.'
+    ? 'O primeiro envio não terminou. Clique em Enviar com «Mostrar na loja quando terminar» marcado.'
     : null;
 }
 

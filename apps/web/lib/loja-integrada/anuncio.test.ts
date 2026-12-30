@@ -126,8 +126,8 @@ describe('situacaoDoCartaoLi', () => {
     'Na última leitura, o produto estava na lixeira da loja. Restaure no painel da loja e depois ' +
     'clique em Enviar.';
   const OCULTO =
-    'O primeiro envio não terminou de mostrar o produto. Marque «Mostrar na loja quando terminar» ' +
-    'e clique em Enviar.';
+    'O primeiro envio não terminou de mostrar o produto. Clique em Enviar com «Mostrar na loja ' +
+    'quando terminar» marcado.';
   const TIRADO =
     'O ERP tirou o produto da loja. Para voltar, clique em Reativar. Se alguém o mostrou pelo ' +
     'painel, ele pode estar à venda.';
@@ -483,6 +483,13 @@ describe('situacaoDoCartaoLi', () => {
     ['linked by the import, never sent', {}, 'Vinculado', 'gray', EXISTE],
     ['only the card was saved', { estado: rascunho, acao: enviar }, 'Vinculado', 'gray', EXISTE],
     [
+      'the same, with the stamp of that save: it was not sent either',
+      { estado: rascunho, acao: enviar, fichaEm: 1_000 },
+      'Vinculado',
+      'gray',
+      EXISTE,
+    ],
+    [
       'linked by the import, in test: a send can be prepared there too',
       { modo: MODO_LI.dryRun },
       'Vinculado',
@@ -518,7 +525,7 @@ describe('the buttons', () => {
   const ESPERE = 'Espere a ação em andamento terminar.';
   const ANTES = 'Desvincule o produto inteiro antes.';
   const PRIMEIRO =
-    'O primeiro envio não terminou. Marque «Mostrar na loja quando terminar» e clique em Enviar.';
+    'O primeiro envio não terminou. Clique em Enviar com «Mostrar na loja quando terminar» marcado.';
 
   it.each<[string, Partial<RespostaAnuncioLi>, readonly AcaoDoCartaoLi[]]>([
     ['linked', {}, [pausar, reativar, 'desvincular']],

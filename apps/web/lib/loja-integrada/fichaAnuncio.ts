@@ -112,6 +112,10 @@ export const SEM_RASCUNHO_LI: RascunhoCartaoLi = {
   skuProcurado: null,
 };
 
+/** The word about one SKU: said of another one than the card asks for, it is no word at all. */
+const palavraVivaLi = (card: RespostaAnuncioLi, skuProcurado: string | null) =>
+  skuProcurado === card.skuIncerto ? skuProcurado : null;
+
 /**
  * The draft without what the card has outrun: a dead edit, and the word about a SKU the card does
  * not ask for now. The same object when there is nothing to drop. ⚠️ To be stored, never only shown:
@@ -122,7 +126,7 @@ export function rascunhoVivoLi(
   rascunho: RascunhoCartaoLi,
 ): RascunhoCartaoLi {
   const edicao = edicaoVivaLi(card, rascunho.edicao);
-  const skuProcurado = rascunho.skuProcurado === card.skuIncerto ? rascunho.skuProcurado : null;
+  const skuProcurado = palavraVivaLi(card, rascunho.skuProcurado);
   return edicao === rascunho.edicao && skuProcurado === rascunho.skuProcurado
     ? rascunho
     : { ...rascunho, edicao, skuProcurado };
@@ -171,8 +175,7 @@ export function corpoDoEnviarLi(pedido: {
     },
     fichaVistaEm: vista.fichaEm,
     opcoes,
-    // The word is about one SKU: said of another one, it is no word at all.
-    confirmouAusencia: skuProcurado === card.skuIncerto ? skuProcurado : null,
+    confirmouAusencia: palavraVivaLi(card, skuProcurado),
   };
 }
 
