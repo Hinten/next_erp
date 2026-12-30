@@ -147,7 +147,7 @@ describe('the list of problems', LIMITE, () => {
         const [esperada, ...outras] = problemasLocaisAmazon({
           ...{ chave: 'f1', projecao, ficha: { ...ficha, ilegiveis: [] } },
           avaliacao: { ...avaliacao, erros: [erro] },
-        }).filter(({ tipo }) => tipo === T.regra || tipo === T.semCampo);
+        }).filter(({ tipo }) => [T.regra, T.semCampo, T.calculoAusente].some((t) => t === tipo));
         expect(outras, onde).toEqual([]);
         const mesma = (dela: ProblemaFichaAmazon): boolean =>
           dela.id.startsWith(esperada?.id ?? '?') && dela.comoCorrigir === esperada?.comoCorrigir;

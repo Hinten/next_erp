@@ -750,6 +750,12 @@ Cached `getDefinitionsProductType` (locale `pt_BR`) for publishing. Not needed b
   - **Each fault once:** a theme the product type refuses is one row for the whole family; Amazon's "missing" goes into our row that already says it; a value nobody can read replaces "fill in".
   - **A click never leads to a folded field:** the drawing and the rows read an error's places with one function. The place on the page is looked up at the click, so a listing that is not open has its rows too.
   - **A choice of several fields, none filled in, is one missing value,** on each of those fields. A row of another language, store or currency is one thing to remove, whatever is wrong in it.
+- **Amendment (2026-12-23, PR 11-d2c: what only the family and the produto can tell; pure code, with no screen yet):**
+  - **Stricter on a new listing than on a live one.** A missing or repeated combination, a missing price, weight, box or photo is an error on a listing that is not on Amazon yet, also in a family that is, and a warning on a live one. These errors will stop the real send, never the validation at Amazon.
+  - **A combination is compared only when every axis is known and readable,** and two values are the same only when they are equal exactly: nobody knows yet whether Amazon tells `Azul` from `azul`. A variation nobody could compare is listed apart, never called right.
+  - **What several listings share is one row:** the theme, the parent's photo, the price the parent passes on, the weight no variation has, the component of a kit.
+  - **The weight of a kit must be real.** The shared kit calculation gives a component with no weight 0.3 kg and says nothing. `faltasDoPacote` names that component instead, also when a variation takes its weight from a parent that is a kit. The send of the package (11-h3) must read the weight by the same rules.
+  - **The three parentage attributes** are built in one place, which also says what could not be built. A send stops there, since Amazon accepts a child with no parent and says nothing.
 
 ### Step 12: Stock sync — PRE
 

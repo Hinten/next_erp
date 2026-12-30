@@ -107,6 +107,12 @@ describe('rows with one id', () => {
     };
     expect(emQualquerOrdem(soPeso, soCor)).toEqual(['peso', 1, 'a']);
     expect(emQualquerOrdem(soPeso, soCor, osDois)).toEqual(['peso', 0, 'c']);
+    // With no schema loaded nobody knows the section, and another listing does.
+    const semEsquema = marcadorAmazon(null)(['peso', 'cor']);
+    expect(emQualquerOrdem(semEsquema, soCor)).toEqual(['cor', 2, 'b']);
+    expect(emQualquerOrdem(semEsquema, soCor, osDois)).toEqual(['peso', 0, 'c']);
+    expect(emQualquerOrdem(soCor, semEsquema, osDois)).toEqual(['peso', 0, 'c']);
+    expect(emQualquerOrdem(semEsquema, semEsquema)).toEqual(['peso', -1, undefined]);
     // One that marks nothing is before all of them, and knows no place.
     expect(emQualquerOrdem(marcar([]), soCor, osDois)).toEqual(['peso', 0, 'c']);
   });
@@ -209,8 +215,9 @@ describe('rows with one id', () => {
   it('two listings, two places or two kinds are two rows', () => {
     const outra = linha(T.regra, { falta: true, chave: 'f2' });
     const outroLugar = linha(T.regra, { falta: true, lugares: [['cor', 1]] });
-    const outroTipo = linha(T.semCampo);
-    expect(juntarProblemasAmazon([falta, outroLugar, outroTipo], [outra])).toHaveLength(4);
+    const sku = linha(T.skuRecusado, { atributos: [] });
+    const repetido = linha(T.skuRepetido, { atributos: [] });
+    expect(juntarProblemasAmazon([falta, outroLugar, sku, repetido], [outra])).toHaveLength(5);
   });
 });
 
@@ -284,9 +291,9 @@ describe('the "missing" of Amazon', () => {
   });
 
   it('goes into its own row before a shared one', () => {
-    const comum = linha(T.temaAusente, { chave: null });
+    const comum = linha(T.semPeso, { chave: null, falta: true });
     expect(resumo([comum, falta], [daAmazon('erro')])).toEqual([
-      'null tema-ausente erro 0',
+      'null sem-peso erro 0',
       'f1 regra erro 1',
     ]);
   });
@@ -310,6 +317,48 @@ describe('the "missing" of Amazon', () => {
     expect(resumo([falta], [daAmazon('erro', { amazon })])).toEqual(['f1 regra erro 3']);
   });
 
+  it.each([
+    [T.semPeso, CALCULO_AMAZON.pacote],
+    [T.semMedidas, CALCULO_AMAZON.pacote],
+    [T.kitSemCalculo, CALCULO_AMAZON.pacote],
+    [T.semPreco, CALCULO_AMAZON.preco],
+    [T.precoInvertido, CALCULO_AMAZON.preco],
+  ])('goes into the produto row: %s', (tipo, calculo) => {
+    const atributos = ['item_package_weight'];
+    const destino = produto(calculo);
+    const doErp = linha(tipo, { atributos, destino });
+    expect(resumo([doErp], [daAmazon('erro', { atributos, destino, falta: false })])).toEqual([
+      `f1 ${tipo} erro 1`,
+    ]);
+  });
+
+  it('with no name, goes into the row about the same thing in the produto', () => {
+    const semNome = daAmazon('erro', { atributos: [], destino: produto(CALCULO_AMAZON.foto) });
+    const semFoto = (chave: string | null) =>
+      linha(T.semFoto, { ...{ chave, atributos: [] }, destino: produto(CALCULO_AMAZON.foto) });
+    expect(resumo([semFoto('f1')], [semNome])).toEqual(['f1 sem-foto erro 1']);
+    // The photo of the parent, which this listing shows too.
+    expect(resumo([semFoto(null)], [semNome])).toEqual(['null sem-foto erro 1']);
+    expect(resumo([semFoto('f2')], [semNome])).toHaveLength(2);
+    // A shared row that is about others: the component of another kit.
+    expect(resumo([{ ...semFoto(null), chaves: ['f2'] }], [semNome])).toHaveLength(2);
+    const outroSku = { ...semFoto(null), chaves: ['f2'] };
+    expect(resumo([semFoto(null), outroSku], [semNome])).toEqual(['null sem-foto erro 1']);
+    const doPreco = { atributos: [], destino: produto(CALCULO_AMAZON.preco) };
+    expect(resumo([linha(T.semPreco, doPreco)], [semNome])).toHaveLength(2);
+    // The account has no price table: what is missing is the price.
+    const semTabela = linha(T.semTabelaPreco, { atributos: [], destino: { tipo: 'conta' } });
+    expect(resumo([semTabela], [daAmazon('erro', doPreco)])).toEqual([
+      'f1 sem-tabela-preco erro 1',
+    ]);
+    expect(resumo([semTabela], [semNome])).toHaveLength(2);
+    // It names the attribute too, and the row about the account does not.
+    const comNome = linha(T.semTabelaPreco, { destino: { tipo: 'conta' } });
+    expect(resumo([comNome], [daAmazon('erro', { destino: doPreco.destino })])).toEqual([
+      'f1 sem-tabela-preco erro 1',
+    ]);
+  });
+
   it('that says nothing of what is missing stays', () => {
     const destino = { tipo: 'nao-localizado' as const };
     const perdida = daAmazon('erro', { atributos: [], destino });
@@ -323,14 +372,60 @@ describe('the "missing" of Amazon', () => {
     expect(resumo([falta, peso], [dois])).toEqual(['f1 regra erro 1', 'f1 regra erro 1']);
   });
 
-  it('is not the same fault as a wrong value, an old answer or another answer', () => {
+  it('is not the same fault as a wrong value, a bad photo, an old answer or another answer', () => {
+    const foto = { atributos: [], destino: produto(CALCULO_AMAZON.foto) };
     const pares: readonly (readonly [ProblemaFichaAmazon, ProblemaFichaAmazon])[] = [
       [linha(T.regra), daAmazon('erro')],
+      [linha(T.fotoSemArquivo, foto), daAmazon('erro', foto)],
+      [linha(T.semFoto, foto), linha(T.amazon, { ...foto, amazon: [resposta('erro')] })],
       [falta, daAmazon('erro', { superado: true })],
       [falta, daAmazon('erro', { chave: 'f2' })],
       [linha(T.amazon), daAmazon('erro')],
     ];
     for (const par of pares) expect(juntarProblemasAmazon(par)).toHaveLength(2);
+  });
+});
+
+describe('what the validator says of a computed value', () => {
+  const peso = { atributos: ['item_package_weight'], destino: produto(CALCULO_AMAZON.pacote) };
+  const daRegra = linha(T.regra, peso);
+
+  it('is the row of the produto, for the listings that row speaks of', () => {
+    for (const dela of [daRegra, linha(T.calculoAusente, peso)]) {
+      expect(resumo([dela], [linha(T.semPeso, { ...peso, nivel: 'aviso' })])).toEqual([
+        'f1 sem-peso aviso 0',
+      ]);
+    }
+    const deVarios = { ...linha(T.semPeso, { ...peso, chave: null }), chaves: ['f1', 'f2'] };
+    const dosDois = [daRegra, linha(T.regra, { ...peso, chave: 'f2' })];
+    expect(resumo(dosDois, [deVarios])).toEqual(['null sem-peso erro 0']);
+    expect(resumo(dosDois, [{ ...deVarios, chaves: ['f1'] }])).toEqual([
+      ...['null sem-peso erro 0', 'f2 regra erro 0'],
+    ]);
+  });
+
+  it('a photo with no file: only when there is no main photo, and that row leads to it', () => {
+    const foto = {
+      ...{ atributos: ['main_product_image_locator'], destino: produto(CALCULO_AMAZON.foto) },
+    };
+    const semArquivo = linha(T.fotoSemArquivo, { ...foto, chave: null });
+    const semPrincipal = linha(T.calculoAusente, foto);
+    const dasDuas = { ...semArquivo, chaves: ['f1', 'f2'] };
+    expect(resumo([semPrincipal], [dasDuas])).toEqual(['null foto-sem-arquivo erro 0']);
+    expect(resumo([semPrincipal], [{ ...semArquivo, chaves: ['f2'] }])).toHaveLength(2);
+    // There is one, and the validator refuses it: the photo with no file is another.
+    expect(resumo([linha(T.regra, foto)], [dasDuas])).toHaveLength(2);
+  });
+
+  it('stays when nobody says why, or when it asks for more', () => {
+    expect(resumo([daRegra])).toHaveLength(1);
+    expect(resumo([linha(T.calculoAusente, peso)])).toHaveLength(1);
+    const medidas = { ...peso, atributos: ['item_package_dimensions'] };
+    expect(resumo([daRegra], [linha(T.semMedidas, medidas)])).toHaveLength(2);
+    const umDosDois = linha(T.regra, { ...peso, atributos: [...peso.atributos, 'cor'] });
+    expect(resumo([umDosDois], [linha(T.semPeso, peso)])).toHaveLength(2);
+    // A person types this one.
+    expect(resumo([linha(T.regra, { atributos: ['cor'] })], [linha(T.ilegivel)])).toHaveLength(2);
   });
 });
 
@@ -363,6 +458,23 @@ describe('the order', () => {
       ['cor', 1],
     ].map((lugar) => linha(T.regra, { lugares: [lugar] }));
     expect(juntarProblemasAmazon(delas)).toEqual(delas);
+  });
+});
+
+describe('a value the validator misses', () => {
+  it('leaves the answer of Amazon in its own row, which knows the produto to correct', () => {
+    const [peso, pacote] = [{ atributos: ['item_package_weight'] }, produto(CALCULO_AMAZON.pacote)];
+    const ausente = linha(T.calculoAusente, { ...peso, destino: pacote });
+    const dela = daAmazon('aviso', { ...peso, destino: pacote });
+    const semPeso = linha(T.semPeso, { ...peso, chave: null, destino: pacote });
+    expect(resumo([ausente], [dela])).toEqual([
+      ...['f1 calculo-ausente erro 0', 'f1 amazon-falta aviso 1'],
+    ]);
+    // The produto's row says what is missing, so it takes the answer and replaces the other.
+    expect(resumo([ausente], [dela], [semPeso])).toEqual(['null sem-peso erro 1']);
+    expect(resumo(juntarProblemasAmazon([ausente], [dela]), [semPeso])).toEqual([
+      'null sem-peso erro 1',
+    ]);
   });
 });
 
