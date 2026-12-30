@@ -13,6 +13,7 @@ import {
 import type { RankedFilter, RankedResult } from '@delfrance/ui';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import {
+  CHAVE_PRODUTOS_COM_PROBLEMA,
   MAX_PROBLEMAS_LIDOS,
   descreverFiltro,
   escreverFiltro,
@@ -76,7 +77,7 @@ function ProblemasFilter({
   const [rascunho, setRascunho] = useState(aplicado ?? PADRAO);
 
   const consulta = useQuery({
-    queryKey: ['produtos-com-problema', aplicado?.efeito],
+    queryKey: [...CHAVE_PRODUTOS_COM_PROBLEMA, aplicado?.efeito],
     enabled: aplicado !== null,
     queryFn: () => lerProblemasAbertos(getFirebaseFirestore(), aplicado!.efeito),
     // The operator fixes a listing in another tab and comes back to this one.

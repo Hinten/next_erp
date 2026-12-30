@@ -1,3 +1,4 @@
+import { useEffect , StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   act,
@@ -181,7 +182,6 @@ vi.mock('@delfrance/data', async () => {
   };
 });
 
-import { StrictMode } from 'react';
 import { MAX_PAGES, MAX_RESTORED_PAGES, SCROLL_PERSIST_DEBOUNCE_MS, TableView } from './TableView';
 import { listViewMemoryKey, readListViewMemory, writeListViewMemory } from './listViewMemory';
 
@@ -597,6 +597,44 @@ describe('TableView', () => {
       await screen.findByText('product-9');
       expect(names()).toEqual(['product-2', 'product-3', 'product-9']);
       expect(screen.queryByText('Coluna a')).toBeNull();
+    });
+
+    it('removing one reads the rows of the other once', async () => {
+      // As the real controls do: publish from an effect, `null` once removed.
+      const Controle = ({ id, value, publish }: { id: string } & Controls) => {
+        useEffect(() => {
+          publish(value === undefined ? null : { value, ids: idsDe[id]!, columns: [] });
+        }, [id, value, publish]);
+        return null;
+      };
+      type Controls = Pick<
+        Parameters<RankedFilter<z.infer<typeof testSchema>>['renderControl']>[0],
+        'value' | 'publish'
+      >;
+      const idsDe: Record<string, string[]> = { a: ['3', '1', '2'], b: ['2', '3', '9'] };
+      const filtros = ['a', 'b'].map((key) => ({
+        ...ranking(key, []),
+        renderControl: ({ value, publish }: Controls) => (
+          <Controle key={value ?? 'off'} id={key} value={value} publish={publish} />
+        ),
+      }));
+      searchParamsRef.current = new URLSearchParams('a=eq:x&b=eq:y');
+      wrap(
+        <TableView
+          schema={testSchema}
+          collection={fakeCollection()}
+          db={{} as never}
+          defaultColumns={['nome']}
+          rankedFilters={filtros}
+        />,
+      );
+      await screen.findByText('product-3');
+      expect(readRanked).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(screen.getByRole('button', { name: /Remover filtro Filtro a/ }));
+      await screen.findByText('product-9');
+      expect(names()).toEqual(['product-2', 'product-3', 'product-9']);
+      expect(readRanked).toHaveBeenCalledTimes(2);
     });
 
     it('reads nothing when they have no product in common', async () => {

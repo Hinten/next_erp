@@ -21,6 +21,9 @@ export interface FiltroProblemas {
   readonly canal: CanalProblemaAnuncio | null;
 }
 
+/** Prefix of every read below, for whoever changes a row to refresh the products list. */
+export const CHAVE_PRODUTOS_COM_PROBLEMA = ['produtosComProblema'] as const;
+
 /** Far above what one catalog should have open; over it, the control says so. */
 export const MAX_PROBLEMAS_LIDOS = 5_000;
 

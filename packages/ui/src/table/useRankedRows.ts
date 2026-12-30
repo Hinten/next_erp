@@ -75,11 +75,22 @@ export function useRankings<T>(
       return value === undefined ? [] : [[key, afterColumn, value]];
     }),
   );
+  const active = JSON.parse(activeKey) as [key: string, afterColumn: string, value: string][];
+  const results = active.map(([key, , value]) => {
+    const result = published[key];
+    return result?.value === value ? result : null;
+  });
+  // Only what the ACTIVE rankings say. A control whose chip was just removed
+  // publishes `null`, and that must not restart the cursor of the others.
+  const [inputs, setInputs] = useState({ activeKey, results });
+  if (inputs.activeKey !== activeKey || results.some((r, i) => r !== inputs.results[i])) {
+    setInputs({ activeKey, results });
+  }
   const ranking = useMemo<CombinedRanking<T> | null>(() => {
-    const active = JSON.parse(activeKey) as [key: string, afterColumn: string, value: string][];
-    const ready = active.flatMap(([key, afterColumn, value]) => {
-      const result = published[key];
-      return result?.value === value ? [{ afterColumn, result }] : [];
+    const active = JSON.parse(inputs.activeKey) as [key: string, afterColumn: string][];
+    const ready = active.flatMap(([, afterColumn], i) => {
+      const result = inputs.results[i];
+      return result ? [{ afterColumn, result }] : [];
     });
     const [first, ...others] = ready;
     if (!first || ready.length < active.length) return null;
@@ -88,7 +99,7 @@ export function useRankings<T>(
       ids: first.result.ids.filter((id) => allowed.every((set) => set.has(id))),
       columns: ready.map(({ afterColumn, result }) => ({ afterColumn, columns: result.columns })),
     };
-  }, [activeKey, published]);
+  }, [inputs]);
   return {
     ranked: activeKey !== '[]',
     ranking,
