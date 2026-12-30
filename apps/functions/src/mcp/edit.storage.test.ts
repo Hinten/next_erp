@@ -14,6 +14,7 @@ import {
 } from '@delfrance/schemas';
 import { mlStrictChart } from '@delfrance/schemas/mercado-livre';
 import {
+  categoriaCollection,
   fotoReferenciaCollection,
   grupoDeVariacoesCollection,
   integracaoCollection,
@@ -311,6 +312,99 @@ it('lets the other parts use the variations the same proposal creates', async ()
     precos: { [c.listaId]: { valor: 110 } },
   });
   expect(await ler(id + '-p')).toMatchObject({ nome: 'Conjunto P', pesoBrutoKg: 0.2 });
+});
+
+it('turns a simple product into variations as the two separate tools do, stock unit included', async () => {
+  const c = await cenario();
+  const categoria = randomUUID();
+  await categoriaCollection
+    .docRef(db, {}, categoria)
+    .set(categoriaCollection.parse({ nome: 'Vestidos' }));
+  const simples = async () => {
+    const id = randomUUID();
+    const sku = 'SP' + id.slice(0, 8);
+    const comum = {
+      nome: 'Vestido',
+      pesoBrutoKg: 0.2,
+      codPai: 'VELHO',
+      gtin: '7891234567895',
+      publicado: false,
+    };
+    await produto(id).set(produtoCollection.parse({ ...comum, sku, filhoUnicoId: id + '-un' }));
+    // The operator gave the unit its own width: neither way may undo that.
+    await produto(id + '-un').set(
+      produtoCollection.parse({ ...comum, sku: sku + '-UN', paiId: id, larguraCm: 9 }),
+    );
+    return { id, sku };
+  };
+  const alteracoes = {
+    nome: 'Vestido longo',
+    pesoBrutoKg: 0.9,
+    larguraCm: 30,
+    codPai: 'NOVO',
+    ehUsado: true,
+    categoriaId: categoria,
+  };
+  const novas = (sku: string) => ({
+    variacoes: ['p', 'm'].map((varianteId) => ({ grupoId: c.grupoId, varianteId })),
+    reaproveitarEmSku: sku + '-p',
+  });
+  const [junto, separado] = [await simples(), await simples()];
+  const proposal = await propor(EDIT, {
+    produtoId: junto.id,
+    alteracoes,
+    novasVariacoes: novas(junto.sku),
+  });
+  expect(await aprovar(proposal)).toMatchObject({ status: 'applied' });
+  for (const [tool, input] of [
+    ['propor_alteracao_produto', { alteracoes }],
+    ['propor_variacoes', novas(separado.sku)],
+  ] as const)
+    await aprovar(await propor(tool, { produtoId: separado.id, ...input }));
+
+  const lido = async ({ id, sku }: typeof junto) => {
+    const { ultimaModificacao: _u, timestamp: _t, ...dados } = (await ler(id + '-un'))!;
+    return JSON.parse(JSON.stringify(dados).replaceAll(id, 'ID').replaceAll(sku, 'SKU')) as object;
+  };
+  expect(await lido(junto)).toEqual(await lido(separado));
+  expect(await lido(junto)).toMatchObject({
+    nome: 'Vestido longo P',
+    sku: 'SKU-p',
+    gtin: null,
+    pesoBrutoKg: 0.9,
+    larguraCm: 9,
+    codPai: 'NOVO',
+    ehUsado: true,
+  });
+  // The operator sees it before approving.
+  expect(proposal.preview.variacoes).toMatchObject([
+    { produtoId: junto.id + '-un', antes: { pesoBrutoKg: 0.2 }, depois: { pesoBrutoKg: 0.9 } },
+    { antes: null, depois: { pesoBrutoKg: 0.9 } },
+  ]);
+});
+
+it('orders the existing variations and puts the created ones after them', async () => {
+  const c = await cenario();
+  const id = await c.familia();
+  const sku = 'CJ' + id.slice(0, 8);
+  const proposal = await propor(EDIT, {
+    produtoId: id,
+    novasVariacoes: {
+      variacoes: ['p', 'm', 'g'].map((varianteId) => ({ grupoId: c.grupoId, varianteId })),
+    },
+    variacoes: { ordem: [id + '-m', id + '-p'] },
+  });
+  expect(proposal.preview).toMatchObject({
+    ordemAntes: [sku + '-p', sku + '-m'],
+    ordemDepois: [sku + '-m', sku + '-p', sku + '-g'],
+  });
+  await aprovar(proposal);
+  for (const [ordem, filho] of [id + '-m', id + '-p', proposal.id + '-v3'].entries())
+    expect(await ler(filho)).toMatchObject({ ordem });
+  // An existing variation left out is still refused.
+  await expect(
+    propor(EDIT, { produtoId: id, variacoes: { ordem: [id + '-m', id + '-p'] } }),
+  ).rejects.toThrow(/cada variação/);
 });
 
 it('saves for each part exactly what the tool that does only that part saves', async () => {

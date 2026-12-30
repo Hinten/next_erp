@@ -177,6 +177,8 @@ const perTool: Record<string, string> = {
     'Campos a mudar no produto pai, como em propor_alteracao_produto. Só os que mudam.',
   'propor_edicao_produto:variacoes':
     'Nome, SKU, GTIN e código no fornecedor de variações existentes, e a ordem delas, como em propor_alteracao_variacoes.',
+  'propor_edicao_produto:variacoes.ordem':
+    'IDs de todas as variações que já existem, na nova ordem. As criadas em novasVariacoes entram no fim, na ordem das opções.',
   'propor_edicao_produto:novasVariacoes':
     'Combinações a criar, como em propor_variacoes: liste também todas as opções já existentes. As novas nascem com o nome, o peso e as medidas que esta mesma proposta deixa no pai. Não vale para um produto que já é kit.',
   'propor_edicao_produto:kit':
