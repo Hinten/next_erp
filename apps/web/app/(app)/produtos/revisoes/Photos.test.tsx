@@ -84,9 +84,9 @@ describe('Upload', () => {
 describe('Photos', () => {
   const pause = () => new Promise((resolve) => setTimeout(resolve, 1));
   const ids = (prefix: string) => Array.from({ length: 54 }, (_, i) => prefix + i);
-  const show = (list: string[]) =>
+  const show = (list: string[], client = new QueryClient()) =>
     render(
-      <QueryClientProvider client={new QueryClient()}>
+      <QueryClientProvider client={client}>
         <MantineTestProvider>
           <Photos ids={list} />
         </MantineTestProvider>
@@ -112,8 +112,23 @@ describe('Photos', () => {
     await waitFor(() => expect(document.querySelectorAll('img')).toHaveLength(53), {
       timeout: 5000,
     });
-    expect(screen.getAllByText('Foto indisponível ou expirada.')).toHaveLength(1);
+    // The server's own reason: a photo refused for the call limit has not expired.
+    expect(screen.getAllByText('Foto ausente.')).toHaveLength(1);
     expect(peak).toBe(3);
+  });
+
+  it('does not ask for the photos again when the proposal is reopened', async () => {
+    const photo = vi.spyOn(consoleApi, 'photo').mockResolvedValue({ base64: 'AAAA' });
+    const client = new QueryClient();
+    const loaded = () => expect(document.querySelectorAll('img')).toHaveLength(3);
+    const first = show(['d0', 'd1', 'd2'], client);
+    await waitFor(loaded);
+    first.unmount();
+    // A photo dropped with its last reader is dropped in a timer, not in the unmount.
+    await pause();
+    show(['d0', 'd1', 'd2'], client);
+    await waitFor(loaded);
+    expect(photo).toHaveBeenCalledTimes(3);
   });
 
   it('asks for no more photos of a proposal that was closed', async () => {

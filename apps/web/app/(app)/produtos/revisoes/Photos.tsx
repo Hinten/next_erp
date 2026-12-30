@@ -55,16 +55,18 @@ async function inTurn<T>(call: () => Promise<T>, signal: AbortSignal): Promise<T
 /** A staged photo's bytes, shared by its thumbnail and the viewer. `null` reads nothing. */
 function usePrivatePhoto(id: string | null) {
   const { user } = useAuth();
-  const { data, isError } = useQuery({
+  const { data, isError, error } = useQuery({
     queryKey: ['erpMcp', user?.uid, 'photo', id],
     queryFn: ({ signal }) => inTurn(() => consoleApi.photo(id!), signal),
     enabled: Boolean(user) && id !== null,
     retry: false,
     // The bytes behind an uploadId never change: zooming must not fetch them again.
     staleTime: Infinity,
-    gcTime: 0,
+    // Nor must reopening the proposal: each photo costs one of the operator's 120 calls
+    // per minute, and approving needs one too.
+    gcTime: 5 * 60_000,
   });
-  return { url: data ? 'data:image/jpeg;base64,' + data.base64 : null, isError };
+  return { url: data ? 'data:image/jpeg;base64,' + data.base64 : null, isError, error };
 }
 
 /** Opens the viewer on a photo. `label` names the button, unique on the screen. */
@@ -86,12 +88,12 @@ function Zoomable({ zoom, children }: { zoom: Zoom | undefined; children: React.
 }
 
 function Thumbnail({ id, zoom }: { id: string; zoom?: Zoom }) {
-  const { url, isError } = usePrivatePhoto(id);
+  const { url, isError, error } = usePrivatePhoto(id);
   return (
     <Stack gap={4}>
       {isError ? (
         <Text size="sm" c="red">
-          Foto indisponível ou expirada.
+          {errorMessage(error)}
         </Text>
       ) : url ? (
         <Zoomable zoom={zoom}>
