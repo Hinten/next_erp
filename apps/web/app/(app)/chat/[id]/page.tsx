@@ -4,7 +4,7 @@ import { Suspense, useMemo, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { Alert, Badge, Box, Button, Group, Skeleton, Stack, Text, Title } from '@mantine/core';
 import { PERM } from '@delfrance/auth';
-import { RecordUnansweredAlert, useRecordPresence } from '@delfrance/ui';
+import { RecordAbsenceAlert, useRecordPresence } from '@delfrance/ui';
 import { usePermission } from '@/lib/auth';
 import { ORIGEM_CONVERSA, type Conversa } from '@delfrance/schemas';
 import { WhatsappModelosModal } from '../_components/WhatsappModelosModal';
@@ -28,7 +28,7 @@ export default function ConversaDetailPage() {
 
   const docSnap = useDocSnapshot(docRef);
   const { data, loading, error } = docSnap;
-  const presence = useRecordPresence(docSnap, params.id);
+  const presence = useRecordPresence(docSnap, docRef);
   const { allowed } = usePermission(PERM.chat.write);
   const [picker, setPicker] = useState<{ id: string; conversa: Conversa } | null>(null);
   const abrirModelos =
@@ -53,11 +53,12 @@ export default function ConversaDetailPage() {
       <Stack style={{ flex: 1, minHeight: 0 }} gap={0}>
         {error && <Alert color="red">{error.message}</Alert>}
         {presence === 'loading' && <Skeleton height={64} m="md" />}
-        {presence === 'unanswered' && <RecordUnansweredAlert />}
-        {presence === 'missing' && (
+        {presence === 'missing' ? (
           <Suspense fallback={<Skeleton height={40} />}>
             <ConversaAliasRedirect conversaId={params.id} />
           </Suspense>
+        ) : (
+          <RecordAbsenceAlert presence={presence} />
         )}
         {!loading && data && (
           <>

@@ -4,9 +4,16 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 
 const h = vi.hoisted(() => ({
+  exists: false,
   snap: {} as { data: null | undefined; loading: boolean; error: undefined; fromCache?: boolean },
 }));
 
+vi.mock('firebase/firestore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('firebase/firestore')>()),
+  waitForPendingWrites: () => Promise.resolve(),
+  runTransaction: (_db: unknown, fn: (tx: unknown) => Promise<unknown>) =>
+    fn({ get: () => Promise.resolve({ exists: () => h.exists }) }),
+}));
 vi.mock('@delfrance/data/hooks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@delfrance/data/hooks')>()),
   useDocSnapshot: () => h.snap,
@@ -22,6 +29,7 @@ import { BalancoContagemScreen } from './BalancoContagemScreen';
 import { BalancoRevisaoScreen } from './BalancoRevisaoScreen';
 
 beforeEach(() => {
+  h.exists = false;
   h.snap = { data: null, loading: false, error: undefined };
 });
 
@@ -44,9 +52,17 @@ describe.each([
     expect(screen.queryByText('Balanço não encontrado.')).toBeNull();
   });
 
-  it('absence confirmed by the server is', () => {
+  it('absence confirmed by the server is', async () => {
     h.snap.fromCache = false;
     show();
-    expect(screen.getByText('Balanço não encontrado.')).toBeTruthy();
+    expect(await screen.findByText('Balanço não encontrado.')).toBeTruthy();
+  });
+
+  it('absence reported by a damaged cache is not', async () => {
+    h.snap.fromCache = false;
+    h.exists = true;
+    show();
+    expect(await screen.findByText(/este navegador não consegue abri-lo/)).toBeTruthy();
+    expect(screen.queryByText('Balanço não encontrado.')).toBeNull();
   });
 });

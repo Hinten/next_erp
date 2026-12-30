@@ -4,9 +4,16 @@ import type { ReactNode } from 'react';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 
 const h = vi.hoisted(() => ({
+  exists: false,
   snap: {} as { data: null; loading: boolean; error: undefined; fromCache?: boolean },
 }));
 
+vi.mock('firebase/firestore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('firebase/firestore')>()),
+  waitForPendingWrites: () => Promise.resolve(),
+  runTransaction: (_db: unknown, fn: (tx: unknown) => Promise<unknown>) =>
+    fn({ get: () => Promise.resolve({ exists: () => h.exists }) }),
+}));
 vi.mock('@delfrance/data/hooks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@delfrance/data/hooks')>()),
   useDocSnapshot: () => h.snap,
@@ -37,6 +44,7 @@ const show = () =>
   );
 
 beforeEach(() => {
+  h.exists = false;
   h.snap = { data: null, loading: false, error: undefined };
 });
 
@@ -47,9 +55,17 @@ describe('/chat/[id] — is the conversa really missing?', () => {
     expect(screen.queryByText('alias')).toBeNull();
   });
 
-  it('absence confirmed by the server does', () => {
+  it('absence confirmed by the server does', async () => {
     h.snap.fromCache = false;
     show();
-    expect(screen.getByText('alias')).toBeTruthy();
+    expect(await screen.findByText('alias')).toBeTruthy();
+  });
+
+  it('absence reported by a damaged cache is not', async () => {
+    h.snap.fromCache = false;
+    h.exists = true;
+    show();
+    expect(await screen.findByText(/este navegador não consegue abri-lo/)).toBeTruthy();
+    expect(screen.queryByText('alias')).toBeNull();
   });
 });

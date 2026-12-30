@@ -33,7 +33,7 @@ export function useBalanco(balancoId: string): BalancoCarregado {
   const ref = useMemo(() => balancoCollection.docRef(db, {}, balancoId), [db, balancoId]);
   const snap = useDocSnapshot<Balanco>(ref);
   const { data, error } = snap;
-  const presence = useRecordPresence(snap, balancoId);
+  const presence = useRecordPresence(snap, ref);
   const balanco = data === undefined ? undefined : (data?.data ?? null);
   return {
     balanco,

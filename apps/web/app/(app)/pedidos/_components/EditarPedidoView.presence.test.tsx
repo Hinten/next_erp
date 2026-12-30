@@ -5,9 +5,16 @@ import { SERVER_ANSWER_TIMEOUT_MS } from '@delfrance/ui';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 
 const h = vi.hoisted(() => ({
+  exists: false,
   snap: {} as { data: null; loading: boolean; error: undefined; fromCache?: boolean },
 }));
 
+vi.mock('firebase/firestore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('firebase/firestore')>()),
+  waitForPendingWrites: () => Promise.resolve(),
+  runTransaction: (_db: unknown, fn: (tx: unknown) => Promise<unknown>) =>
+    fn({ get: () => Promise.resolve({ exists: () => h.exists }) }),
+}));
 vi.mock('@delfrance/data/hooks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@delfrance/data/hooks')>()),
   useDocSnapshot: () => h.snap,
@@ -41,6 +48,7 @@ const show = () =>
   );
 
 beforeEach(() => {
+  h.exists = false;
   vi.useFakeTimers();
   h.snap = { data: null, loading: false, error: undefined };
 });
@@ -56,9 +64,19 @@ describe('EditarPedidoView — is the pedido really missing?', () => {
     expect(screen.getByText('Não foi possível conferir este registro no servidor')).toBeTruthy();
   });
 
-  it('absence confirmed by the server is "não encontrado"', () => {
+  it('absence confirmed by the server is "não encontrado"', async () => {
     h.snap.fromCache = false;
     show();
+    await act(() => vi.advanceTimersByTimeAsync(0));
     expect(screen.getByText('Pedido não encontrado.')).toBeTruthy();
+  });
+
+  it('absence reported by a damaged cache is not', async () => {
+    h.snap.fromCache = false;
+    h.exists = true;
+    show();
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.queryByText('Pedido não encontrado.')).toBeNull();
+    expect(screen.getByText(/este navegador não consegue abri-lo/)).toBeTruthy();
   });
 });

@@ -22,7 +22,7 @@ import { notifications } from '@mantine/notifications';
 import { useQuery } from '@tanstack/react-query';
 import { FirebaseError } from 'firebase/app';
 import { PERM } from '@delfrance/auth';
-import { RecordUnansweredAlert } from '@delfrance/ui';
+import { RecordAbsenceAlert } from '@delfrance/ui';
 import { ESTADO_BALANCO_VISIVEL_LABELS, podeFinalizarBalanco } from '@delfrance/schemas';
 import { finalizarBalanco } from '@/lib/balanco/clientPort';
 import { saveBlob } from '@/lib/nfe/saveBlob';
@@ -108,9 +108,8 @@ export function BalancoRevisaoScreen({ balancoId }: { balancoId: string }) {
   }
 
   if (presence === 'loading') return <Loader />;
-  if (presence === 'unanswered') return <RecordUnansweredAlert />;
   if (error) return <Alert color="red">Não foi possível carregar o balanço: {error.message}</Alert>;
-  if (!balanco) return <Alert color="red">Balanço não encontrado.</Alert>;
+  if (!balanco) return <RecordAbsenceAlert presence={presence} missing="Balanço não encontrado." />;
 
   const podeAplicar = podeEscrever && podeFinalizarBalanco(balanco);
   const total = finalizacao?.shards ?? 0;

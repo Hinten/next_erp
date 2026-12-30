@@ -97,7 +97,11 @@ export { isEmpty, pickDirty, valuesEqual } from './object/diff';
 export { DELETE_MARK, stripMarkedForDeletion } from './object/markForDeletion';
 export { DRAFT_ROW, draftEditorRow, hasSavedDeletion } from './object/markForDeletion';
 export { ObjectViewDeletionContext } from './object/ObjectViewDeletionContext';
-export { RecordRecoveryContext, RecordUnansweredAlert } from './object/RecordUnansweredAlert';
+export {
+  RecordAbsenceAlert,
+  RecordRecoveryContext,
+  type RecordAbsenceAlertProps,
+} from './object/RecordAbsenceAlert';
 export {
   SERVER_ANSWER_TIMEOUT_MS,
   useRecordPresence,

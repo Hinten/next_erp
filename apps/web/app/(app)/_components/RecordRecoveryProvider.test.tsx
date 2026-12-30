@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import { RecordUnansweredAlert } from '@delfrance/ui';
+import { RecordAbsenceAlert } from '@delfrance/ui';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { recoveryHref } from '../../_recovery/recovery-url';
 import { RecordRecoveryProvider } from './RecordRecoveryProvider';
@@ -12,7 +12,7 @@ it('offers the recovery page, which returns to the record', () => {
   render(
     <MantineTestProvider>
       <RecordRecoveryProvider>
-        <RecordUnansweredAlert />
+        <RecordAbsenceAlert presence="missing" />
       </RecordRecoveryProvider>
     </MantineTestProvider>,
   );

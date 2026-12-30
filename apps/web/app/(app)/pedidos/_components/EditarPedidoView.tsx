@@ -16,7 +16,7 @@ import {
   Tooltip,
 } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
-import { PageHeader, RecordUnansweredAlert, useRecordPresence } from '@delfrance/ui';
+import { PageHeader, RecordAbsenceAlert, useRecordPresence } from '@delfrance/ui';
 import { useDocSnapshot } from '@delfrance/data/hooks';
 import {
   aplicarPlanoDeCopiaAoPatch,
@@ -68,7 +68,7 @@ export function EditarPedidoView() {
 
   const docSnap = useDocSnapshot(docRef);
   const { data, error, fromCache } = docSnap;
-  const presence = useRecordPresence(docSnap, params.id);
+  const presence = useRecordPresence(docSnap, docRef);
 
   // Direction of the loaded doc (defaults to saída while loading — handlers
   // only run after the snapshot lands, so `cfg` is correct at call time).
@@ -344,7 +344,6 @@ export function EditarPedidoView() {
     }
   }
 
-  if (presence === 'unanswered') return <RecordUnansweredAlert />;
   if (presence === 'loading') {
     return (
       <Stack>
@@ -354,7 +353,7 @@ export function EditarPedidoView() {
     );
   }
   if (error) return <Alert color="red">{error.message}</Alert>;
-  if (!data) return <Alert color="yellow">Pedido não encontrado.</Alert>;
+  if (!data) return <RecordAbsenceAlert presence={presence} missing="Pedido não encontrado." />;
 
   const p = data.data;
 

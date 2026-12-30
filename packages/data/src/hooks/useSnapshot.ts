@@ -48,7 +48,8 @@ export interface SnapshotState<T> {
    * compensation) — then a `fromCache: false` snapshot once the server
    * responds. Consumers that must seed from SERVER truth (e.g. an edit form)
    * gate on `fromCache === false`; so must anything that declares a document
-   * MISSING, because the cached emission may be empty. Left `undefined` by
+   * MISSING, because the cached emission may be empty (necessary, not sufficient:
+   * see `useDocSnapshot`). Left `undefined` by
    * non-Firestore sources (the one-shot Pipelines hook), which are always
    * authoritative.
    *
@@ -162,8 +163,9 @@ function useSnapshotRows<T>(
  *
  * ⚠️ `null` alone does not confirm absence. The persistent cache raises an empty
  * snapshot for a live document it does not hold, when the client is offline or
- * the target has stored results, so tell the operator that a record is missing
- * only when `fromCache !== true` (`useRecordPresence` in `@delfrance/ui`).
+ * the target has stored results. `fromCache: false` is not proof either: a damaged
+ * cache reports the same. Before telling the operator that a record is missing, use
+ * `useRecordPresence` (`@delfrance/ui`), which asks the server directly.
  */
 export function useDocSnapshot<T>(
   ref: DocumentReference<T> | null,

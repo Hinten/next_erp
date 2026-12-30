@@ -1,15 +1,18 @@
 /**
  * `ObjectView` may say that a record does not exist only when the SERVER said so.
  * The real `useDocSnapshot` runs here over a stubbed `onSnapshot`, so what is tested
- * is the sequence of emissions the Firestore SDK produces.
+ * is the sequence of emissions the Firestore SDK produces. The direct server read is
+ * stubbed: `server.exists` is what it answers, or `null` while it cannot be reached.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import { FirebaseError } from 'firebase/app';
 import { z } from 'zod';
 import type { CollectionHandle } from '@delfrance/data';
 import { MantineTestProvider } from '../testing/mantine';
 
-const { listeners, saveRecordMock } = vi.hoisted(() => ({
+const { listeners, saveRecordMock, server } = vi.hoisted(() => ({
+  server: { exists: false as boolean | null, reads: [] as string[] },
   listeners: new Map<string, (snap: unknown) => void>(),
   saveRecordMock: vi.fn(),
 }));
@@ -21,6 +24,14 @@ vi.mock('firebase/firestore', async (importOriginal) => ({
     return () => listeners.delete(ref.path);
   },
 }));
+vi.mock('./existsOnServer', () => ({
+  existsOnServer: (ref: { path: string }) => {
+    server.reads.push(ref.path);
+    return server.exists === null
+      ? Promise.reject(new FirebaseError('unavailable', 'offline'))
+      : Promise.resolve(server.exists);
+  },
+}));
 vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams() }));
 vi.mock('./saveRecord', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./saveRecord')>()),
@@ -29,7 +40,7 @@ vi.mock('./saveRecord', async (importOriginal) => ({
 
 import { ObjectView } from './ObjectView';
 import { SERVER_ANSWER_TIMEOUT_MS } from './recordPresence';
-import { RecordRecoveryContext } from './RecordUnansweredAlert';
+import { RecordRecoveryContext } from './RecordAbsenceAlert';
 
 const schema = z.object({ nome: z.string().nullable().optional().describe('Nome') });
 
@@ -75,15 +86,21 @@ const advance = (ms: number) =>
     vi.advanceTimersByTime(ms);
   });
 const missing = () => screen.queryByText('Registro não encontrado.');
+const outdated = () =>
+  screen.queryByText('Este registro existe, mas este navegador não consegue abri-lo');
 const unanswered = () => screen.queryByText('Não foi possível conferir este registro no servidor');
 const save = () => screen.queryByRole('button', { name: 'Salvar' });
 const nome = () => screen.queryByRole<HTMLInputElement>('textbox', { name: 'Nome' });
+/** Let the direct server read settle. */
+const settle = () => act(() => vi.advanceTimersByTimeAsync(0));
 const skeletons = () => document.querySelectorAll('.mantine-Skeleton-root').length;
 
 beforeEach(() => {
   vi.useFakeTimers();
   listeners.clear();
   saveRecordMock.mockReset();
+  server.exists = false;
+  server.reads = [];
 });
 afterEach(() => vi.useRealTimers());
 
@@ -105,16 +122,79 @@ describe('ObjectView — is the record really missing?', () => {
     expect(save()).not.toBeNull();
   });
 
-  it('absence confirmed by the server still says so, with or without a cached one first', () => {
+  it('absence confirmed by the server still says so, with the way out beside it', async () => {
     render(view('r1'));
     emit('r1', undefined, true);
+    expect(server.reads).toEqual([]);
     emit('r1', undefined, false);
+    // The listener's word alone is not enough.
+    expect(missing()).toBeNull();
+    expect(skeletons()).toBeGreaterThan(0);
+    await settle();
     expect(missing()).not.toBeNull();
+    expect(screen.getByRole('link', { name: 'Limpar' })).toBeTruthy();
     expect(skeletons()).toBe(0);
     expect(save()).toBeNull();
     advance(SERVER_ANSWER_TIMEOUT_MS * 2);
     expect(missing()).not.toBeNull();
     expect(unanswered()).toBeNull();
+    expect(server.reads).toEqual(['clientes/r1']);
+  });
+
+  it('a damaged cache reports absence as confirmed: the server has the last word', async () => {
+    server.exists = true;
+    render(view('r1'));
+    emit('r1', undefined, false);
+    await settle();
+    expect(missing()).toBeNull();
+    expect(outdated()).not.toBeNull();
+    expect(skeletons()).toBe(0);
+    expect(save()).toBeNull();
+    expect(nome()).toBeNull();
+    expect(screen.getByRole('link', { name: 'Limpar' })).toBeTruthy();
+
+    // Healed, e.g. by an edit on the server.
+    emit('r1', { nome: 'Alice' }, false);
+    expect(outdated()).toBeNull();
+    expect(nome()?.value).toBe('Alice');
+  });
+
+  it('a direct read that fails is not absence, and is tried again', async () => {
+    server.exists = null;
+    render(view('r1'));
+    emit('r1', undefined, false);
+    await settle();
+    expect(missing()).toBeNull();
+    server.exists = false;
+    await act(() => vi.advanceTimersByTimeAsync(SERVER_ANSWER_TIMEOUT_MS - 1));
+    expect(server.reads).toHaveLength(1);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(server.reads).toHaveLength(2);
+    expect(missing()).not.toBeNull();
+  });
+
+  it('a record that opens normally costs no extra read', async () => {
+    render(view('r1'));
+    emit('r1', { nome: 'Alice' }, true);
+    emit('r1', { nome: 'Alice' }, false);
+    await settle();
+    expect(server.reads).toEqual([]);
+  });
+
+  it('the answer about one record is not used for the next one', async () => {
+    const { rerender } = render(view('r1'));
+    emit('r1', undefined, false);
+    await settle();
+    expect(missing()).not.toBeNull();
+
+    server.exists = true;
+    rerender(view('r2'));
+    expect(missing()).toBeNull();
+    emit('r2', undefined, false);
+    expect(missing()).toBeNull();
+    await settle();
+    expect(outdated()).not.toBeNull();
+    expect(server.reads).toEqual(['clientes/r1', 'clientes/r2']);
   });
 
   it('no server answer: says the record could not be checked, and recovers by itself', () => {

@@ -47,7 +47,7 @@ import {
 import { applyPrepareForSave, collectPrepareForSave } from './prepareForSave';
 import { RecordPager } from './RecordPager';
 import { useRecordPresence } from './recordPresence';
-import { RecordUnansweredAlert } from './RecordUnansweredAlert';
+import { RecordAbsenceAlert } from './RecordAbsenceAlert';
 import { SectionTabs } from './SectionTabs';
 import { nowForStamp, resolveStampFields, type StampFieldOverride } from './resolveStampFields';
 import {
@@ -456,7 +456,7 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
     [db, collection, internalId],
   );
   const docSnap = useDocSnapshot<Doc>(docRef);
-  const presence = useRecordPresence(docSnap, recordId);
+  const presence = useRecordPresence(docSnap, recordId === undefined ? null : docRef);
 
   // Copy mode: in create mode, `?copyFrom=<id>` pre-fills the form from an
   // existing document. The id is the only thing carried across the redirect
@@ -1333,15 +1333,14 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
   // `internalId`, so a freshly-created record (whose snapshot may briefly be
   // empty right after the create save) never flashes "não encontrado".
   //
-  // Only the SERVER may say the record is missing. An empty snapshot from the
-  // local cache reads as loading, then as unanswered; the form stays blocked
-  // through both, and the listener is still open to recover.
+  // Only the SERVER may say the record is missing, and it is asked directly: see
+  // `useRecordPresence`. The form stays blocked while there is no document, and
+  // the listener is still open to recover.
   const editingExisting = recordId !== undefined;
   const loadError = editingExisting && presence === 'resolved' ? docSnap.error : null;
-  const unanswered = editingExisting && presence === 'unanswered';
-  const notFound = editingExisting && presence === 'missing';
   const loading = editingExisting ? presence === 'loading' : internalId && docSnap.loading;
   const cachedAbsence = editingExisting && !docSnap.loading && !docSnap.data;
+  const unanswered = editingExisting && presence === 'unanswered';
   const blocked = Boolean(loadError) || cachedAbsence || unanswered;
 
   /**
@@ -1437,9 +1436,7 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
 
               {!loading && loadError && <Alert color="red">{loadError.message}</Alert>}
 
-              {unanswered && <RecordUnansweredAlert />}
-
-              {notFound && <Alert color="yellow">Registro não encontrado.</Alert>}
+              {editingExisting && <RecordAbsenceAlert presence={presence} />}
 
               {!loading &&
                 !blocked &&
