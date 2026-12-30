@@ -32,6 +32,7 @@ import { AvisoSemProgresso } from '@/components/contaJobs/AvisoSemProgresso';
 import { BaixarRelatorioButton } from '@/components/contaJobs/BaixarRelatorioButton';
 import { JobCardShell } from '@/components/contaJobs/JobCardShell';
 import { type AmostraDeJob, PriceSyncEntryList } from '@/components/contaJobs/PriceSyncEntryList';
+import { ResumoEnvioPrecos } from '@/components/contaJobs/ResumoEnvioPrecos';
 import { formatarInstanteJob, ultimoSinalDeVida } from '@/lib/marketplace/contaJobs/cadencia';
 import type { ContaRef } from '@/lib/marketplace/contaJobs/types';
 import { queryRetry } from '@/lib/query/queryRetry';
@@ -255,14 +256,7 @@ export function EnvioPrecoShopeeJobCard({ conta, jobId, reatado, onDismiss }: Ca
         <Loader size="xs" />
       ) : (
         <>
-          <Text size="xs">
-            {data.enviados} / {data.planejados} enviados · {data.pulados} pulados · {data.falhas}{' '}
-            falhas
-            {data.pausas > 0 ? ` · ${data.pausas} pausas` : ''}
-            {data.parques > 0
-              ? ` · ${data.parques} ${data.parques === 1 ? 'espera' : 'esperas'} pela cota diária`
-              : ''}
-          </Text>
+          <ResumoEnvioPrecos envio={data} umPrecoPor="variação" />
           {/* `filaRestante` is deliberately NOT shown live: it counts the current
               plan PAGE only. The CSV trailer prints it, where it is labelled. */}
           {rodando && data.retomarEm !== null && (

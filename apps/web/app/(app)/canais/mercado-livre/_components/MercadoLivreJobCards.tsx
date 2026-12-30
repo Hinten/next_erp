@@ -28,6 +28,7 @@ import { RetryAlert } from '@/components/feedback/RetryAlert';
 import { BaixarRelatorioButton } from '@/components/contaJobs/BaixarRelatorioButton';
 import { JobCardShell } from '@/components/contaJobs/JobCardShell';
 import { PriceSyncEntryList } from '@/components/contaJobs/PriceSyncEntryList';
+import { ResumoEnvioPrecos } from '@/components/contaJobs/ResumoEnvioPrecos';
 import {
   describeMassImportCancelError,
   describePriceSyncCancelError,
@@ -223,11 +224,7 @@ export function PriceSyncJobCard({
         <Loader size="xs" />
       ) : (
         <>
-          <Text size="xs">
-            {data.enviados} / {data.planejados} enviados · {data.pulados} pulados · {data.falhas}{' '}
-            falhas
-            {data.pausas > 0 ? ` · ${data.pausas} pausas` : ''}
-          </Text>
+          <ResumoEnvioPrecos envio={data} umPrecoPor="anúncio" />
           {/* #1072: anúncios the job could not have ENUMERATED — a different
               thing from a skip, and the reason "concluído" used to overstate
               itself. Rendered only when non-zero: the healthy case is silence. */}

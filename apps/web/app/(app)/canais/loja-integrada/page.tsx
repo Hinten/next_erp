@@ -42,8 +42,8 @@ import { useImportarProdutosLiAction } from './_components/useImportarProdutosLi
  * result — its report, its tax-review list and, from a finished Simular,
  * "Importar selecionados" (`_components/ResultadoImportacaoLi.tsx`). Shopee's
  * page is the reference shape. "Atualizar preços na loja" (master plan step 13)
- * sits in the same rail for the selected conta, with a receipt per request
- * (`_components/useAtualizarPrecosLiAction.tsx`), shown while the price
+ * sits in the same rail for the selected conta, with a progress card per request
+ * (`_components/RecibosAtualizacaoPrecoLi.tsx`), shown while the price
  * registry clears the channel's price push (`canalLiEnviaPreco`).
  *
  * This screen replaced the static `CanalCapsPanel` placeholder once the channel
@@ -123,7 +123,9 @@ export default function CanalLojaIntegradaPage() {
             conforme a configuração do backend. Preço só vai para a Loja Integrada quando alguém
             pede: em &ldquo;{ROTULO_ATUALIZAR_PRECOS_LI}&rdquo;, para a conta selecionada, ou em
             &ldquo;Enviar preços&rdquo;, na lista de produtos. O pedido entra numa fila, que decide
-            pela própria configuração o que envia; a resposta do botão não diz o que mudou na loja.
+            pela própria configuração o que envia; o andamento de &ldquo;
+            {ROTULO_ATUALIZAR_PRECOS_LI}
+            &rdquo; aparece no painel ao lado da lista.
           </Text>
         </Stack>
       </Alert>
@@ -194,6 +196,8 @@ export default function CanalLojaIntegradaPage() {
                     <RecibosAtualizacaoPrecoLi
                       collapsed={collapsed}
                       recibos={precos.state.recibos}
+                      selecionadas={selecionadas}
+                      dispensados={precos.state.dispensados}
                       onDispensar={precos.state.dispensar}
                     />
                   )}

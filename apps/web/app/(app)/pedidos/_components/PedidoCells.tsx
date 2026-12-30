@@ -36,7 +36,7 @@ import {
 } from '@delfrance/schemas';
 import { coerceToMillis, microsToMillis } from '@delfrance/core/datetime';
 import { formatReais } from '@delfrance/core/money';
-import { formatCpfCnpj } from '@delfrance/core/documents';
+import { formatCpfCnpj, normalizeDocumento } from '@delfrance/core/documents';
 import {
   Alert,
   Anchor,
@@ -58,8 +58,10 @@ import {
   IconBan,
   IconCheck,
   IconClockCheck,
+  IconExternalLink,
   IconFileDownload,
   IconFileText,
+  IconPencil,
 } from '@tabler/icons-react';
 
 import { CopyIconButton } from '@/components/CopyIconButton';
@@ -67,6 +69,7 @@ import { latestCheckoutQuery } from '@/lib/checkout/queries';
 import { dereferenceOuterRef } from '@/lib/data/dereferenceOuterRef';
 import { refDeClienteOuNull } from '@/lib/data/readClienteByRef';
 import { resolveClienteDisplay } from '@/lib/clientes/clienteDisplay';
+import { pedidosDoClienteHref } from '@/lib/clientes/pedidosDoCliente';
 import type { IntegracaoLookup } from './integracaoLookup';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { cadastroClienteRejeicao } from '@/lib/nfe/contextoRejeicao';
@@ -76,6 +79,7 @@ import { COR_ENVIO_SEM_RESPOSTA, rotuloEstadoNfe } from '@/lib/nfe/envioSemRespo
 import { orientacaoRejeicaoNFe, rejeicaoPrecisaContexto } from '@/lib/nfe/errors';
 import { DanfeMenu } from '@/components/DanfeMenu';
 import { IntegracaoBadge } from '@/components/IntegracaoBadge';
+import { DIRECAO, type Direcao } from './direcao';
 import { EtiquetaRowAction } from './EtiquetaRowAction';
 import { useLatestNfe } from './useLatestNfe';
 import {
@@ -424,6 +428,10 @@ function OrientacaoRejeicaoCliente({
 /*  cache). Cliente data rarely changes within a pedido row's lifecycle, so   */
 /*  no live listener is justified — multiple rows referencing the same       */
 /*  cliente share the cached fetch.                                           */
+/*                                                                            */
+/*  Hovering the name opens a HoverCard with the CPF/CNPJ (copyable) and      */
+/*  links to the cadastro and to the cliente's orders. It shows only what the */
+/*  cell has already read, so opening it costs no Firestore read.             */
 /* -------------------------------------------------------------------------- */
 
 /**
@@ -437,7 +445,7 @@ interface ClienteDoc {
   readonly ie?: string | null;
 }
 
-export function ClienteCell({ pedido }: { pedido: Pedido }) {
+export function ClienteCell({ pedido, direcao }: { pedido: Pedido; direcao: Direcao }) {
   const db = getFirebaseFirestore();
   const rowReads = usePedidoRowReads();
   // ⚠️ Through the cliente gate, not the bare dereference: a ref into ANOTHER
@@ -487,22 +495,83 @@ export function ClienteCell({ pedido }: { pedido: Pedido }) {
   const nome = display.label;
   const cpfCnpj = data?.cpf_cnpj ? formatCpfCnpj(data.cpf_cnpj) : null;
   const tipoLabel = data?.tipo ? TIPO_CLIENTE_LABELS[data.tipo] : null;
-  const tooltip =
-    cpfCnpj && tipoLabel ? `${tipoLabel}: ${cpfCnpj}` : (cpfCnpj ?? tipoLabel ?? nome);
+  const { listPath, verPedidosClienteLabel } = DIRECAO[direcao];
   return (
-    <Tooltip label={tooltip} withinPortal>
-      <Anchor
-        component={Link}
-        href={`/clientes/${ref.id}`}
-        // Stop the row's onClick (which navigates to the pedido detail page)
-        // from firing when the user clicks the cliente link.
-        onClick={(e) => e.stopPropagation()}
-        underline="hover"
-        c="inherit"
-      >
-        {nome}
-      </Anchor>
-    </Tooltip>
+    <HoverCard
+      withinPortal
+      withArrow
+      radius="md"
+      shadow="md"
+      openDelay={150}
+      // NFCell's delay, not FreteCell's 100: a long nome wraps, so the way from it to the
+      // card's buttons crosses the empty side of the cell and the card closed first.
+      closeDelay={600}
+      position="bottom-start"
+    >
+      <HoverCard.Target>
+        <Anchor
+          component={Link}
+          href={`/clientes/${ref.id}`}
+          // Stop the row's onClick (which navigates to the pedido detail page)
+          // from firing when the user clicks the cliente link.
+          onClick={(e) => e.stopPropagation()}
+          underline="hover"
+          c="inherit"
+        >
+          {nome}
+        </Anchor>
+      </HoverCard.Target>
+      <HoverCard.Dropdown>
+        {/* Portaled but React-bubbles to the row onClick — stop it so the
+            controls don't navigate to the pedido detail. */}
+        <Stack gap="xs" onClick={(e) => e.stopPropagation()}>
+          <Text size="sm" fw={500}>
+            {nome}
+          </Text>
+          {data?.cpf_cnpj && cpfCnpj ? (
+            <Group gap="xs" wrap="nowrap" justify="space-between">
+              <Text size="sm">
+                <Text span fw={500}>
+                  {tipoLabel ?? 'CPF/CNPJ'}:
+                </Text>{' '}
+                {cpfCnpj}
+              </Text>
+              {/* Without punctuation, but never digits-only: a CNPJ may hold letters. */}
+              <CopyIconButton value={normalizeDocumento(data.cpf_cnpj)} label="Copiar CPF/CNPJ" />
+            </Group>
+          ) : (
+            tipoLabel && <Text size="sm">{tipoLabel}</Text>
+          )}
+          <Group gap="xs" wrap="nowrap">
+            <Button
+              component={Link}
+              href={`/clientes/${ref.id}`}
+              prefetch={false}
+              variant="light"
+              size="xs"
+              leftSection={<IconPencil size={14} />}
+            >
+              Editar cliente
+            </Button>
+            {/* A new tab keeps the current list, and is what makes the filter
+                apply at all — see `pedidosDoClienteHref`. */}
+            <Button
+              component={Link}
+              href={pedidosDoClienteHref(listPath, ref.id)}
+              prefetch={false}
+              target="_blank"
+              rel="noopener noreferrer"
+              variant="light"
+              color="gray"
+              size="xs"
+              leftSection={<IconExternalLink size={14} />}
+            >
+              {verPedidosClienteLabel}
+            </Button>
+          </Group>
+        </Stack>
+      </HoverCard.Dropdown>
+    </HoverCard>
   );
 }
 

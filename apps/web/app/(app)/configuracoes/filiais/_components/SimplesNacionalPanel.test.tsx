@@ -1,8 +1,16 @@
-import { describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
-import { APURACAO_ESTADO } from '@delfrance/schemas';
+import {
+  APURACAO_ESTADO,
+  C_ATIV_SN,
+  RECUSA_IBS_CBS_SIMPLES,
+  competenciaAApurar,
+  simplesNacionalConfigSchema,
+  type ApuracaoEstado,
+  type SimplesNacionalConfig,
+} from '@delfrance/schemas';
 
 import { MantineTestProvider } from '@/lib/testing/mantine';
 
@@ -15,9 +23,25 @@ vi.mock('@/lib/data/simplesNacionalConfigCollection', () => ({
   SIMPLES_CONFIG_DOC_ID: 'default',
   simplesNacionalConfigCollection: { docRef: () => ({}) },
 }));
-vi.mock('@/lib/fiscal/simplesConfigPort', () => ({ createSimplesConfigPort: () => ({}) }));
+vi.mock('@/lib/data/nfeConfigCollection', () => ({
+  NFE_CONFIG_DOC_ID: 'default',
+  nfeConfigCollection: { docRef: () => ({ nfe: true }) },
+}));
+const update = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/fiscal/simplesConfigPort', () => ({
+  // The save judges the year with this clock: the panel's own, faked below.
+  createSimplesConfigPort: () => ({ now: () => Date.now(), update }),
+}));
 const getDoc = vi.hoisted(() => vi.fn());
-vi.mock('firebase/firestore', () => ({ getDoc }));
+const getNfeConfig = vi.hoisted(() =>
+  vi.fn(async (): Promise<unknown> => ({ exists: () => false })),
+);
+vi.mock('firebase/firestore', () => ({
+  // `getDoc` steers the Simples document; the NF-e settings have their own.
+  getDoc: (ref: { nfe?: boolean }) => (ref.nfe ? getNfeConfig() : getDoc()),
+}));
+
+import { SimplesConfigRecusadaError } from '@/lib/fiscal/saveSimplesConfig';
 
 import {
   aliquotaParaCampo,
@@ -25,6 +49,7 @@ import {
   descreverEstado,
   formatAliquota,
   SimplesNacionalPanel,
+  situacaoIbsCbs,
 } from './SimplesNacionalPanel';
 
 describe('formatAliquota', () => {
@@ -50,9 +75,15 @@ describe('descreverEstado', () => {
     expect(d?.cor).toBe('green');
   });
 
+  it('no state says the calculated rate goes on the notas: only the informed one does', () => {
+    for (const estado of Object.values(APURACAO_ESTADO)) {
+      expect(descreverEstado(estado, 1)?.detalhe).not.toMatch(/aplicada|emiss|continua valendo/);
+    }
+  });
+
   // ⚠️ The load-bearing one. `incompleta` must not read as a neutral badge:
-  // the number on screen is known to be untrustworthy and the OLD rate is
-  // still the one being applied.
+  // the number on screen is known to be untrustworthy and the rate shown is
+  // still the OLD one.
   describe('incompleta — a warning, not information', () => {
     it('is red, not a neutral colour', () => {
       expect(descreverEstado(APURACAO_ESTADO.incompleta, 3)?.cor).toBe('red');
@@ -75,9 +106,9 @@ describe('descreverEstado', () => {
       );
     });
 
-    it('says the previous rate still applies', () => {
+    it('says the rate shown is still the previous one', () => {
       expect(descreverEstado(APURACAO_ESTADO.incompleta, 1)?.detalhe).toMatch(
-        /anterior continua valendo/,
+        /continua sendo a anterior/,
       );
     });
 
@@ -159,6 +190,17 @@ describe('aliquotaParaCampo / campoParaAliquota', () => {
   });
 });
 
+function renderPanel() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <MantineTestProvider>
+      <QueryClientProvider client={client}>
+        <SimplesNacionalPanel filialId="f1" />
+      </QueryClientProvider>
+    </MantineTestProvider>,
+  );
+}
+
 /**
  * ⚠️ These three replace an e2e assertion that could not survive: the panel's
  * read needs Firestore rules that this change GENERATES and a human DEPLOYS, so
@@ -168,17 +210,6 @@ describe('aliquotaParaCampo / campoParaAliquota', () => {
  * test's own to decide, so all three states are reachable deterministically.
  */
 describe('SimplesNacionalPanel — the three query states stay distinct', () => {
-  function renderPanel() {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    return render(
-      <MantineTestProvider>
-        <QueryClientProvider client={client}>
-          <SimplesNacionalPanel filialId="f1" />
-        </QueryClientProvider>
-      </MantineTestProvider>,
-    );
-  }
-
   it('a MISSING document offers to create one, and shows no apuração badge', () => {
     // Never apurada ⇒ no state alert at all. An invented badge would imply a run
     // that never happened.
@@ -187,7 +218,7 @@ describe('SimplesNacionalPanel — the three query states stay distinct', () => 
     return waitFor(() => {
       expect(screen.getByText(/simples nacional ainda não configurado/i)).toBeTruthy();
       expect(screen.getByRole('button', { name: /criar configuração/i })).toBeTruthy();
-      expect(screen.queryByText(/alíquota vigente/i)).toBeNull();
+      expect(screen.queryByText(/apuração do mês publicada/i)).toBeNull();
       expect(screen.queryByText(/apuração incompleta/i)).toBeNull();
     });
   });
@@ -229,7 +260,215 @@ describe('SimplesNacionalPanel — the three query states stay distinct', () => 
       expect(screen.getByRole('button', { name: /^salvar$/i })).toBeTruthy();
     });
     expect(screen.queryByText(/ainda não configurado/i)).toBeNull();
-    expect(screen.getByText(/alíquota vigente/i)).toBeTruthy();
+    expect(screen.getByText(/apuração do mês publicada/i)).toBeTruthy();
     expect(screen.getByText('2026-08')).toBeTruthy();
+  });
+});
+
+describe('situacaoIbsCbs — what the settings mean for the NF-e', () => {
+  const situacao = (
+    over: Partial<Parameters<typeof situacaoIbsCbs>[0]['config']> = {},
+    resto: Partial<Omit<Parameters<typeof situacaoIbsCbs>[0], 'config'>> = {},
+  ) =>
+    situacaoIbsCbs({
+      config: {
+        enviarIbsCbsNaNfe: true,
+        cAtivSN: C_ATIV_SN.mercadoriaAnexoI,
+        anexo: 'I',
+        aliquotaDeclarada: 0.0845,
+        competenciaAliquotaDeclarada: '2027-03',
+        rbt12: 1_000_000,
+        ...over,
+      },
+      apuracao: null,
+      emitirReformaTributaria: false,
+      mesAtual: '2027-03',
+      ...resto,
+    });
+
+  it('says nothing with the switch off, whatever else is wrong', () => {
+    expect(situacao({ enviarIbsCbsNaNfe: false, aliquotaDeclarada: null })).toBeNull();
+  });
+
+  it('shows the rates the nota will carry', () => {
+    expect(situacao()).toEqual({
+      recusas: [],
+      avisos: [],
+      percentuais: expect.objectContaining({ pCBSSN: 1.2954, pIBSSN: 0.0144 }),
+    });
+  });
+
+  it.each([
+    ['no rate', { aliquotaDeclarada: null }, {}, /informe a alíquota/],
+    ['the Reforma Tributária switch on', {}, { emitirReformaTributaria: true }, /desligue/],
+    ['still 2026', {}, { mesAtual: '2026-12' }, /2027 e 2028/],
+    ['a revenue in band 6', { rbt12: 3_600_000.01 }, {}, /3\.600\.000/],
+  ])('refuses: %s', (_, over, resto, texto) => {
+    const s = situacao(over, resto);
+    expect(s?.recusas).toEqual([expect.stringMatching(texto)]);
+    expect(s?.percentuais).toBeNull();
+  });
+
+  it('an older month and a missing one warn, and do not refuse', () => {
+    const velha = situacao({}, { mesAtual: '2027-04' });
+    expect(velha).toMatchObject({ recusas: [], avisos: [expect.stringContaining('é de 2027-03')] });
+    expect(situacao({ competenciaAliquotaDeclarada: null })?.avisos).toHaveLength(1);
+  });
+
+  describe('against what the monthly job calculated', () => {
+    const publicada = {
+      estadoApuracao: APURACAO_ESTADO.vigente,
+      // What the run of 2 March stores, never a month written by hand: with any
+      // other one the warning is dead while the informed rate is up to date.
+      competencia: competenciaAApurar(Date.parse('2027-03-02T06:00:00Z')),
+      aliquotaEfetiva: 0.0912,
+    };
+    const avisosCom = (
+      apuracao: Partial<typeof publicada> | { estadoApuracao: ApuracaoEstado },
+      over: Parameters<typeof situacao>[0] = {},
+    ) => situacao(over, { apuracao: { ...publicada, ...apuracao } })?.avisos;
+
+    it('warns when both are of the same month and differ, naming the one the nota states', () => {
+      expect(avisosCom({})).toEqual([
+        expect.stringMatching(/2027-03 é 9,1200%, e a informada é 8,4500%.*leva a informada/),
+      ]);
+      // The smallest difference that can be typed.
+      expect(avisosCom({ aliquotaEfetiva: 0.084501 })).toHaveLength(1);
+    });
+
+    it('is quiet when they are the same at the precision the field holds', () => {
+      expect(avisosCom({ aliquotaEfetiva: 0.0845 })).toEqual([]);
+      expect(avisosCom({ aliquotaEfetiva: 0.08450000004 })).toEqual([]);
+    });
+
+    it('does not compare another month, nor a rate that was not published', () => {
+      expect(avisosCom({ competencia: '2027-02' })).toEqual([]);
+      expect(avisosCom({ estadoApuracao: APURACAO_ESTADO.aguardandoAutorizacao })).toEqual([]);
+      expect(avisosCom({}, { aliquotaDeclarada: null })).toEqual([]);
+    });
+
+    it('an incomplete revenue cannot rule band 6 out', () => {
+      expect(avisosCom({ estadoApuracao: APURACAO_ESTADO.incompleta })).toEqual([
+        expect.stringContaining('não passou de R$ 3.600.000,00'),
+      ]);
+    });
+  });
+
+  it('near-miss: exactly R$ 3.600.000 is still band 5', () => {
+    expect(situacao({ rbt12: 3_600_000 })).toMatchObject({ recusas: [], avisos: [] });
+  });
+});
+
+describe('SimplesNacionalPanel — IBS/CBS on the NF-e', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: new Date('2027-03-10T15:00:00Z'), toFake: ['Date'] });
+    update.mockReset();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const abrir = async (config: Partial<SimplesNacionalConfig>) => {
+    const doc = simplesNacionalConfigSchema.parse(config);
+    getDoc.mockResolvedValue({ exists: () => true, data: () => doc });
+    renderPanel();
+    return { doc, chave: await screen.findByRole('switch', { name: /enviar ibs\/cbs/i }) };
+  };
+  const salvar = () => screen.getByRole<HTMLButtonElement>('button', { name: /^salvar$/i });
+
+  it('turns it on: shows the rates and saves only the switch', async () => {
+    const { doc, chave } = await abrir({
+      aliquotaDeclarada: 0.0845,
+      competenciaAliquotaDeclarada: '2027-03',
+    });
+    expect(salvar().disabled).toBe(true);
+    fireEvent.click(chave);
+    expect(screen.getByText(/CBS de 1,2954% e IBS de 0,0144%/)).toBeTruthy();
+
+    fireEvent.click(salvar());
+    await waitFor(() => expect(update).toHaveBeenCalledOnce());
+    const nextFor = update.mock.calls[0]![0] as (d: unknown, rtc: boolean) => unknown;
+    expect(nextFor(doc, false)).toEqual({
+      ...doc,
+      enviarIbsCbsNaNfe: true,
+      ultimaModificacao: Date.now(),
+    });
+  });
+
+  it('shows the difference from the calculated rate, read from the stored document', async () => {
+    const { chave } = await abrir({
+      aliquotaDeclarada: 0.0845,
+      competenciaAliquotaDeclarada: '2027-03',
+      estadoApuracao: APURACAO_ESTADO.vigente,
+      competencia: '2027-03',
+      aliquotaEfetiva: 0.0912,
+    });
+    expect(screen.queryByText(/confira antes de emitir/i)).toBeNull();
+    fireEvent.click(chave);
+    expect(screen.getByText(/a informada é 8,4500%/)).toBeTruthy();
+    // It warns; the nota still goes out.
+    expect(salvar().disabled).toBe(false);
+  });
+
+  it('cannot be saved in a state that would stop every nota', async () => {
+    const { chave } = await abrir({ aliquotaDeclarada: null });
+    fireEvent.click(chave);
+    expect(screen.getByText(/nenhuma venda desta filial seria emitida/i)).toBeTruthy();
+    expect(salvar().disabled).toBe(true);
+    // Near-miss: turning it back off leaves nothing to save and nothing red.
+    fireEvent.click(chave);
+    expect(screen.queryByText(/nenhuma venda desta filial seria emitida/i)).toBeNull();
+  });
+
+  it('reads the Reforma Tributária switch of the other tab', async () => {
+    getNfeConfig.mockResolvedValue({
+      exists: () => true,
+      data: () => ({ emitirReformaTributaria: true }),
+    });
+    const { chave } = await abrir({ aliquotaDeclarada: 0.0845 });
+    fireEvent.click(chave);
+    expect(await screen.findByText(/desligue "Emitir Reforma Tributária/)).toBeTruthy();
+    expect(salvar().disabled).toBe(true);
+    getNfeConfig.mockResolvedValue({ exists: () => false });
+  });
+
+  it('a refusal from the save itself reloads both documents and keeps the edit', async () => {
+    const { doc, chave } = await abrir({
+      aliquotaDeclarada: 0.0845,
+      competenciaAliquotaDeclarada: '2027-03',
+    });
+    fireEvent.click(chave);
+    // Meanwhile somebody cleared the rate: the panel still shows a good one.
+    getDoc.mockResolvedValue({
+      exists: () => true,
+      data: () => ({ ...doc, aliquotaDeclarada: null }),
+    });
+    update.mockRejectedValueOnce(
+      new SimplesConfigRecusadaError([RECUSA_IBS_CBS_SIMPLES.semAliquota]),
+    );
+    fireEvent.click(salvar());
+    expect(await screen.findByText(/nenhuma venda desta filial seria emitida/i)).toBeTruthy();
+    expect((chave as HTMLInputElement).checked).toBe(true);
+    expect(salvar().disabled).toBe(true);
+  });
+
+  it('offers the filial only the two sale codes, never 90 (não tributada)', async () => {
+    await abrir({});
+    fireEvent.click(screen.getByRole('combobox', { name: /código de atividade/i }));
+    const opcoes = await screen.findAllByRole('option', { hidden: true });
+    expect(opcoes.map((o) => o.textContent?.slice(0, 2))).toEqual(
+      expect.arrayContaining(['01', '02']),
+    );
+    expect(opcoes.some((o) => o.textContent?.startsWith('90'))).toBe(false);
+  });
+
+  it('a malformed month blocks the save', async () => {
+    await abrir({ aliquotaDeclarada: 0.0845 });
+    const mes = screen.getByLabelText(/mês da alíquota/i);
+    fireEvent.change(mes, { target: { value: '03/2027' } });
+    expect(screen.getByText('Use o formato AAAA-MM.')).toBeTruthy();
+    expect(salvar().disabled).toBe(true);
+    fireEvent.change(mes, { target: { value: '2027-03' } });
+    expect(salvar().disabled).toBe(false);
   });
 });

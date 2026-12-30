@@ -14,6 +14,7 @@ import {
   MODO_IMPORTACAO_LI,
   MOTIVO_REVISAO_FISCAL_LI,
   PENDENCIA_IMPORTACAO_LI,
+  type RespostaAndamentoAtualizacaoPrecoLi,
   type RespostaCredencialLojaIntegrada,
   type RespostaImportacaoLi,
   SITUACAO_ERP_ITEM_LI,
@@ -293,6 +294,7 @@ async function instalarStubsImportacaoLi(
   const stubs: StubsImportacaoLi = { chamadas: [], inesperadas: [] };
   const jobs: RespostaImportacaoLi[] = opcoes.jobs.map((j) => ({ ...j, integracaoId: contaId }));
   const base = `${CONTA_PATH}${encodeURIComponent(contaId)}/importacoes`;
+  const andamentoPreco = `${CONTA_PATH}${encodeURIComponent(contaId)}/preco/atualizar/status`;
 
   await page.route(
     (url) => url.pathname.startsWith(CONTA_PATH),
@@ -307,6 +309,11 @@ async function instalarStubsImportacaoLi(
         });
       const { method, pathname } = chamada;
 
+      // The rail also reads the ticked conta's newest price update: none here. Not one of the
+      // import's `chamadas`, which the cases count.
+      if (pathname === andamentoPreco && method === 'GET') {
+        return json(200, { atualizacao: null } satisfies RespostaAndamentoAtualizacaoPrecoLi);
+      }
       if (pathname === base && method === 'GET') {
         stubs.chamadas.push(chamada);
         return json(200, { importacoes: jobs });

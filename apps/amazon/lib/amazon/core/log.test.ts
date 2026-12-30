@@ -13,7 +13,7 @@ import {
   loggerEspiao,
 } from '../testing/fixtures';
 import { AGENTE_USUARIO_AMAZON } from './agente';
-import { REF_CONSENTIMENTO } from './formatoDaRef';
+import { REF_CONSENTIMENTO, REF_SEM_CONCESSAO } from './formatoDaRef';
 import {
   CHAVES_DA_LINHA,
   INVALIDO,
@@ -98,6 +98,23 @@ describe('the call line is a projection', () => {
     expect(linha({ destino: 'lwa', corpo: null, refCredencial: REF_CONSENTIMENTO })).toMatchObject({
       credencial: 'lwa-codigo',
       versaoCredencial: null,
+    });
+  });
+
+  it('a grantless exchange says lwa-sem-concessao; NEAR-MISS: a near-spelling of the label is <invalido>, and a grantless SP-API call says lwa-acesso with no excerpt', () => {
+    expect(linha({ destino: 'lwa', corpo: null, refCredencial: REF_SEM_CONCESSAO })).toMatchObject({
+      credencial: 'lwa-sem-concessao',
+      versaoCredencial: null,
+    });
+    for (const refCredencial of ['Sem-concessao', 'sem-concessao ', 'semconcessao']) {
+      expect(linha({ destino: 'lwa', corpo: null, refCredencial }).credencial, refCredencial).toBe(
+        '<invalido>',
+      );
+    }
+    expect(linha({ refCredencial: REF_SEM_CONCESSAO })).toMatchObject({
+      credencial: 'lwa-acesso',
+      versaoCredencial: null,
+      trechoCorpo: null,
     });
   });
 });
@@ -238,7 +255,7 @@ describe('the excerpt fails closed', () => {
 
   it('★ a candidate credential (no ref version) gives no excerpt on a 200; near-miss: a versioned ref is excerpted', () => {
     const corpo = JSON.stringify({ order: { orderId: '123-4567890-1234567' } });
-    for (const refCredencial of [REF_CONSENTIMENTO, 'malformada', '']) {
+    for (const refCredencial of [REF_CONSENTIMENTO, REF_SEM_CONCESSAO, 'malformada', '']) {
       const l = linha({ corpo, refCredencial });
       expect(l.versaoCredencial, refCredencial).toBeNull();
       expect(l.trechoCorpo, refCredencial).toBeNull();
@@ -632,6 +649,15 @@ describe('registrarEventoAmazon', () => {
       registrarEventoAmazon(logger, evento as never, 'INFO', 'm', {});
     }
     expect(linhas.slice(1).map((l) => l.meta?.evento)).toEqual(quase.map(() => INVALIDO));
+  });
+
+  it('the daily return codes add `devolucao`: written as given; its near-misses are <invalido>', () => {
+    const { logger, linhas } = loggerEspiao();
+    const quase = ['devolucoes', 'Devolucao', 'devolução', 'devolucao ', 'return'];
+    for (const evento of ['devolucao', ...quase]) {
+      registrarEventoAmazon(logger, evento as never, 'INFO', 'm', {});
+    }
+    expect(linhas.map((l) => l.meta?.evento)).toEqual(['devolucao', ...quase.map(() => INVALIDO)]);
   });
 
   it('step 10 adds `definicao`: written as given, with its `conta` and `fluxo`; its near-misses are <invalido>', () => {

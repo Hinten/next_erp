@@ -155,6 +155,7 @@ const SENT_OPERACAO: Operacao = {
   finNFe: 1,
   tpNFDebito: null,
   tpNFCredito: null,
+  cAtivSN: null,
   indPres: IND_PRES_OPERACAO.naoPresencialInternet,
   indIntermed: IND_INTERMED_OPERACAO.semIntermediador,
   cfop: '5102',

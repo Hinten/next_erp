@@ -7,21 +7,26 @@ import {
   historicoModificacaoPedido,
   historicoModificacaoPedidoMeta,
 } from '../pedido/collection/historicoModificacoes';
+import {
+  historicoModificacaoOperacao,
+  historicoModificacaoOperacaoMeta,
+} from '../operacaoHistoricoModificacoes';
 import { historicoModificacaoSchema } from './historicoModificacoes';
 
 /**
- * The two `historicoDeModificacoes` roots share one entry schema and one
+ * The three `historicoDeModificacoes` roots share one entry schema and one
  * trigger factory, so their metas must agree on everything except the path and
  * the permission domain. A meta FACTORY would have guaranteed that — but it
  * would also have switched off `delfrance/default-query-needs-index`, which
  * only fires on a `defaultQuery` sitting beside a string-LITERAL
- * `collectionPath`. Keeping both metas literal preserves the lint error; this
+ * `collectionPath`. Keeping every meta literal preserves the lint error; this
  * test replaces what the factory would have enforced.
  */
 describe('historicoDeModificacoes metas agree across roots', () => {
   const metas = [
     ['produto', historicoModificacaoMeta] as const,
     ['pedido', historicoModificacaoPedidoMeta] as const,
+    ['operacao', historicoModificacaoOperacaoMeta] as const,
   ];
 
   it.each(metas)('%s: is server-owned (an audit trail no client may write)', (_name, meta) => {
@@ -29,41 +34,36 @@ describe('historicoDeModificacoes metas agree across roots', () => {
   });
 
   it.each(metas)('%s: suppresses the collection-group read block', (_name, meta) => {
-    // Both must set it. `emit.ts` unions the read claims of every collection
+    // Every root must set it. `emit.ts` unions the read claims of every collection
     // sharing a leaf into ONE `{path=**}/historicoDeModificacoes` block, and the
     // wildcard matches any parent — so suppressing it on one root alone would
-    // leave the other root's block granting cross-domain reads.
+    // leave the other roots' block granting cross-domain reads.
     expect(meta.noCollectionGroupRead).toBe(true);
   });
 
-  it('declares the SAME defaultQuery, so both derive the same index', () => {
-    expect(historicoModificacaoPedidoMeta.defaultQuery).toEqual(
-      historicoModificacaoMeta.defaultQuery,
-    );
-    expect(historicoModificacaoMeta.defaultQuery).toEqual({
+  it.each(metas)('%s: declares the SAME defaultQuery, so one index serves all', (_name, meta) => {
+    expect(meta.defaultQuery).toEqual({
       orderBy: [{ field: 'timestamp', direction: 'desc' }],
       limit: 50,
     });
   });
 
-  it('shares one leaf name, which is what makes the single index cover both', () => {
-    const leaf = (path: string) => path.split('/').at(-1);
-    expect(leaf(historicoModificacaoPedidoMeta.collectionPath)).toBe('historicoDeModificacoes');
-    expect(leaf(historicoModificacaoMeta.collectionPath)).toBe(
-      leaf(historicoModificacaoPedidoMeta.collectionPath),
-    );
+  it.each(metas)('%s: shares the leaf name that single index is keyed on', (_name, meta) => {
+    expect(meta.collectionPath.split('/').at(-1)).toBe('historicoDeModificacoes');
   });
 
-  it('binds both bundles to the one shared entry schema', () => {
+  it('binds every bundle to the one shared entry schema', () => {
     expect(historicoModificacao.schema).toBe(historicoModificacaoSchema);
     expect(historicoModificacaoPedido.schema).toBe(historicoModificacaoSchema);
+    expect(historicoModificacaoOperacao.schema).toBe(historicoModificacaoSchema);
   });
 
   it('scopes each root to its OWN permission domain', () => {
-    // produto byte 8, pedido byte 16 — reading a pedido's history must not
-    // require a produto claim, and must not be granted by one.
+    // produto bit 8, pedido bit 16, fiscal bit 72 — reading one root's history
+    // must not require another root's claim, and must not be granted by one.
     expect(historicoModificacaoMeta.permissions.read).toBe(1n << 8n);
     expect(historicoModificacaoPedidoMeta.permissions.read).toBe(1n << 16n);
+    expect(historicoModificacaoOperacaoMeta.permissions.read).toBe(1n << 72n);
   });
 });
 

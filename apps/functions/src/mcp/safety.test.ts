@@ -2,10 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import sharp from 'sharp';
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { z } from 'zod';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { PERM } from '@delfrance/auth';
-import { SUPERUSER_MASK } from '@delfrance/schemas';
+import { MCP_EDICAO_AREAS, SUPERUSER_MASK } from '@delfrance/schemas';
 import { descriptors, protocol } from './http';
 import { recent, requireSuperLogin, scopes, type Principal } from './auth';
 import { revise } from './context';
@@ -75,6 +76,7 @@ describe('MCP protocol', () => {
           'obter_produto',
           'propor_produto',
           'propor_alteracao_produto',
+          'propor_edicao_produto',
           'opcoes_catalogo',
           'listar_mais_vendidos',
           'simular_variacoes',
@@ -112,6 +114,7 @@ describe('MCP protocol', () => {
           'consultar_proposta',
           'listar_propostas',
           'retirar_proposta',
+          'juntar_propostas',
         ].sort(),
       );
       for (const tool of tools)
@@ -270,6 +273,7 @@ describe('MCP documentation', () => {
     'listar_mais_vendidos',
     'propor_produto',
     'propor_alteracao_produto',
+    'propor_edicao_produto',
     'simular_variacoes',
     'propor_variacoes',
     'propor_alteracao_variacoes',
@@ -288,6 +292,7 @@ describe('MCP documentation', () => {
     'organizar_midia',
     'consultar_proposta',
     'retirar_proposta',
+    'juntar_propostas',
   ];
   it('describes every input field of the catalog tools', () => {
     const missing: string[] = [];
@@ -326,6 +331,39 @@ describe('MCP documentation', () => {
     expect(GUIA_CADASTRO).toMatch(/omita o sku em propor_produto e o ERP gera um SKU único/);
     expect(GUIA_CADASTRO).not.toMatch(/Delfrance|Veste/i);
   });
+  it('tells the agent to change an existing product in one proposal', () => {
+    expect(GUIA_CADASTRO).toMatch(/um único propor_edicao_produto com todas elas/);
+    const tool = descriptors(user).find((t) => t.name === 'propor_edicao_produto');
+    // The review screen lists these parts and refuses to approve one it cannot show.
+    expect(Object.keys(tool?.inputSchema.properties ?? {}).sort()).toEqual(
+      ['produtoId', 'requestId', 'substitui', ...MCP_EDICAO_AREAS].sort(),
+    );
+    for (const area of MCP_EDICAO_AREAS) expect(GUIA_CADASTRO).toContain(area);
+  });
+  it('lets the agent merge its proposals, naming each one it takes the place of', () => {
+    const tool = descriptors(user).find((t) => t.name === 'juntar_propostas');
+    expect(Object.keys(tool?.inputSchema.properties ?? {}).sort()).toEqual(
+      ['ajustes', 'descartar', 'motivo', 'propostas', 'requestId'].sort(),
+    );
+    const { ajustes } = z
+      .object({ ajustes: z.object({ properties: z.record(z.string(), z.unknown()) }) })
+      .parse(tool?.inputSchema.properties);
+    expect(Object.keys(ajustes.properties).sort()).toEqual([...MCP_EDICAO_AREAS].sort());
+    expect(GUIA_CADASTRO).toMatch(/propostasPendentesMesmoProduto/);
+    expect(GUIA_CADASTRO).toMatch(/criada: false/);
+  });
+  it('asks a complete edit only for the permissions of the parts it carries', () => {
+    const extra = (input: Record<string, unknown>) =>
+      checkTool('propor_edicao_produto').inputPermissions!({ produtoId: 'p', ...input });
+    expect(extra({ alteracoes: {}, variacoes: {}, kit: {}, novasVariacoes: {} })).toBe(0n);
+    expect(extra({ tabelaMedidas: { tabMediId: 't', integracaoId: null } })).toBe(0n);
+    expect(extra({ tabelaMedidas: { tabMediId: 't', integracaoId: 'c' } })).toBe(
+      PERM.integracao.read,
+    );
+    expect(extra({ precos: [] })).toBe(PERM.integracao.read);
+    for (const area of ['fotos', 'videos', 'anexos'])
+      expect(extra({ [area]: {} }) & PERM.arquivo.write).toBe(PERM.arquivo.write);
+  });
   it('tells the agent to send a new product with its media in one proposal', () => {
     expect(GUIA_CADASTRO).toMatch(/um único propor_produto com tudo/);
     expect(GUIA_CADASTRO).toMatch(/expiram em 7 dias/);
@@ -346,7 +384,8 @@ describe('MCP documentation', () => {
     // Only a proposal can replace a proposal.
     for (const tool of tools)
       expect('substitui' in tool.inputSchema.properties, tool.name).toBe(
-        checkTool(tool.name).kind === 'proposal',
+        // A merge names every proposal it replaces, in `propostas`.
+        checkTool(tool.name).kind === 'proposal' && tool.name !== 'juntar_propostas',
       );
     for (const word of ['preparar_envios', 'curl', 'detalhesVariacoes', 'substitui', 'faltando'])
       expect(GUIA_CADASTRO).toContain(word);

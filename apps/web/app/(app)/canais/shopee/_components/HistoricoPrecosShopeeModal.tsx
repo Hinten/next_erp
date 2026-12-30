@@ -18,6 +18,7 @@ import { ENVIO_PRECO_SHOPEE_STATUS, type EnvioPrecoShopeeStatus } from '@delfran
 import { RetryAlert } from '@/components/feedback/RetryAlert';
 import { BaixarRelatorioButton } from '@/components/contaJobs/BaixarRelatorioButton';
 import { PriceSyncEntryList } from '@/components/contaJobs/PriceSyncEntryList';
+import { ResumoEnvioPrecos } from '@/components/contaJobs/ResumoEnvioPrecos';
 import { formatarInstanteJob } from '@/lib/marketplace/contaJobs/cadencia';
 import type { ContaRef } from '@/lib/marketplace/contaJobs/types';
 import { queryRetry } from '@/lib/query/queryRetry';
@@ -165,14 +166,7 @@ function LinhaDoHistorico({
         )}
       </Group>
 
-      <Text size="xs" c="dimmed">
-        {envio.enviados} / {envio.planejados} enviados · {envio.pulados} pulados · {envio.falhas}{' '}
-        falhas
-        {envio.pausas > 0 ? ` · ${envio.pausas} pausas` : ''}
-        {envio.parques > 0
-          ? ` · ${envio.parques} ${envio.parques === 1 ? 'espera' : 'esperas'} pela cota diária`
-          : ''}
-      </Text>
+      <ResumoEnvioPrecos envio={envio} umPrecoPor="variação" dimmed />
 
       {rodando && envio.retomarEm !== null && (
         <Text size="xs" c="blue">

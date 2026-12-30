@@ -1,5 +1,9 @@
 import { RetentionDays } from 'aws-cdk-lib/aws-logs';
-import { CAMINHO_RECEPTOR_AMAZON } from '@delfrance/schemas';
+import {
+  CAMINHO_RECEPTOR_AMAZON,
+  NOME_DLQ_RELAY_AMAZON,
+  NOME_FILA_RELAY_AMAZON,
+} from '@delfrance/schemas';
 
 /**
  * Every number and fixed name the relay stack uses, each with its source.
@@ -33,11 +37,15 @@ export const SID_SP_API = 'AllowSPAPIAccess';
 /** The CloudFormation stack (and the CDK construct id). */
 export const NOME_STACK = 'AmazonRelay';
 
-/** The source queue SP-API writes to. Generic, so the name says nothing about who runs it. */
-export const NOME_FILA = 'amazon-relay-notificacoes';
+/**
+ * The source queue SP-API writes to. Generic, so the name says nothing about
+ * who runs it. From the relay contract (`@delfrance/schemas`), because the W5
+ * script checks a pasted `QueueArn` against the same name.
+ */
+export const NOME_FILA = NOME_FILA_RELAY_AMAZON;
 
-/** The source queue's dead-letter queue. */
-export const NOME_DLQ = 'amazon-relay-notificacoes-dlq';
+/** The source queue's dead-letter queue (the contract's, too). */
+export const NOME_DLQ = NOME_DLQ_RELAY_AMAZON;
 
 /** The pipe; also the `PipeName` dimension alarm (D) reads. */
 export const NOME_PIPE = 'amazon-relay-pipe';

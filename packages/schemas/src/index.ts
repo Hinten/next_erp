@@ -30,6 +30,7 @@ export {
   RETENCAO_ENVIO_PRECO_ML_DIAS,
   RETENCAO_ENVIO_PRECO_SHOPEE_DIAS,
   RETENCAO_FEED_AMAZON_DIAS,
+  RETENCAO_HISTORICO_OPERACAO_ANOS,
   RETENCAO_HISTORICO_PEDIDO_ANOS,
   RETENCAO_HISTORICO_PRODUTO_DIAS,
   RETENCAO_VINCULO_WHATSAPP_DIAS,
@@ -616,6 +617,8 @@ export {
   CAMINHO_RECEPTOR_AMAZON,
   CAMPO_CORPO_RELAY_AMAZON,
   MODELO_ENTRADA_RELAY_AMAZON,
+  NOME_DLQ_RELAY_AMAZON,
+  NOME_FILA_RELAY_AMAZON,
 } from './relayAmazon';
 
 // Admin-only / default-deny (NOT in ALL_DOMAINS) — the failures-only backlog of
@@ -1318,6 +1321,11 @@ export {
 } from './operacao';
 
 export {
+  historicoModificacaoOperacao,
+  historicoModificacaoOperacaoMeta,
+} from './operacaoHistoricoModificacoes';
+
+export {
   motivoIncidente,
   motivoIncidenteSchema,
   motivoIncidenteMeta,
@@ -1429,7 +1437,12 @@ export {
   type NfeUploadTransition,
 } from './nfeEnvioCanal';
 
-export { lerItensDoProc, type ItemDoProc } from './nfeProc';
+export {
+  lerIbsCbsSimplesDoProc,
+  lerItensDoProc,
+  type IbsCbsSimplesNoDet,
+  type ItemDoProc,
+} from './nfeProc';
 
 export {
   nfeConfig,
@@ -1795,6 +1808,7 @@ export {
   parseMensagemMediaDir,
   isDerivativeName,
   firebaseDownloadUrl,
+  arquivoObjectName,
   normalizeName,
   type VariantSpec,
   type ParsedOwnedOriginalPath,
@@ -2015,6 +2029,7 @@ export * from './precoManualLojaIntegrada';
 // Admin-only / default-deny (NOT in ALL_DOMAINS): the saved result of one Loja Integrada price send,
 // and the wire contract of the route that reads it. Bare, for the reason above.
 export * from './resultadoPrecoLojaIntegrada';
+export * from './andamentoPrecoLojaIntegrada';
 
 // What a Loja Integrada publish SENDS (master plan step 11, PR 11-b1): the weight, the sizes and the
 // URL slug; the description with the size chart; the photo list, its record and its decision; and one
@@ -2223,6 +2238,14 @@ export {
   type TipoFaixaPrecoAmazon,
   type TipoOfertaPrecoAmazon,
 } from './precoAmazon';
+
+// How one issue of Amazon reads: its level, and whether it is about our store. The price push and the
+// listing editor (`./amazon-ficha`) decide with the same words. Not a collection.
+export {
+  CATEGORIAS_ISSUE_PRECO_AMAZON,
+  issueDeOutraLojaAmazon,
+  nivelDaIssueAmazon,
+} from './issueAmazon';
 
 // The Amazon listing link's wire contract (step 9): the two link routes' strict bodies, their
 // 200 answer, their own (sixth) closed code set, the motivo slugs and the envelope, and the

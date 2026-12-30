@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { beforeEach, afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import sharp from 'sharp';
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { getStorage } from 'firebase-admin/storage';
 import {
   buildFotoRefsFromArquivoId,
+  firebaseDownloadUrl,
   productAnexoPath,
   productOriginalPath,
   productVideoPath,
@@ -425,6 +426,34 @@ it('chooses and links a size chart with no account, no integration permission an
     tabMediId,
   });
   expect(await review(db, operator, { action: 'get', id: named })).toMatchObject({ id: named });
+});
+
+it('lists the known proposals when one was stored by a newer version of the functions', async () => {
+  const known = randomUUID();
+  const newer = randomUUID();
+  await runTool(db, delegated, 'propor_produto', {
+    requestId: known,
+    sku: 'ROL' + known.slice(0, 8),
+    nome: 'Camisa',
+  });
+  const stored = await mcpRecords.proposals.docRef(db, {}, known).get();
+  const row = JSON.parse(z.string().parse(stored.get('json'))) as Record<string, unknown>;
+  await mcpRecords.proposals.docRef(db, {}, newer).set({
+    uid: operator.uid,
+    updatedAt: Date.now(),
+    json: JSON.stringify({ ...row, id: newer, tool: 'propor_do_futuro' }),
+  });
+  for (const actor of [operator, delegated]) {
+    const listed = z
+      .object({ items: z.array(z.object({ id: z.string() })) })
+      .parse(await review(db, actor, { action: 'list' }));
+    const ids = listed.items.map((item) => item.id);
+    expect(ids).toContain(known);
+    expect(ids).not.toContain(newer);
+  }
+  await expect(review(db, operator, { action: 'get', id: newer })).rejects.toThrow(
+    'Ferramenta desconhecida.',
+  );
 });
 
 it('lets the agent replace its own pending proposal: twin warning, full read-back and a withdrawal that loses every race', async () => {
@@ -919,6 +948,50 @@ it('only copies a staged image into Storage on ERP approval and links the approv
     { arquivoOuterRef: 'documents/arquivos/' + arquivoId, variantePath: null },
   ]);
   expect((await archive.get()).exists).toBe(true);
+});
+it('serves a photo migrated from the legacy ERP, and never the file an edited url names', async () => {
+  const id = randomUUID();
+  const bucket = getStorage(app).bucket();
+  const bytes = await sharp({ create: { width: 30, height: 30, channels: 3, background: 'red' } })
+    .jpeg()
+    .toBuffer();
+  // The legacy record: `media/` is in the object's name and url, not in `filepath`.
+  const arquivo = async (name: string, object: string) => {
+    // The bucket is shared by every file of this suite, and one of them lists `media/`.
+    onTestFinished(async () => {
+      await bucket.file(object).delete({ ignoreNotFound: true });
+    });
+    await bucket.file(object).save(bytes, { contentType: 'image/jpeg', resumable: false });
+    await arquivoCollection.docRef(db, {}, name).set({
+      filetype: 'image',
+      filepath: 'produtos',
+      filename: name,
+      url: firebaseDownloadUrl(bucket.name, object, 'token'),
+    });
+    return { arquivoOuterRef: 'documents/arquivos/' + name, variantePath: null };
+  };
+  const [good, other, hidden] = ['a', 'b', 'c'].map((n) => id + n) as [string, string, string];
+  await produtoCollection.docRef(db, {}, id).set({
+    nome: 'Fixture',
+    sku: 'LEG' + id.slice(0, 6),
+    fotos: [
+      await arquivo(good, 'media/produtos/' + good),
+      await arquivo(other, 'media/chat/' + other),
+      await arquivo(hidden, 'mcp-staging/' + uid + '/' + hidden),
+    ],
+  });
+  const seen = z
+    .object({ base64: z.string() })
+    .parse(await runTool(db, delegated, 'ver_foto_produto', { id, indice: 0 }));
+  expect((await sharp(Buffer.from(seen.base64, 'base64')).metadata()).width).toBe(30);
+  expect(await runTool(db, delegated, 'baixar_foto_original', { id, indice: 0 })).toMatchObject({
+    preview: { arquivoId: good, tamanhoBytes: bytes.length },
+  });
+  for (const indice of [1, 2])
+    for (const tool of ['ver_foto_produto', 'baixar_foto_original'])
+      await expect(runTool(db, delegated, tool, { id, indice })).rejects.toThrow(
+        /não tem arquivo disponível/,
+      );
 });
 it('archives only photos that leave every gallery, on approval, and serves only its own references', async () => {
   const id = randomUUID();
