@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
-import { MantineProvider } from '@mantine/core';
+import { MantineTestProvider } from '@/lib/testing/mantine';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 const ler = vi.hoisted(() => vi.fn());
@@ -18,9 +18,9 @@ function montar(value: string | undefined) {
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
-      <MantineProvider>
+      <MantineTestProvider>
         {filtroDeProblemas.renderControl({ value, onChange: vi.fn(), publish })}
-      </MantineProvider>
+      </MantineTestProvider>
     </QueryClientProvider>,
   );
 }
