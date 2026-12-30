@@ -73,9 +73,24 @@ export function productRef(ctx: ToolContext, id: string) {
   return produtoCollection.docRef(ctx.db, {}, catalogId.parse(id));
 }
 
-export function fromSnapshot(snap: DocumentSnapshot) {
+/** A stored produto with the pending fields of the same proposal over it. */
+export function projetar<T extends object>(ctx: ToolContext, id: string, raw: T): T {
+  const pendente = ctx.projecao?.get(id);
+  return pendente ? { ...raw, ...pendente.data } : raw;
+}
+/** The variations of `id` that the same proposal creates: no query can return them yet. */
+export function filhosProjetados(ctx: ToolContext, id: string) {
+  return [...(ctx.projecao ?? [])].flatMap(([filho, { data, novo }]) =>
+    novo && data.paiId === id ? [{ id: filho, data }] : [],
+  );
+}
+
+export function fromSnapshot(snap: DocumentSnapshot, ctx?: ToolContext) {
   const raw = snap.data();
   if (!raw) throw new McpError(PRODUTO_INEXISTENTE);
+  return itemDe(snap.id, ctx ? projetar(ctx, snap.id, raw) : raw, version(snap));
+}
+function itemDe(id: string, raw: Record<string, unknown>, versao: string | null) {
   // Normalize for validation only. The apply phase patches just the fields under review.
   const data = produtoSchema.parse({
     ...raw,
@@ -84,7 +99,7 @@ export function fromSnapshot(snap: DocumentSnapshot) {
     tabelaDeMedidasModaUid:
       toOuterRefOrNull(raw.tabelaDeMedidasModaUid) ?? raw.tabelaDeMedidasModaUid,
   });
-  return { id: catalogId.parse(snap.id), data, versao: version(snap) };
+  return { id: catalogId.parse(id), data, versao };
 }
 export type Item = ReturnType<typeof fromSnapshot>;
 
@@ -92,7 +107,7 @@ export async function readProducts(ctx: ToolContext, ids: string[]) {
   const unique = [...new Set(ids)];
   if (unique.length === 0) return new Map<string, Item>();
   const snaps = await ctx.tx.getAll(...unique.map((id) => productRef(ctx, id)));
-  return new Map(snaps.filter((s) => s.exists).map((s) => [s.id, fromSnapshot(s)]));
+  return new Map(snaps.filter((s) => s.exists).map((s) => [s.id, fromSnapshot(s, ctx)]));
 }
 
 export async function readChildren(ctx: ToolContext, id: string) {
@@ -102,15 +117,17 @@ export async function readChildren(ctx: ToolContext, id: string) {
       .where('paiId', '==', id)
       .limit(MAX_VARIANTS + 1),
   );
-  if (found.size > MAX_VARIANTS)
+  const novos = filhosProjetados(ctx, id);
+  if (found.size + novos.length > MAX_VARIANTS)
     throw new McpError('Família com mais de 50 variações. Revise no ERP.');
-  return found.docs
-    .map(fromSnapshot)
-    .sort((a, b) => (a.data.ordem ?? 0) - (b.data.ordem ?? 0) || a.id.localeCompare(b.id));
+  return [
+    ...found.docs.map((s) => fromSnapshot(s, ctx)),
+    ...novos.map((n) => itemDe(n.id, n.data, null)),
+  ].sort((a, b) => (a.data.ordem ?? 0) - (b.data.ordem ?? 0) || a.id.localeCompare(b.id));
 }
 
 export async function readFamily(ctx: ToolContext, id: string) {
-  const parent = fromSnapshot(await ctx.tx.get(productRef(ctx, id)));
+  const parent = fromSnapshot(await ctx.tx.get(productRef(ctx, id)), ctx);
   if (parent.data.paiId) throw new McpError('Selecione o produto pai pelo ID.');
   const children = await readChildren(ctx, id);
   const only = children.length === 1 ? children[0] : undefined;
@@ -237,7 +254,9 @@ export async function dimensoesNaTransacao(
     });
     faltando.forEach((id, i) => {
       const snap = snaps[i];
-      const lido = snap?.exists ? produtoParaDimensoesArmazenado(snap.data()) : null;
+      const lido = snap?.exists
+        ? produtoParaDimensoesArmazenado(projetar(ctx, id, snap.data()!))
+        : null;
       mapa[id] = lido;
       cache[id] = lido;
     });

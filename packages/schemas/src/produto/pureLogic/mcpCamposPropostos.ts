@@ -58,4 +58,22 @@ export const MCP_PRODUTO_CAMPOS_MERCHANT = [
 /** Fields a kit's composition determines; the tools refuse them for a kit. */
 export const MCP_PRODUTO_CAMPOS_DO_KIT = ['custo', ...CAMPOS_DIMENSOES_KIT] as const;
 
+/**
+ * The parts one `propor_edicao_produto` may carry, by input key, in the order the
+ * server applies them: each one sees the product as the previous ones leave it.
+ * The review screen lists the same parts, so none can be approved unseen.
+ */
+export const MCP_EDICAO_AREAS = [
+  'novasVariacoes',
+  'kit',
+  'variacoes',
+  'alteracoes',
+  'tabelaMedidas',
+  'fotos',
+  'videos',
+  'anexos',
+  'precos',
+] as const;
+export type McpEdicaoArea = (typeof MCP_EDICAO_AREAS)[number];
+
 export type McpProdutoCampo = (typeof MCP_PRODUTO_CAMPOS)[number];

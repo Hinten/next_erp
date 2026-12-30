@@ -58,6 +58,7 @@ import {
   planVariants,
   previewChild,
   proporAlteracaoVariacoes,
+  projetaFilhos,
   proporVariacoes,
   simularVariacoes,
   skuInput,
@@ -102,7 +103,7 @@ const extraInput = z
   .partial();
 const shape = produtoSchema.shape;
 const measure = z.number().positive().max(999999).nullable();
-const fields = z
+export const fields = z
   .strictObject({
     nome: shape.nome.trim().min(1),
     sku: skuInput,
@@ -525,8 +526,8 @@ const proporProduto = catalogTool(
   },
 );
 
-const proporAlteracaoProduto = catalogTool(
-  'Edite campos do produto pai: dados gerais, publicado, dimensões, custo, propagação de preços e extraData (descrição, marca, Google Merchant). Envie só o que muda. Variações (propor_alteracao_variacoes), preços, composição, fotos e mídia têm propostas próprias.',
+export const proporAlteracaoProduto = catalogTool(
+  'Edite campos do produto pai: dados gerais, publicado, dimensões, custo, propagação de preços e extraData (descrição, marca, Google Merchant). Envie só o que muda. Para mudar também variações, preços, composição, tabela de medidas, fotos ou mídia do mesmo produto, use propor_edicao_produto.',
   z.strictObject({ produtoId: catalogId, alteracoes: fields }),
   'proposal',
   async (ctx, { produtoId, alteracoes }) => {
@@ -627,6 +628,7 @@ const proporAlteracaoProduto = catalogTool(
         applyChildren(ctx, children, now);
         if (extraChanged && extraData) complement.apply();
       },
+      projeta: [...(changed ? [{ id: produtoId, data: patch }] : []), ...projetaFilhos(children)],
     };
   },
 );
