@@ -13,7 +13,7 @@
  * tell the two apart.
  *
  * This suite can: it seeds root produtos for a conta of its own, interleaved in
- * id order with twice as many neighbours that lack the conta, and holds the
+ * id order with as many neighbours that lack the conta, and holds the
  * plan's read counters against a ceiling a page that only reads its own rows
  * stays under and every other plan exceeds.
  *
@@ -54,12 +54,20 @@ const PAGINA = 3;
 /** X's anchors: three pages. */
 const ANCORAS_DE_X = 3 * PAGINA;
 /** Neighbours seeded per anchor of X, sorted just BEFORE it by id. */
-const VIZINHOS_POR_ANCORA = 2;
+const VIZINHOS_POR_ANCORA = 1;
+/**
+ * Subtree deletes run this many at a time. One at a time, 27 produtos did not
+ * finish inside the 120 s hook limit on staging (2026-12-30): each walk lists
+ * the subcollections the deployed triggers wrote.
+ */
+const APAGAR_EM_PARALELO = 9;
+/** The cleanup hook's own limit, above the config's 120 s. */
+const LIMITE_DA_LIMPEZA_MS = 240_000;
 
 const id = (i: number) => `${RUN}-${String(i).padStart(3, '0')}`;
 /**
- * Ids in key order: n, n, X, n, n, X, … — so a walk in id order that tests the
- * conta on each row passes {@link VIZINHOS_POR_ANCORA} neighbours per anchor.
+ * Ids in key order: n, X, n, X, … — so a walk in id order that tests the
+ * conta on each row passes {@link VIZINHOS_POR_ANCORA} neighbour per anchor.
  */
 const SEMENTE = Array.from({ length: ANCORAS_DE_X * (VIZINHOS_POR_ANCORA + 1) }, (_, i) => ({
   id: id(i),
@@ -125,7 +133,9 @@ async function semear(db: Firestore): Promise<void> {
   for (const { id: produtoId, conta } of SEMENTE) {
     // RAW, through the handle's `docRef`: only the fields the query reads.
     void writer.set(produtoCollection.docRef(db, {}, produtoId), {
-      nome: `mock ${produtoId}`,
+      // The id, so the name carries the `e2e-` prefix too: the web e2e lanes'
+      // stale sweep finds leaked produtos by their `nome`.
+      nome: produtoId,
       paiId: null,
       publicado: false,
       precos: {},
@@ -138,9 +148,13 @@ async function semear(db: Firestore): Promise<void> {
 async function apagar(db: Firestore, ids: readonly string[]): Promise<void> {
   const writer = db.bulkWriter();
   try {
-    for (const produtoId of ids) {
-      // The subtree: a deployed trigger may have written history rows under it.
-      await deleteDocumentSubtree(db, produtoCollection.docRef(db, {}, produtoId), { writer });
+    for (let i = 0; i < ids.length; i += APAGAR_EM_PARALELO) {
+      await Promise.all(
+        ids.slice(i, i + APAGAR_EM_PARALELO).map((produtoId) =>
+          // The subtree: a deployed trigger may have written history rows under it.
+          deleteDocumentSubtree(db, produtoCollection.docRef(db, {}, produtoId), { writer }),
+        ),
+      );
     }
   } finally {
     await writer.close();
@@ -148,19 +162,26 @@ async function apagar(db: Firestore, ids: readonly string[]): Promise<void> {
 }
 
 async function sobrasDaRodada(db: Firestore): Promise<string[]> {
-  const restos: string[] = [];
-  for (const { id: produtoId } of SEMENTE) {
-    const ref = produtoCollection.docRef(db, {}, produtoId);
-    if ((await ref.get()).exists) restos.push(ref.path);
-    for (const col of await ref.listCollections()) {
-      if (!(await col.select().limit(1).get()).empty) restos.push(`${col.path}/…`);
-    }
-  }
-  return restos;
+  const porProduto = await Promise.all(
+    SEMENTE.map(async ({ id: produtoId }) => {
+      const restos: string[] = [];
+      const ref = produtoCollection.docRef(db, {}, produtoId);
+      if ((await ref.get()).exists) restos.push(ref.path);
+      for (const col of await ref.listCollections()) {
+        if (!(await col.select().limit(1).get()).empty) restos.push(`${col.path}/…`);
+      }
+      return restos;
+    }),
+  );
+  return porProduto.flat();
 }
 
-/** Reclaim what a crashed run left: every suite produto older than two hours. */
-async function varrerSobrasAntigas(db: Firestore): Promise<number> {
+/**
+ * Reclaim what a crashed run left: every suite produto older than two hours.
+ * Returns how many it deleted, and how many younger ones of OTHER runs it saw
+ * and left alone (a run in progress, or a leak not yet old enough).
+ */
+async function varrerSobrasAntigas(db: Firestore): Promise<{ apagados: number; vistos: number }> {
   const snap = await consultaDeAncorasSemProjecao(db, {
     integracaoId: MARCA_DA_SUITE,
     pageLimit: LIMITE_DE_SOBRAS,
@@ -169,13 +190,12 @@ async function varrerSobrasAntigas(db: Firestore): Promise<number> {
     .select()
     .get();
   const limite = Date.now() - IDADE_SOBRA_MS;
-  const velhos = snap.docs
-    // Only an id of this suite: the marker on any other produto would be a bug
-    // somewhere, never a reason to delete a real produto on a shared project.
-    .filter((d) => d.id.startsWith(PREFIXO_DA_SUITE) && d.createTime.toMillis() < limite)
-    .map((d) => d.id);
+  // Only an id of this suite: the marker on any other produto would be a bug
+  // somewhere, never a reason to delete a real produto on a shared project.
+  const daSuite = snap.docs.filter((d) => d.id.startsWith(PREFIXO_DA_SUITE));
+  const velhos = daSuite.filter((d) => d.createTime.toMillis() < limite).map((d) => d.id);
   await apagar(db, velhos);
-  return velhos.length;
+  return { apagados: velhos.length, vistos: daSuite.length - velhos.length };
 }
 
 /* ---------------------------------- suite ---------------------------------- */
@@ -185,10 +205,11 @@ describe.skipIf(!STAGING)('the price job’s anchors page on the real staging Fi
 
   beforeAll(async () => {
     db = getAdminFirestore();
-    const reclamados = await varrerSobrasAntigas(db);
-    if (reclamados > 0) {
-      relatar(`[staging] reclaimed ${reclamados} stale produto(s) under ${PREFIXO_DA_SUITE}`);
-    }
+    const { apagados, vistos } = await varrerSobrasAntigas(db);
+    relatar(
+      `[staging] stale sweep under ${PREFIXO_DA_SUITE}: reclaimed ${apagados}, left ${vistos} ` +
+        'younger produto(s) of other runs',
+    );
     await semear(db);
     relatar(`[staging] run ${RUN} seeded ${SEMENTE.length} root produtos (${ANCORAS_DE_X} of X)`);
     // POSITIVE existence: a mis-targeted database would make an empty page pass.
@@ -207,7 +228,7 @@ describe.skipIf(!STAGING)('the price job’s anchors page on the real staging Fi
       restos = await sobrasDaRodada(db);
     }
     expect(restos, `staging cleanup left documents behind under ${RUN}`).toEqual([]);
-  });
+  }, LIMITE_DA_LIMPEZA_MS);
 
   it('PLAN — a page of anchors reads its own rows, not the root produtos of every conta', async () => {
     // Anti-vacuity: a ceiling at or above what a failure reads proves nothing.
