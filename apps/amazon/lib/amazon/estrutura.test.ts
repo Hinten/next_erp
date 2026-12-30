@@ -287,15 +287,46 @@ const RAIZ_LIB = fileURLToPath(new URL('.', import.meta.url));
 const RAIZ_APP = fileURLToPath(new URL('../..', import.meta.url));
 const RAIZ_REPO = fileURLToPath(new URL('../../../..', import.meta.url));
 
+// The tree is read-only during a run, so each directory is listed, each file
+// read and each text stripped of comments ONCE, whatever the number of assertions.
+const LISTAGENS = new Map<string, readonly string[]>();
+const TEXTOS = new Map<string, string>();
+const AUSENTES = new Set<string>();
+const SEM_COMENTARIOS = new Map<string, string>();
+
 function arquivosTs(dir: string): string[] {
-  const saida: string[] = [];
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
-    if (e.name === 'node_modules' || e.name === '.next' || e.name === '.turbo') continue;
-    const caminho = join(dir, e.name);
-    if (e.isDirectory()) saida.push(...arquivosTs(caminho));
-    else if (/\.(ts|tsx|mjs)$/.test(e.name)) saida.push(caminho);
+  let lista = LISTAGENS.get(dir);
+  if (lista === undefined) {
+    const saida: string[] = [];
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.name === 'node_modules' || e.name === '.next' || e.name === '.turbo') continue;
+      const caminho = join(dir, e.name);
+      if (e.isDirectory()) saida.push(...arquivosTs(caminho));
+      else if (/\.(ts|tsx|mjs)$/.test(e.name)) saida.push(caminho);
+    }
+    lista = saida;
+    LISTAGENS.set(dir, lista);
   }
-  return saida;
+  // A copy: the kept list must survive a caller that sorts or pushes in place.
+  return [...lista];
+}
+
+/** A file's text by ABSOLUTE path; a missing file throws, as the raw read does. */
+function lerArquivo(absoluto: string): string {
+  let texto = TEXTOS.get(absoluto);
+  if (texto === undefined) {
+    texto = readFileSync(absoluto, 'utf8');
+    TEXTOS.set(absoluto, texto);
+  }
+  return texto;
+}
+
+/** The same, or `null` where nothing exists at the path. */
+function lerSeExiste(absoluto: string): string | null {
+  if (AUSENTES.has(absoluto)) return null;
+  if (TEXTOS.has(absoluto) || existsSync(absoluto)) return lerArquivo(absoluto);
+  AUSENTES.add(absoluto);
+  return null;
 }
 
 const rel = (p: string) => relative(RAIZ_LIB, p).split(sep).join('/');
@@ -318,8 +349,19 @@ const fontesDeProducaoDoApp = () =>
 
 /** The source without its comments (the TypeScript printer), so prose cannot trip a code rule. */
 function semComentarios(texto: string): string {
-  const fonte = ts.createSourceFile('x.ts', texto, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
-  return ts.createPrinter({ removeComments: true }).printFile(fonte);
+  let codigo = SEM_COMENTARIOS.get(texto);
+  if (codigo === undefined) {
+    const fonte = ts.createSourceFile(
+      'x.ts',
+      texto,
+      ts.ScriptTarget.Latest,
+      false,
+      ts.ScriptKind.TS,
+    );
+    codigo = ts.createPrinter({ removeComments: true }).printFile(fonte);
+    SEM_COMENTARIOS.set(texto, codigo);
+  }
+  return codigo;
 }
 
 /* ------------------------------ import closure ----------------------------- */
@@ -337,14 +379,12 @@ function especificadores(texto: string): string[] {
 type LeitorDeFonte = (caminho: string) => string | null;
 
 const lerDoDisco: LeitorDeFonte = (caminho) => {
-  const absoluto = join(RAIZ_LIB, ...caminho.split('/'));
-  return existsSync(absoluto) ? readFileSync(absoluto, 'utf8') : null;
+  return lerSeExiste(join(RAIZ_LIB, ...caminho.split('/')));
 };
 
 /** The same, by path relative to the APP root (`scripts/…`, `lib/amazon/…`). */
 const lerDoApp: LeitorDeFonte = (caminho) => {
-  const absoluto = join(RAIZ_APP, ...caminho.split('/'));
-  return existsSync(absoluto) ? readFileSync(absoluto, 'utf8') : null;
+  return lerSeExiste(join(RAIZ_APP, ...caminho.split('/')));
 };
 
 /** A non-relative specifier as a source path the walk enters too, or `null` to leave it external. */
@@ -499,9 +539,7 @@ const PREFIXO_CORE = '@delfrance/core/';
 /** Its `exports` map, read from its manifest: `./wire` → `./src/wire/index.ts`. */
 const EXPORTACOES_DO_CORE = z
   .object({ exports: z.record(z.string(), z.string()) })
-  .parse(
-    JSON.parse(readFileSync(join(RAIZ_REPO, 'packages', 'core', 'package.json'), 'utf8')),
-  ).exports;
+  .parse(JSON.parse(lerArquivo(join(RAIZ_REPO, 'packages', 'core', 'package.json')))).exports;
 
 /**
  * `@delfrance/core/<sub>` → its source file, relative to the APP root, so the
@@ -2172,7 +2210,7 @@ describe('lib/amazon layout', () => {
 
   it('only core/respond.ts imports next/*, and nothing imports the @/ alias', () => {
     for (const arquivo of fontes) {
-      const texto = readFileSync(arquivo, 'utf8');
+      const texto = lerArquivo(arquivo);
       const importaNext = /from 'next(\/[^']*)?'/.test(texto);
       expect(importaNext, rel(arquivo)).toBe(rel(arquivo) === 'core/respond.ts');
       expect(/from '@\//.test(texto), rel(arquivo)).toBe(false);
@@ -2181,24 +2219,24 @@ describe('lib/amazon layout', () => {
 
   it('reads no process.env', () => {
     for (const arquivo of fontes) {
-      expect(readFileSync(arquivo, 'utf8'), rel(arquivo)).not.toContain('process.env');
+      expect(lerArquivo(arquivo), rel(arquivo)).not.toContain('process.env');
     }
   });
 
   it('testing/ is imported by tests only', () => {
     for (const arquivo of fontes) {
       if (rel(arquivo).startsWith('testing/')) continue;
-      expect(readFileSync(arquivo, 'utf8'), rel(arquivo)).not.toMatch(/from '[^']*testing\//);
+      expect(lerArquivo(arquivo), rel(arquivo)).not.toMatch(/from '[^']*testing\//);
     }
     // …and nothing outside lib/amazon reaches it from production code either —
     // the functions codebase included (3-d): its bundle ships to the cloud.
     for (const arquivo of arquivosTs(join(RAIZ_APP, 'app')).filter((p) => !ehTeste(p))) {
-      expect(readFileSync(arquivo, 'utf8'), relApp(arquivo)).not.toMatch(/amazon\/testing\//);
+      expect(lerArquivo(arquivo), relApp(arquivo)).not.toMatch(/amazon\/testing\//);
     }
     const funcoes = fontesDasFuncoes();
     expect(funcoes.length).toBeGreaterThanOrEqual(5);
     for (const arquivo of funcoes) {
-      expect(importaDoublesDeTeste(readFileSync(arquivo, 'utf8')), relApp(arquivo)).toBe(false);
+      expect(importaDoublesDeTeste(lerArquivo(arquivo)), relApp(arquivo)).toBe(false);
     }
   });
 
@@ -2209,7 +2247,7 @@ describe('lib/amazon layout', () => {
     // The functions codebase (3-d) is read too: it binds the same pipeline.
     const fontes = fontesDeProducaoDoApp();
     const leitores = fontes
-      .filter((p) => readFileSync(p, 'utf8').includes('lerContaEmCache'))
+      .filter((p) => lerArquivo(p).includes('lerContaEmCache'))
       .map((p) => (p.startsWith(RAIZ_LIB) ? rel(p) : relApp(p)))
       .sort();
     expect(leitores).toEqual(['core/contaCache.ts', 'core/contexto.ts']);
@@ -2223,7 +2261,7 @@ describe('lib/amazon layout', () => {
     const rotas = arquivosTs(join(RAIZ_APP, 'app')).filter((p) => /[\\/]route\.ts$/.test(p));
     expect(rotas.length).toBeGreaterThanOrEqual(5);
     for (const rota of rotas) {
-      expect(readFileSync(rota, 'utf8'), relApp(rota)).not.toMatch(/estacionamento/);
+      expect(lerArquivo(rota), relApp(rota)).not.toMatch(/estacionamento/);
     }
   });
 
@@ -2234,13 +2272,13 @@ describe('lib/amazon layout', () => {
     const arquivos = arquivosTs(RAIZ_APP);
     expect(arquivos.length).toBeGreaterThan(40);
     for (const arquivo of arquivos) {
-      expect(readFileSync(arquivo, 'utf8').includes(palavra), relApp(arquivo)).toBe(false);
+      expect(lerArquivo(arquivo).includes(palavra), relApp(arquivo)).toBe(false);
     }
   });
 
   it('every test file sits beside a vitest-collected path (the config includes app, lib and the proxy)', () => {
     expect(existsSync(join(RAIZ_APP, 'proxy.test.ts'))).toBe(true);
-    const config = readFileSync(join(RAIZ_APP, 'vitest.config.ts'), 'utf8');
+    const config = lerArquivo(join(RAIZ_APP, 'vitest.config.ts'));
     expect(config).toContain("'{app,lib,functions}/**/*.test.ts'");
     expect(config).toContain("'proxy.test.ts'");
   });
@@ -2254,8 +2292,8 @@ describe('lib/amazon layout', () => {
     'the emulator config collects exactly the two emulator suffixes, and the offline config excludes them',
     { timeout: 30_000 },
     () => {
-      const offline = readFileSync(join(RAIZ_APP, 'vitest.config.ts'), 'utf8');
-      const emulador = readFileSync(join(RAIZ_APP, 'vitest.tasks.config.ts'), 'utf8');
+      const offline = lerArquivo(join(RAIZ_APP, 'vitest.config.ts'));
+      const emulador = lerArquivo(join(RAIZ_APP, 'vitest.tasks.config.ts'));
       const includes = [...emulador.matchAll(/\binclude:\s*\[([^\]]*)\]/g)];
       expect(includes).toHaveLength(1);
       // The quoted entries, whole: a glob holds commas inside its braces.
@@ -2269,7 +2307,7 @@ describe('lib/amazon layout', () => {
       // Unanchored on purpose (the config says why): a root-level suite too.
       expect(offline).toContain("'**/*.firestore.test.ts'");
       expect(offline).toContain("'**/*.tasks.test.ts'");
-      const pacote = JSON.parse(readFileSync(join(RAIZ_APP, 'package.json'), 'utf8')) as {
+      const pacote = JSON.parse(lerArquivo(join(RAIZ_APP, 'package.json'))) as {
         scripts: Record<string, string>;
       };
       expect(pacote.scripts['test:tasks']).toBe('vitest run --config vitest.tasks.config.ts');
@@ -2297,7 +2335,7 @@ describe('lib/amazon layout', () => {
   // (their behaviour is `testing/guardaDaLaneDeTarefas.test.ts`'s) and throws
   // on each answer, outside any comment.
   it('the emulator setup runs both D11 refusals and throws on them', () => {
-    const setup = semComentarios(readFileSync(join(RAIZ_APP, 'vitest.tasks.setup.ts'), 'utf8'));
+    const setup = semComentarios(lerArquivo(join(RAIZ_APP, 'vitest.tasks.setup.ts')));
     // The printer re-quotes string literals, so the module specifier is matched either way.
     expect(setup).toMatch(/from ['"]\.\/lib\/amazon\/testing\/guardaDaLaneDeTarefas['"]/);
     expect(setup).toMatch(
@@ -2315,7 +2353,7 @@ describe('lib/amazon layout', () => {
   // fails nothing anywhere — while it is all that keeps a lane missing an
   // emulator from skipping every suite and exiting 0 on a `required` row.
   it('the emulator setup throws without either emulator host under CI or REQUIRE_EMULATOR', () => {
-    const setup = semComentarios(readFileSync(join(RAIZ_APP, 'vitest.tasks.setup.ts'), 'utf8'));
+    const setup = semComentarios(lerArquivo(join(RAIZ_APP, 'vitest.tasks.setup.ts')));
     expect(setup).toMatch(
       /export const EMULATED = Boolean\(process\.env\.FIRESTORE_EMULATOR_HOST\);/,
     );
@@ -2359,13 +2397,13 @@ describe('the step-2b logger guards', () => {
 
   it('the observer seam: only criarObservadorAmazon(…) is handed to the package, at exactly 5 sites, and only log.ts names the raw event', () => {
     const fontes = arquivosTs(RAIZ_APP).filter((p) => !ehTeste(p));
-    const violacoes = fontes.flatMap((p) => violacoesDoSeam(relApp(p), readFileSync(p, 'utf8')));
+    const violacoes = fontes.flatMap((p) => violacoesDoSeam(relApp(p), lerArquivo(p)));
     expect(violacoes).toEqual([]);
     // Anti-vacuity: the five wired sites — the LWA refresh, the SP-API client,
     // the code exchange, (step 14, PR 14-b) the write engine's write client and
     // (W5) the grantless exchange — and the logger itself is exempt.
     const sites = fontes.flatMap((p) =>
-      [...readFileSync(p, 'utf8').matchAll(new RegExp(SEAM_OK.replace('(', '\\('), 'g'))].map(() =>
+      [...lerArquivo(p).matchAll(new RegExp(SEAM_OK.replace('(', '\\('), 'g'))].map(() =>
         relApp(p),
       ),
     );
@@ -2381,7 +2419,7 @@ describe('the step-2b logger guards', () => {
 
   it('no `.message` inside the arguments of a logger call, under lib/amazon, app/ and functions/src', () => {
     const fontes = fontesDeProducaoDoApp();
-    const achados = fontes.flatMap((p) => mensagensLogadas(relApp(p), readFileSync(p, 'utf8')));
+    const achados = fontes.flatMap((p) => mensagensLogadas(relApp(p), lerArquivo(p)));
     expect(achados).toEqual([]);
     // Anti-vacuity (3-d): the scan reads the functions codebase's own lines.
     expect(fontes.map(relApp)).toEqual(
@@ -2389,7 +2427,7 @@ describe('the step-2b logger guards', () => {
     );
     // Anti-vacuity: the scan sees the real logger calls AND the non-call writers.
     const chamadas = fontes.flatMap((p) =>
-      [...readFileSync(p, 'utf8').matchAll(CHAMADA_DE_LOG)].map((m) => m[0]),
+      [...lerArquivo(p).matchAll(CHAMADA_DE_LOG)].map((m) => m[0]),
     );
     expect(chamadas.length).toBeGreaterThanOrEqual(15);
     expect(chamadas).toEqual(
@@ -2408,7 +2446,7 @@ describe('the step-2b logger guards', () => {
     () => {
       const fontes = fontesDeProducaoDoApp();
       const escritores = fontes
-        .filter((p) => /\btrechoCorpo\b/.test(semComentarios(readFileSync(p, 'utf8'))))
+        .filter((p) => /\btrechoCorpo\b/.test(semComentarios(lerArquivo(p))))
         .map(relApp);
       expect(escritores).toEqual([ARQUIVO_DO_LOGGER]);
       // Anti-vacuity (3-d): the scan reads the functions codebase's own lines.
@@ -2425,9 +2463,7 @@ describe('the step-2b logger guards', () => {
     { timeout: 30_000 },
     () => {
       for (const arquivo of arquivosTs(RAIZ_LIB).filter((p) => !ehTeste(p))) {
-        expect(semComentarios(readFileSync(arquivo, 'utf8')), rel(arquivo)).not.toMatch(
-          /\bconsole\./,
-        );
+        expect(semComentarios(lerArquivo(arquivo)), rel(arquivo)).not.toMatch(/\bconsole\./);
       }
     },
   );
@@ -2441,8 +2477,7 @@ describe('the step-2b logger guards', () => {
   });
 
   it('the generated leaf inventory keeps its .prettierignore and .gitattributes lines', () => {
-    const linhas = (arquivo: string) =>
-      readFileSync(join(RAIZ_REPO, arquivo), 'utf8').split(/\r?\n/);
+    const linhas = (arquivo: string) => lerArquivo(join(RAIZ_REPO, arquivo)).split(/\r?\n/);
     expect(linhas('.prettierignore')).toContain(LINHA_INVENTARIO_PRETTIER);
     expect(linhas('.gitattributes')).toContain(LINHA_INVENTARIO_ATRIBUTOS);
     expect(existsSync(join(RAIZ_REPO, INVENTARIO))).toBe(true);
@@ -2452,7 +2487,7 @@ describe('the step-2b logger guards', () => {
 describe('the step-3 intake guards', () => {
   it('no seller id inside the arguments of a logger call, under lib/amazon, app/ and functions/src', () => {
     const fontes = fontesDeProducaoDoApp();
-    const achados = fontes.flatMap((p) => sellersLogados(relApp(p), readFileSync(p, 'utf8')));
+    const achados = fontes.flatMap((p) => sellersLogados(relApp(p), lerArquivo(p)));
     expect(achados).toEqual([]);
     // Anti-vacuity (3-d): the scan reads the functions codebase's own lines.
     expect(fontes.map(relApp)).toEqual(
@@ -2460,7 +2495,7 @@ describe('the step-3 intake guards', () => {
     );
     // Anti-vacuity: the scan reads the intake's own logger calls, and the intake
     // really does handle the seller id beside them.
-    const intake = readFileSync(join(RAIZ_LIB, 'notificacoes', 'notificacao.ts'), 'utf8');
+    const intake = lerArquivo(join(RAIZ_LIB, 'notificacoes', 'notificacao.ts'));
     expect([...intake.matchAll(CHAMADA_DE_LOG)].map((m) => m[0])).toEqual(
       expect.arrayContaining(['registrarEventoAmazon(', 'registrarChamadaBloqueadaAmazon(']),
     );
@@ -2468,7 +2503,7 @@ describe('the step-3 intake guards', () => {
   });
 
   it(`among PRODUCTION files under lib/amazon, only ${IMPORTADOR_DO_SDK_DE_TAREFAS} imports firebase-admin/functions`, () => {
-    const fontes = arquivosTs(RAIZ_LIB).map((p) => [rel(p), readFileSync(p, 'utf8')] as const);
+    const fontes = arquivosTs(RAIZ_LIB).map((p) => [rel(p), lerArquivo(p)] as const);
     expect(importadoresDoSdkDeTarefas(fontes)).toEqual([IMPORTADOR_DO_SDK_DE_TAREFAS]);
     // Anti-vacuity: the test double that builds the SDK's classes is seen, and exempt.
     expect(
@@ -2486,7 +2521,7 @@ describe('the step-3 intake guards', () => {
     { timeout: 30_000 },
     () => {
       const lib = arquivosTs(RAIZ_LIB).filter((p) => !ehTeste(p));
-      expect(lib.filter((p) => chamaGetFunctions(readFileSync(p, 'utf8'))).map(rel)).toEqual([]);
+      expect(lib.filter((p) => chamaGetFunctions(lerArquivo(p))).map(rel)).toEqual([]);
       // The EXACT list of composition roots, app-wide: the App Hosting
       // `lib/firebase/filaLeitura.ts` (3-c: the receiver's; since step 14, PR
       // 14-d, the re-drive route's NF-e producer too; since step 12a, PR 12-c,
@@ -2500,7 +2535,7 @@ describe('the step-3 intake guards', () => {
       const app = arquivosTs(RAIZ_APP).filter((p) => !ehTeste(p));
       expect(app.length).toBeGreaterThan(40);
       const raizes = app
-        .filter((p) => chamaGetFunctions(readFileSync(p, 'utf8')))
+        .filter((p) => chamaGetFunctions(lerArquivo(p)))
         .map(relApp)
         .sort();
       expect(raizes).toEqual(
@@ -2574,11 +2609,11 @@ describe('the step-3 functions codebase guards (3-d)', () => {
 
   it('no functions/src file opens a second logger: no firebase-functions logger, no console.', () => {
     const achados = fontesDasFuncoes().flatMap((p) =>
-      loggersParalelos(readFileSync(p, 'utf8')).map((a) => `${relApp(p)}: ${a}`),
+      loggersParalelos(lerArquivo(p)).map((a) => `${relApp(p)}: ${a}`),
     );
     expect(achados).toEqual([]);
     // Anti-vacuity: the scan reads the codebase's real firebase-functions imports.
-    const imports = fontesDasFuncoes().flatMap((p) => especificadores(readFileSync(p, 'utf8')));
+    const imports = fontesDasFuncoes().flatMap((p) => especificadores(lerArquivo(p)));
     expect(imports).toEqual(
       expect.arrayContaining([
         'firebase-functions/v2',
@@ -2592,7 +2627,7 @@ describe('the step-3 functions codebase guards (3-d)', () => {
     let chamadas = 0;
     const fora: string[] = [];
     for (const p of fontesDasFuncoes()) {
-      const r = chamadasDeLogNasFuncoes(relApp(p), readFileSync(p, 'utf8'));
+      const r = chamadasDeLogNasFuncoes(relApp(p), lerArquivo(p));
       chamadas += r.chamadas;
       fora.push(...r.fora);
     }
@@ -2636,7 +2671,7 @@ describe('the step-4 backstop poll guards (4-a)', () => {
       'pedidos/vinculoProdutoAmazon.ts',
     ]);
     for (const arquivo of pedidos) {
-      expect(readFileSync(arquivo, 'utf8'), rel(arquivo)).not.toMatch(/process\s*\.\s*env/);
+      expect(lerArquivo(arquivo), rel(arquivo)).not.toMatch(/process\s*\.\s*env/);
     }
   });
 
@@ -2647,7 +2682,7 @@ describe('the step-4 backstop poll guards (4-a)', () => {
     () => {
       const fontes = fontesDoChamadorDeSearchOrders();
       const nomeiam = fontes
-        .filter((p) => nomeiaSearchOrders(readFileSync(p, 'utf8')))
+        .filter((p) => nomeiaSearchOrders(lerArquivo(p)))
         .map(relApp)
         .sort();
       expect(nomeiam.filter((p) => !NOMEIAM_SEARCH_ORDERS_SEM_CHAMAR.includes(p))).toEqual(
@@ -2709,7 +2744,7 @@ describe('the step-14 Delivery calls’ single caller (14-c)', () => {
     { timeout: 30_000 },
     (_operacao, nomeia) => {
       const nomeiam = fontesDoChamadorDeSearchOrders()
-        .filter((p) => nomeia(readFileSync(p, 'utf8')))
+        .filter((p) => nomeia(lerArquivo(p)))
         .map(relApp)
         .sort();
       expect(nomeiam.filter((p) => !NOMEIAM_A_ENTREGA_SEM_CHAMAR.includes(p))).toEqual([
@@ -2759,7 +2794,7 @@ describe('the step-5 order import guards (5-d)', () => {
     () => {
       const fontes = fontesDoChamadorDeSearchOrders();
       const nomeiam = fontes
-        .filter((p) => nomeiaGetOrder(readFileSync(p, 'utf8')))
+        .filter((p) => nomeiaGetOrder(lerArquivo(p)))
         .map(relApp)
         .sort();
       expect(nomeiam.filter((p) => !NOMEIAM_GET_ORDER_SEM_CHAMAR.includes(p))).toEqual([
@@ -2794,7 +2829,7 @@ describe('the step-5 order import guards (5-d)', () => {
     () => {
       const fontes = fontesDoChamadorDeSearchOrders();
       const abrem = fontes
-        .filter((p) => abreLote(readFileSync(p, 'utf8')))
+        .filter((p) => abreLote(lerArquivo(p)))
         .map(relApp)
         .sort();
       expect(abrem).toEqual([LOTE_DO_IMPORTADOR]);
@@ -2821,7 +2856,7 @@ describe('the step-5 seam guards (5-e)', () => {
       const alvo = SEAM_DO_IMPORTADOR.replace(/\.ts$/, '');
       const fontes = fontesDeTodoOApp();
       const importadores = fontes
-        .map((p) => [relApp(p), readFileSync(p, 'utf8')] as const)
+        .map((p) => [relApp(p), lerArquivo(p)] as const)
         .filter(([arquivo, texto]) => importaModulo(arquivo, texto, alvo))
         .map(([arquivo]) => arquivo)
         .sort();
@@ -2844,7 +2879,7 @@ describe('the step-5 seam guards (5-e)', () => {
     () => {
       const fontes = fontesDeTodoOApp();
       const nomeiam = fontes
-        .filter((p) => especificadores(readFileSync(p, 'utf8')).some(ehViaCep))
+        .filter((p) => especificadores(lerArquivo(p)).some(ehViaCep))
         .map(relApp)
         .sort();
       expect(nomeiam).toEqual([NOMEIA_VIA_CEP]);
@@ -3000,9 +3035,7 @@ describe('the step-20 conta trigger guards (D11 by construction)', () => {
           dependencies: z.record(z.string(), z.string()).optional(),
           peerDependencies: z.record(z.string(), z.string()).optional(),
         })
-        .parse(
-          JSON.parse(readFileSync(join(RAIZ_REPO, 'packages', pacote, 'package.json'), 'utf8')),
-        );
+        .parse(JSON.parse(lerArquivo(join(RAIZ_REPO, 'packages', pacote, 'package.json'))));
       const deps = Object.keys({ ...manifesto.dependencies, ...manifesto.peerDependencies });
       expect(deps.filter(ehDoPacoteSpApi), pacote).toEqual([]);
       // Anti-vacuity: the manifest was read.
@@ -3022,7 +3055,7 @@ describe('the step-14 write engine guards (14-b)', () => {
       // there would bypass the valve and the canary.
       const fontes = fontesDeTodoOApp();
       const nomeiam = fontes
-        .filter((p) => nomeiaClienteDeEscrita(readFileSync(p, 'utf8')))
+        .filter((p) => nomeiaClienteDeEscrita(lerArquivo(p)))
         .map(relApp)
         .sort();
       expect(nomeiam).toEqual([CONSTRUTOR_DO_CLIENTE_DE_ESCRITA]);
@@ -3058,7 +3091,7 @@ describe('the step-14 write engine guards (14-b)', () => {
       'nfe/tarefaNfe.ts',
     ]);
     for (const arquivo of nfe) {
-      expect(readFileSync(arquivo, 'utf8'), rel(arquivo)).not.toMatch(/process\s*\.\s*env/);
+      expect(lerArquivo(arquivo), rel(arquivo)).not.toMatch(/process\s*\.\s*env/);
     }
   });
 
@@ -3067,7 +3100,7 @@ describe('the step-14 write engine guards (14-b)', () => {
       PACOTE_SP_API,
     );
     for (const arquivo of arquivosTs(join(RAIZ_LIB, 'nfe')).filter((p) => !ehTeste(p))) {
-      expect(nomeiaClienteDeEscrita(readFileSync(arquivo, 'utf8')), rel(arquivo)).toBe(false);
+      expect(nomeiaClienteDeEscrita(lerArquivo(arquivo)), rel(arquivo)).toBe(false);
     }
   });
 });
@@ -3310,10 +3343,7 @@ describe('the step-9 link routes guards (9-a)', () => {
   const contagem = (re: RegExp) =>
     Object.fromEntries(
       vinculos
-        .map(
-          (p) =>
-            [rel(p), (semComentarios(readFileSync(p, 'utf8')).match(re) ?? []).length] as const,
-        )
+        .map((p) => [rel(p), (semComentarios(lerArquivo(p)).match(re) ?? []).length] as const)
         .filter(([, n]) => n !== 0),
     );
 
@@ -3331,7 +3361,7 @@ describe('the step-9 link routes guards (9-a)', () => {
       ]);
       // NEAR-MISS: the id module names the create in its header only, so the count
       // is of comment-free code.
-      const id = readFileSync(join(RAIZ_LIB, 'vinculos', 'idVinculoAmazon.ts'), 'utf8');
+      const id = lerArquivo(join(RAIZ_LIB, 'vinculos', 'idVinculoAmazon.ts'));
       expect(id).toMatch(/\.create\s*\(/);
       expect(semComentarios(id)).not.toMatch(/\.create\s*\(/);
     },
@@ -3388,7 +3418,7 @@ describe('the step-9 link routes guards (9-a)', () => {
       const alvo = CORPO_DOS_VINCULOS.replace(/\.ts$/, '');
       const fontes = fontesDeTodoOApp();
       const importadores = fontes
-        .map((p) => [relApp(p), readFileSync(p, 'utf8')] as const)
+        .map((p) => [relApp(p), lerArquivo(p)] as const)
         .filter(([arquivo, texto]) => importaModulo(arquivo, texto, alvo))
         .map(([arquivo]) => arquivo)
         .sort();
@@ -3426,9 +3456,7 @@ describe('the step-11 unit rule guard (11-a)', () => {
     { timeout: 30_000 },
     () => {
       const fontes = fontesDeTodoOApp();
-      expect(fontes.filter((p) => usaHelperDeFamilia(readFileSync(p, 'utf8'))).map(relApp)).toEqual(
-        [],
-      );
+      expect(fontes.filter((p) => usaHelperDeFamilia(lerArquivo(p))).map(relApp)).toEqual([]);
       // Anti-vacuity: the scan read the three files that re-export the rule, the functions
       // codebase and the App Hosting files outside `lib/amazon`.
       expect(fontes.map(relApp)).toEqual(
@@ -3443,7 +3471,7 @@ describe('the step-11 unit rule guard (11-a)', () => {
       // NEAR-MISS: test files do name the helpers, and the scan leaves them out.
       expect(fontes.some(ehTeste)).toBe(false);
       const testes = arquivosTs(RAIZ_APP).filter(ehTeste);
-      expect(testes.some((p) => usaHelperDeFamilia(readFileSync(p, 'utf8')))).toBe(true);
+      expect(testes.some((p) => usaHelperDeFamilia(lerArquivo(p)))).toBe(true);
     },
   );
 
@@ -3652,7 +3680,7 @@ describe('the step-15 Easy Ship scheduling guards (15-b)', () => {
       'agendamento/tarefaAgendamento.ts',
     ]);
     for (const arquivo of agendamento) {
-      const texto = readFileSync(arquivo, 'utf8');
+      const texto = lerArquivo(arquivo);
       expect(texto, rel(arquivo)).not.toMatch(/process\s*\.\s*env/);
       expect(/from 'next(\/[^']*)?'/.test(texto), rel(arquivo)).toBe(false);
       expect(
@@ -3669,13 +3697,13 @@ describe('the step-15 Easy Ship scheduling guards (15-b)', () => {
     () => {
       const fontes = fontesDoChamadorDeSearchOrders();
       const chamam = fontes
-        .filter((p) => chamaOMotorDeEscrita(readFileSync(p, 'utf8')))
+        .filter((p) => chamaOMotorDeEscrita(lerArquivo(p)))
         .map(relApp)
         .sort();
       expect(chamam).toEqual(CHAMADORES_DO_MOTOR_DE_ESCRITA);
       // The name scan: no third file reaches the engine under another name.
       const nomeiam = fontes
-        .filter((p) => nomeiaOMotorDeEscrita(readFileSync(p, 'utf8')))
+        .filter((p) => nomeiaOMotorDeEscrita(lerArquivo(p)))
         .map(relApp)
         .sort();
       expect(nomeiam).toEqual(NOMEIAM_O_MOTOR_DE_ESCRITA);
@@ -3694,7 +3722,7 @@ describe('the step-15 Easy Ship scheduling guards (15-b)', () => {
     { timeout: 30_000 },
     () => {
       const nomeiam = fontesDoChamadorDeSearchOrders()
-        .filter((p) => nomeiaOEasyShip(readFileSync(p, 'utf8')))
+        .filter((p) => nomeiaOEasyShip(lerArquivo(p)))
         .map(relApp)
         .sort();
       expect(nomeiam.filter((p) => !NOMEIAM_O_EASY_SHIP_SEM_CHAMAR.includes(p))).toEqual([
@@ -3841,7 +3869,7 @@ describe('the step-15 Easy Ship scheduling wiring guards (15-c)', () => {
   it('★ (mutation 6) no production file under agendamento/ makes a Firestore WRITE call — its reads stay allowed, its avisos go through avisos.ts', () => {
     expect(agendamento.length).toBeGreaterThanOrEqual(7);
     for (const arquivo of agendamento) {
-      const codigo = semComentarios(readFileSync(arquivo, 'utf8'));
+      const codigo = semComentarios(lerArquivo(arquivo));
       expect(codigo.match(ESCRITA_FIRESTORE_NO_AGENDAMENTO) ?? [], rel(arquivo)).toEqual([]);
     }
     // Anti-vacuity: the task DOES read the pedido and its NF-e documents, and
@@ -3922,7 +3950,7 @@ describe('the step-15 Easy Ship scheduling wiring guards (15-c)', () => {
     expect(chamaGetFunctions(raiz)).toBe(true);
     expect(filasDaRaiz(raiz)).toEqual(['caminhoDaFilaAgendamentoAmazon']);
     const importadores = fontesDasFuncoes()
-      .map((p) => [relApp(p), readFileSync(p, 'utf8')] as const)
+      .map((p) => [relApp(p), lerArquivo(p)] as const)
       .filter(([, texto]) => especificadores(texto).includes('./agendadorAgendamento'))
       .map(([arquivo]) => arquivo)
       .sort();
@@ -4109,7 +4137,7 @@ describe('the step-15 label route guards (15-d)', () => {
     `★ (3) the two document helpers are named by ONE production file of the whole app, comments included: ${CHAMADOR_DOS_DOCUMENTOS}`,
     { timeout: 30_000 },
     () => {
-      const fontes = fontesDeTodoOApp().map((p) => [relApp(p), readFileSync(p, 'utf8')] as const);
+      const fontes = fontesDeTodoOApp().map((p) => [relApp(p), lerArquivo(p)] as const);
       expect(nomeiamOsDocumentos(fontes)).toEqual([CHAMADOR_DOS_DOCUMENTOS]);
       // Anti-vacuity: the scan read the App Hosting files outside `lib/amazon`,
       // the functions codebase and the scripts; and the caller calls both helpers.
@@ -4180,7 +4208,7 @@ describe('the step-12a feed core guards (12-b, 12-c)', () => {
       'feeds/vezFeedFirestore.ts',
     ]);
     for (const arquivo of feeds) {
-      const texto = readFileSync(arquivo, 'utf8');
+      const texto = lerArquivo(arquivo);
       expect(texto, rel(arquivo)).not.toMatch(/process\s*\.\s*env/);
       expect(/from 'next(\/[^']*)?'/.test(texto), rel(arquivo)).toBe(false);
       expect(
@@ -4198,12 +4226,12 @@ describe('the step-12a feed core guards (12-b, 12-c)', () => {
       expect(CHAMADORES_DO_LOTE_DE_ESCRITA).toEqual(['lib/amazon/feeds/enviarFeed.ts']);
       const fontes = fontesDoChamadorDeSearchOrders();
       const chamam = fontes
-        .filter((p) => chamaOLoteDeEscrita(readFileSync(p, 'utf8')))
+        .filter((p) => chamaOLoteDeEscrita(lerArquivo(p)))
         .map(relApp)
         .sort();
       expect(chamam).toEqual(CHAMADORES_DO_LOTE_DE_ESCRITA);
       const nomeiam = fontes
-        .filter((p) => nomeiaOLoteDeEscrita(readFileSync(p, 'utf8')))
+        .filter((p) => nomeiaOLoteDeEscrita(lerArquivo(p)))
         .map(relApp)
         .sort();
       expect(nomeiam).toEqual(NOMEIAM_O_LOTE_DE_ESCRITA);
@@ -4275,7 +4303,7 @@ describe('the step-12a feed core guards (12-b, 12-c)', () => {
       const nomeia = /\b(?:solicitarRelatorioDevolucoesAmazon|criarRelatorioDevolucoesAmazon)\b/;
       const chamadores = fontesDoChamadorDeSearchOrders()
         .filter((p) => {
-          const texto = readFileSync(p, 'utf8');
+          const texto = lerArquivo(p);
           // Raw text first: only a file that names one is worth stripping of its comments.
           return nomeia.test(texto) && nomeia.test(semComentarios(texto));
         })
@@ -4336,7 +4364,7 @@ describe('the step-12a feed core guards (12-b, 12-c)', () => {
     () => {
       const fontes = fontesDoChamadorDeSearchOrders();
       const nomeiam = fontes
-        .filter((p) => nomeiaOsFeeds(readFileSync(p, 'utf8')))
+        .filter((p) => nomeiaOsFeeds(lerArquivo(p)))
         .map(relApp)
         .sort();
       expect(nomeiam.filter((p) => !NOMEIAM_FEEDS_SEM_CHAMAR.includes(p))).toEqual([
@@ -4430,7 +4458,7 @@ describe('the step-12a feed core guards (12-b, 12-c)', () => {
     expect(chamaGetFunctions(raiz)).toBe(true);
     expect(filasDaRaiz(raiz)).toEqual(['caminhoDaFilaEstoqueAmazon', 'caminhoDaFilaLotesAmazon']);
     const importadores = fontesDasFuncoes()
-      .map((p) => [relApp(p), readFileSync(p, 'utf8')] as const)
+      .map((p) => [relApp(p), lerArquivo(p)] as const)
       .filter(([, texto]) => especificadores(texto).includes('./agendadorEstoque'))
       .map(([arquivo]) => arquivo)
       .sort();
@@ -4445,7 +4473,7 @@ describe('the step-12a feed core guards (12-b, 12-c)', () => {
   it('★ (12-c) under feeds/, ONLY the lease I/O and the record’s two writers make a Firestore WRITE call — each its own count; the lease handle is the lease I/O’s alone', () => {
     const escritas = Object.fromEntries(
       feeds
-        .map((p) => [rel(p), semComentarios(readFileSync(p, 'utf8'))] as const)
+        .map((p) => [rel(p), semComentarios(lerArquivo(p))] as const)
         .map(
           ([arquivo, codigo]) =>
             [arquivo, (codigo.match(ESCRITA_FIRESTORE_EM_FEEDS) ?? []).length] as const,
@@ -4456,7 +4484,7 @@ describe('the step-12a feed core guards (12-b, 12-c)', () => {
     // The lease's handle is named by the lease I/O alone; the record's by its two writers.
     const nomeiam = (re: RegExp) =>
       feeds
-        .filter((p) => re.test(semComentarios(readFileSync(p, 'utf8'))))
+        .filter((p) => re.test(semComentarios(lerArquivo(p))))
         .map(rel)
         .sort();
     expect(nomeiam(/\bvezFeedAmazonCollection\b/)).toEqual(['feeds/vezFeedFirestore.ts']);
@@ -4870,7 +4898,7 @@ describe('the step-12 stock core guards (12-d)', () => {
       'estoque/vinculoEstoque.ts',
     ]);
     for (const arquivo of estoque) {
-      const texto = readFileSync(arquivo, 'utf8');
+      const texto = lerArquivo(arquivo);
       expect(texto, rel(arquivo)).not.toMatch(/process\s*\.\s*env/);
       expect(/from 'next(\/[^']*)?'/.test(texto), rel(arquivo)).toBe(false);
       expect(
@@ -4894,7 +4922,7 @@ describe('the step-12 stock core guards (12-d)', () => {
       'estoque/vinculoEstoque.ts',
     ]);
     for (const arquivo of puros) {
-      const texto = readFileSync(arquivo, 'utf8');
+      const texto = lerArquivo(arquivo);
       const valores = importacoesDeValor(texto).filter((e) => !e.startsWith('./'));
       for (const espec of valores) {
         expect(
@@ -4922,21 +4950,21 @@ describe('the step-12 stock core guards (12-d)', () => {
       ['gateListing.ts', '../listings/gateListing'],
       ['descobertaEstoque.ts', '../listings/sondasVinculos'],
     ] as const) {
-      const texto = readFileSync(join(RAIZ_LIB, 'estoque', arquivo), 'utf8');
+      const texto = lerArquivo(join(RAIZ_LIB, 'estoque', arquivo));
       expect(importacoesDeValor(texto), arquivo).toContain(compartilhado);
     }
     // …the shared verdict does read the resolution's type, and only as a type…
-    const veredicto = readFileSync(join(RAIZ_LIB, 'listings', 'vinculoListing.ts'), 'utf8');
+    const veredicto = lerArquivo(join(RAIZ_LIB, 'listings', 'vinculoListing.ts'));
     expect(especificadores(veredicto)).toContain('../pedidos/vinculoProdutoAmazon');
     expect(importacoesDeValor(veredicto)).not.toContain('../pedidos/vinculoProdutoAmazon');
     // …the plan does read the engine's plan type, and only as a type…
-    const plano = readFileSync(join(RAIZ_LIB, 'estoque', 'planoEstoque.ts'), 'utf8');
+    const plano = lerArquivo(join(RAIZ_LIB, 'estoque', 'planoEstoque.ts'));
     expect(especificadores(plano)).toContain('../core/escrita');
     expect(importacoesDeValor(plano)).not.toContain('../core/escrita');
     // …and each data helper is imported, alone, by the file that needs it.
-    const tarefa = readFileSync(join(RAIZ_LIB, 'estoque', 'tarefaEstoque.ts'), 'utf8');
+    const tarefa = lerArquivo(join(RAIZ_LIB, 'estoque', 'tarefaEstoque.ts'));
     expect(nomesImportadosDe(tarefa, '@delfrance/data/admin')).toEqual(['sha256Hex']);
-    const sondas = readFileSync(join(RAIZ_LIB, 'listings', 'sondasVinculos.ts'), 'utf8');
+    const sondas = lerArquivo(join(RAIZ_LIB, 'listings', 'sondasVinculos.ts'));
     expect(nomesImportadosDe(sondas, '@delfrance/data/admin/produtos')).toEqual(['contaRefForms']);
   });
 
@@ -4961,25 +4989,21 @@ describe('the step-12 stock core guards (12-d)', () => {
     expect(es.map(rel).sort()).toEqual(Object.keys(E_S_EM_ESTOQUE).sort());
     for (const arquivo of es) {
       const valores = [
-        ...new Set(
-          importacoesDeValor(readFileSync(arquivo, 'utf8')).filter((e) => !e.startsWith('./')),
-        ),
+        ...new Set(importacoesDeValor(lerArquivo(arquivo)).filter((e) => !e.startsWith('./'))),
       ].sort();
       expect(valores, rel(arquivo)).toEqual([...(E_S_EM_ESTOQUE[rel(arquivo)] ?? [])].sort());
     }
     // The pure half never reaches the I/O half, by value or by type.
     const nomesES = Object.keys(E_S_EM_ESTOQUE).map((a) => `./${a.slice('estoque/'.length, -3)}`);
     for (const arquivo of puros) {
-      const especs = especificadores(readFileSync(arquivo, 'utf8'));
+      const especs = especificadores(lerArquivo(arquivo));
       expect(
         especs.filter((e) => nomesES.includes(e)),
         rel(arquivo),
       ).toEqual([]);
     }
     // Anti-vacuity: the task does import the I/O siblings it wires.
-    const tarefa = especificadores(
-      readFileSync(join(RAIZ_LIB, 'estoque', 'processarEstoque.ts'), 'utf8'),
-    );
+    const tarefa = especificadores(lerArquivo(join(RAIZ_LIB, 'estoque', 'processarEstoque.ts')));
     expect(tarefa).toEqual(
       expect.arrayContaining([
         './resolverEstoque',
@@ -5005,7 +5029,7 @@ describe('the step-12 stock core guards (12-d)', () => {
       ].filter((p) => !relApp(p).startsWith('lib/amazon/estoque/'));
       const importadores = Object.fromEntries(
         fora
-          .map((p) => [relApp(p), especificadores(readFileSync(p, 'utf8'))] as const)
+          .map((p) => [relApp(p), especificadores(lerArquivo(p))] as const)
           .map(
             ([arquivo, especs]) =>
               [
@@ -5024,7 +5048,7 @@ describe('the step-12 stock core guards (12-d)', () => {
       expect(importadores).toEqual(IMPORTADORES_DE_ESTOQUE);
       // The seam's root names the stock producer by TYPE only; its ONE value
       // import of estoque/ is the stock provider's factory.
-      const seam = readFileSync(join(RAIZ_LIB, 'feeds', 'destinosLote.ts'), 'utf8');
+      const seam = lerArquivo(join(RAIZ_LIB, 'feeds', 'destinosLote.ts'));
       expect(importacoesDeValor(seam).filter((e) => IMPORTA_ESTOQUE.test(e))).toEqual([
         '../estoque/provedorLoteEstoque',
       ]);
@@ -5043,7 +5067,7 @@ describe('the step-12 stock core guards (12-d)', () => {
   it('★ (5, 12-e1, 12-e2) under estoque/, ONLY the listed modules make a Firestore WRITE call — the tick’s lease and final write; the outcome write-back’s one precondition update is the shared one it binds', () => {
     const escritas = Object.fromEntries(
       estoque
-        .map((p) => [rel(p), semComentarios(readFileSync(p, 'utf8'))] as const)
+        .map((p) => [rel(p), semComentarios(lerArquivo(p))] as const)
         .map(
           ([arquivo, codigo]) =>
             [arquivo, (codigo.match(ESCRITA_FIRESTORE_EM_FEEDS) ?? []).length] as const,
@@ -5053,19 +5077,17 @@ describe('the step-12 stock core guards (12-d)', () => {
     expect(escritas).toEqual(ESCRITORES_EM_ESTOQUE);
     // Anti-vacuity: the stock write-back writes through the shared one, whose
     // one write IS the precondition update the scan counts (13-b).
-    const binding = readFileSync(join(RAIZ_LIB, 'estoque', 'envioEstoqueFirestore.ts'), 'utf8');
+    const binding = lerArquivo(join(RAIZ_LIB, 'estoque', 'envioEstoqueFirestore.ts'));
     expect(importacoesDeValor(binding)).toContain('../listings/envioListingFirestore');
     expect(semComentarios(binding)).toMatch(/\bgravarEnvioListingAmazon\(/);
     const escritor = semComentarios(
-      readFileSync(join(RAIZ_LIB, 'listings', 'envioListingFirestore.ts'), 'utf8'),
+      lerArquivo(join(RAIZ_LIB, 'listings', 'envioListingFirestore.ts')),
     );
     expect(escritor).toMatch(/\.update\(/);
     expect(escritor).toMatch(/lastUpdateTime/);
     // …and the tick's three ARE its lease's create, its lease's update and its
     // final write, the two updates under a precondition.
-    const tick = semComentarios(
-      readFileSync(join(RAIZ_LIB, 'estoque', 'sincronizacaoEstoque.ts'), 'utf8'),
-    );
+    const tick = semComentarios(lerArquivo(join(RAIZ_LIB, 'estoque', 'sincronizacaoEstoque.ts')));
     expect(tick.match(/\.create\(/g) ?? []).toHaveLength(1);
     expect(tick.match(/\.update\(/g) ?? []).toHaveLength(2);
     expect((tick.match(/lastUpdateTime/g) ?? []).length).toBeGreaterThanOrEqual(2);
@@ -5077,12 +5099,10 @@ describe('the step-12 stock core guards (12-d)', () => {
       expect.arrayContaining(['listings/vinculoListing.ts', 'listings/gateListing.ts']),
     );
     const nomeiam = [...estoque, ...listings]
-      .filter((p) => /\bpublicado\b/.test(semComentarios(readFileSync(p, 'utf8'))))
+      .filter((p) => /\bpublicado\b/.test(semComentarios(lerArquivo(p))))
       .map(rel);
     expect(nomeiam).toEqual(['estoque/familiaEstoque.ts']);
-    const familia = semComentarios(
-      readFileSync(join(RAIZ_LIB, 'estoque', 'familiaEstoque.ts'), 'utf8'),
-    );
+    const familia = semComentarios(lerArquivo(join(RAIZ_LIB, 'estoque', 'familiaEstoque.ts')));
     expect(familia.match(/\.publicado\b/g) ?? []).toHaveLength(1);
     expect(familia).toMatch(/publicado:\s*raw\.publicado === true/);
   });
@@ -5261,7 +5281,7 @@ describe('the step-12 patch path guards (12-e1)', () => {
       'listings/vinculoListing.ts',
     ]);
     for (const arquivo of listings) {
-      const texto = readFileSync(arquivo, 'utf8');
+      const texto = lerArquivo(arquivo);
       expect(texto, rel(arquivo)).not.toMatch(/process\s*\.\s*env/);
       expect(/from 'next(\/[^']*)?'/.test(texto), rel(arquivo)).toBe(false);
       const especs = especificadores(texto);
@@ -5280,17 +5300,15 @@ describe('the step-12 patch path guards (12-e1)', () => {
   it('★ (13-b) the PURE shared modules of listings/ hold the stock pure half’s allow-list (VALORES/NOMES/TIPOS_PERMITIDOS_EM_ESTOQUE) and load, of listings/, only one another', () => {
     expect(listings.map(rel)).toEqual(expect.arrayContaining(ARQUIVOS_LISTINGS_PUROS));
     for (const arquivo of ARQUIVOS_LISTINGS_PUROS) {
-      expect(foraDoPuroEmListings(readFileSync(join(RAIZ_LIB, arquivo), 'utf8')), arquivo).toEqual(
-        [],
-      );
+      expect(foraDoPuroEmListings(lerArquivo(join(RAIZ_LIB, arquivo))), arquivo).toEqual([]);
     }
     // Anti-vacuity: the scan reads value imports — the verdict loads the flows'
     // set, the partition helpers load the conta ref forms.
     expect(
-      importacoesDeValor(readFileSync(join(RAIZ_LIB, 'listings', 'vinculoListing.ts'), 'utf8')),
+      importacoesDeValor(lerArquivo(join(RAIZ_LIB, 'listings', 'vinculoListing.ts'))),
     ).toContain('./fluxoListing');
     expect(
-      importacoesDeValor(readFileSync(join(RAIZ_LIB, 'listings', 'sondasVinculos.ts'), 'utf8')),
+      importacoesDeValor(lerArquivo(join(RAIZ_LIB, 'listings', 'sondasVinculos.ts'))),
     ).toContain('@delfrance/data/admin/produtos');
   });
 
@@ -5349,13 +5367,11 @@ describe('the step-12 patch path guards (12-e1)', () => {
     expect(Object.keys(E_S_EM_LISTINGS).filter((a) => !arquivos.includes(a))).toEqual([]);
     for (const arquivo of listings.filter((p) => rel(p) in E_S_EM_LISTINGS)) {
       const valores = [
-        ...new Set(
-          importacoesDeValor(readFileSync(arquivo, 'utf8')).filter((e) => !e.startsWith('./')),
-        ),
+        ...new Set(importacoesDeValor(lerArquivo(arquivo)).filter((e) => !e.startsWith('./'))),
       ].sort();
       expect(valores, rel(arquivo)).toEqual([...(E_S_EM_LISTINGS[rel(arquivo)] ?? [])].sort());
       // An I/O module could not pass as pure (the roster is no escape from that scan).
-      expect(foraDoPuroEmListings(readFileSync(arquivo, 'utf8')), rel(arquivo)).not.toEqual([]);
+      expect(foraDoPuroEmListings(lerArquivo(arquivo)), rel(arquivo)).not.toEqual([]);
     }
     // Anti-vacuity: the three classes are all inhabited.
     expect(arquivos).toContain(chamador);
@@ -5365,7 +5381,7 @@ describe('the step-12 patch path guards (12-e1)', () => {
   it('★ (13-b) under listings/, ONLY the listed modules make a Firestore WRITE call — the outcome write-back’s one precondition update', () => {
     const escritas = Object.fromEntries(
       listings
-        .map((p) => [rel(p), semComentarios(readFileSync(p, 'utf8'))] as const)
+        .map((p) => [rel(p), semComentarios(lerArquivo(p))] as const)
         .map(
           ([arquivo, codigo]) =>
             [arquivo, (codigo.match(ESCRITA_FIRESTORE_EM_FEEDS) ?? []).length] as const,
@@ -5375,7 +5391,7 @@ describe('the step-12 patch path guards (12-e1)', () => {
     expect(escritas).toEqual(ESCRITORES_EM_LISTINGS);
     // Anti-vacuity: that one write IS a precondition update of the flow's field.
     const escritor = semComentarios(
-      readFileSync(join(RAIZ_LIB, 'listings', 'envioListingFirestore.ts'), 'utf8'),
+      lerArquivo(join(RAIZ_LIB, 'listings', 'envioListingFirestore.ts')),
     );
     expect(escritor).toMatch(/\.update\(patch, \{ lastUpdateTime: snap\.updateTime \}\)/);
     // NEAR-MISS: the scan does see a write in this folder's own handle shape.
@@ -5472,7 +5488,7 @@ describe('the step-12 patch path guards (12-e1)', () => {
     () => {
       const fontes = fontesDoChamadorDeSearchOrders();
       const nomeiam = fontes
-        .filter((p) => nomeiaOsListings(readFileSync(p, 'utf8')))
+        .filter((p) => nomeiaOsListings(lerArquivo(p)))
         .map(relApp)
         .sort();
       expect(nomeiam.filter((p) => !NOMEIAM_LISTINGS_SEM_CHAMAR.includes(p))).toEqual([
@@ -5496,10 +5512,7 @@ describe('the step-12 patch path guards (12-e1)', () => {
   );
 
   it('★ (step 13) every exported function of the package listings module is classified: the helpers EQUAL the async or client-taking ones, and every other one is listed pure', () => {
-    const texto = readFileSync(
-      join(RAIZ_REPO, ...MODULO_DOS_LISTINGS_NO_PACOTE.split('/')),
-      'utf8',
-    );
+    const texto = lerArquivo(join(RAIZ_REPO, ...MODULO_DOS_LISTINGS_NO_PACOTE.split('/')));
     const exportadas = funcoesExportadas(texto);
     expect([...exportadas.keys()].sort()).toEqual(
       [...AJUDANTES_DOS_LISTINGS, ...PUROS_DOS_LISTINGS].sort(),
@@ -5525,7 +5538,7 @@ describe('the step-12 patch path guards (12-e1)', () => {
   });
 
   it('★ the fail-closed pin: a fixture copy of the package module with ONE more exported function reds until it is classified, async or not, in each export form; NEAR-MISS: a private one, a type or a constant does not, nor a pure one once listed pure', () => {
-    const real = readFileSync(join(RAIZ_REPO, ...MODULO_DOS_LISTINGS_NO_PACOTE.split('/')), 'utf8');
+    const real = lerArquivo(join(RAIZ_REPO, ...MODULO_DOS_LISTINGS_NO_PACOTE.split('/')));
     const com = (extra: string) => `${real}\n${extra}\n`;
     for (const extra of [
       'export async function enviarNovoAmazon(): Promise<void> {}',
@@ -5770,7 +5783,7 @@ const ARQUIVO_DO_TICK_ESTOQUE = 'estoque/sincronizacaoEstoque.ts';
 
 describe('the step-12 tick guards (12-e2)', () => {
   const estoque = arquivosTs(join(RAIZ_LIB, 'estoque')).filter((p) => !ehTeste(p));
-  const codigo = (p: string) => semComentarios(readFileSync(p, 'utf8'));
+  const codigo = (p: string) => semComentarios(lerArquivo(p));
 
   it('★ the tick’s own write calls are all on its sync document (its aviso goes through avisos.ts): the handle is the tick’s alone under estoque/, its three write calls are on the ONE ref it binds from that handle, and the conta is only read', () => {
     // Under estoque/, the sync document's handle is named by the tick alone.
@@ -5778,7 +5791,7 @@ describe('the step-12 tick guards (12-e2)', () => {
       .filter((p) => /\bsincronizacaoEstoqueAmazonCollection\b/.test(codigo(p)))
       .map(rel);
     expect(nomeiam).toEqual([ARQUIVO_DO_TICK_ESTOQUE]);
-    const fonte = readFileSync(join(RAIZ_LIB, ARQUIVO_DO_TICK_ESTOQUE), 'utf8');
+    const fonte = lerArquivo(join(RAIZ_LIB, ARQUIVO_DO_TICK_ESTOQUE));
     const tick = semComentarios(fonte);
     // Every write call the write scan counts in the tick is a `ref.` call…
     const escritas = tick.match(ESCRITA_FIRESTORE_EM_FEEDS) ?? [];
@@ -5818,9 +5831,7 @@ describe('the step-12 tick guards (12-e2)', () => {
     { timeout: 30_000 },
     () => {
       const fontes = fontesDeTodoOApp();
-      const candidatos = fontes.filter((p) =>
-        readFileSync(p, 'utf8').includes('integracoesComProduto'),
-      );
+      const candidatos = fontes.filter((p) => lerArquivo(p).includes('integracoesComProduto'));
       const nomeiam = candidatos
         .filter((p) => /\bintegracoesComProduto\b/.test(codigo(p)))
         .map(relApp)
@@ -5851,9 +5862,8 @@ describe('the step-12 tick guards (12-e2)', () => {
       );
       // Anti-vacuity: the field is real (the produto schema declares it), and the window reader
       // and the shared manual selection do list a link partition through its handle.
-      const produto = readFileSync(
+      const produto = lerArquivo(
         join(RAIZ_REPO, 'packages', 'schemas', 'src', 'produto', 'collection', 'produto.ts'),
-        'utf8',
       );
       expect(semComentarios(produto)).toMatch(/\bintegracoesComProduto\s*:/);
       const descoberta = codigo(join(RAIZ_LIB, 'estoque', 'descobertaFirestore.ts'));
@@ -5932,7 +5942,7 @@ const ARQUIVO_DOS_BLOCOS_ESTOQUE = 'estoque/divergenciasFirestore.ts';
 const USO_DO_HANDLE_DOS_BLOCOS = /^divergenciaEstoqueAmazonCollection\.(?:docRef|set)\($/;
 
 describe('the step-12 reconcile guards (12-f)', () => {
-  const codigo = (p: string) => semComentarios(readFileSync(p, 'utf8'));
+  const codigo = (p: string) => semComentarios(lerArquivo(p));
   /** Every use of the drift handle in `texto`, each cut at its call's opening parenthesis. */
   const usosDosBlocos = (texto: string) =>
     texto.match(/\bdivergenciaEstoqueAmazonCollection\b\s*(?:\.\s*\w+\s*\(|[^.\s])/g) ?? [];
@@ -5955,14 +5965,14 @@ describe('the step-12 reconcile guards (12-f)', () => {
         `lib/amazon/${ARQUIVO_DOS_BLOCOS_ESTOQUE}`,
       ]);
       // Anti-vacuity: both modules really import those handles from the shared barrel.
-      const rec = readFileSync(join(RAIZ_LIB, ARQUIVO_DA_RECONCILIACAO_ESTOQUE), 'utf8');
+      const rec = lerArquivo(join(RAIZ_LIB, ARQUIVO_DA_RECONCILIACAO_ESTOQUE));
       expect(nomesImportadosDe(rec, '@delfrance/data/admin/collections')).toEqual(
         expect.arrayContaining([
           'reconciliacaoEstoqueAmazonCollection',
           'pedidoReconciliacaoEstoqueAmazonCollection',
         ]),
       );
-      const blocos = readFileSync(join(RAIZ_LIB, ARQUIVO_DOS_BLOCOS_ESTOQUE), 'utf8');
+      const blocos = lerArquivo(join(RAIZ_LIB, ARQUIVO_DOS_BLOCOS_ESTOQUE));
       expect(nomesImportadosDe(blocos, '@delfrance/data/admin/collections')).toEqual([
         'divergenciaEstoqueAmazonCollection',
       ]);
@@ -6395,7 +6405,7 @@ describe('the step-13 price core guards (13-c)', () => {
       'preco/tarefaPreco.ts',
     ]);
     for (const arquivo of preco) {
-      const texto = readFileSync(arquivo, 'utf8');
+      const texto = lerArquivo(arquivo);
       expect(texto, rel(arquivo)).not.toMatch(/process\s*\.\s*env/);
       expect(/from 'next(\/[^']*)?'/.test(texto), rel(arquivo)).toBe(false);
       const especs = especificadores(texto);
@@ -6408,7 +6418,7 @@ describe('the step-13 price core guards (13-c)', () => {
 
   it('★ preco/’s PURE half loads only the allow-list (by type too) and names only the digest from the data barrel; NO module of preco/ but ESCRITORES_EM_PRECO makes a Firestore write call', () => {
     for (const arquivo of preco) {
-      const texto = readFileSync(arquivo, 'utf8');
+      const texto = lerArquivo(arquivo);
       if (PRECO_PUROS.includes(rel(arquivo))) {
         expect(foraDoPuroEmPreco(texto), rel(arquivo)).toEqual([]);
       }
@@ -6416,7 +6426,7 @@ describe('the step-13 price core guards (13-c)', () => {
       expect(semComentarios(texto).match(ESCRITA_FIRESTORE_EM_FEEDS), rel(arquivo)).toBeNull();
     }
     // Anti-vacuity: the scan reads real imports — the payloads' digest, the centavo.
-    const lerPreco = (a: string) => readFileSync(join(RAIZ_LIB, 'preco', a), 'utf8');
+    const lerPreco = (a: string) => lerArquivo(join(RAIZ_LIB, 'preco', a));
     expect(nomesImportadosDe(lerPreco('tarefaPreco.ts'), '@delfrance/data/admin')).toEqual([
       'sha256Hex',
     ]);
@@ -6485,13 +6495,13 @@ describe('the step-13 price core guards (13-c)', () => {
       const fold = /\bmesmoPrecoEmReais\b/;
       expect(
         fontesDoChamadorDeSearchOrders()
-          .filter((p) => fold.test(readFileSync(p, 'utf8')))
+          .filter((p) => fold.test(lerArquivo(p)))
           .map(relApp),
       ).toEqual(['lib/amazon/preco/planoPreco.ts']);
       const outros = preco.filter((p) => rel(p) !== 'preco/planoPreco.ts');
       expect(outros).toHaveLength(14);
       for (const arquivo of outros) {
-        const texto = readFileSync(arquivo, 'utf8');
+        const texto = lerArquivo(arquivo);
         expect(especificadores(texto), rel(arquivo)).not.toContain('@delfrance/core/money');
         expect(
           COMPARACAO_DE_PRECO.exec(semComentarios(texto))?.[0] ?? null,
@@ -6500,12 +6510,12 @@ describe('the step-13 price core guards (13-c)', () => {
       }
       // Anti-vacuity: the plan compares through the fold and the centavo, and
       // the other modules do read price fields (they only never compare one).
-      const plano = semComentarios(readFileSync(join(RAIZ_LIB, 'preco', 'planoPreco.ts'), 'utf8'));
+      const plano = semComentarios(lerArquivo(join(RAIZ_LIB, 'preco', 'planoPreco.ts')));
       expect(plano).toMatch(/\bmesmoPrecoEmReais\(/);
       expect(plano).toMatch(/\bcentavosDeReais\(/);
-      expect(
-        semComentarios(readFileSync(join(RAIZ_LIB, 'preco', 'paginaPreco.ts'), 'utf8')),
-      ).toMatch(/\.faixa\.base\b/);
+      expect(semComentarios(lerArquivo(join(RAIZ_LIB, 'preco', 'paginaPreco.ts')))).toMatch(
+        /\.faixa\.base\b/,
+      );
     },
   );
 
@@ -6552,7 +6562,7 @@ describe('the step-13 price core guards (13-c)', () => {
       const importadores = Object.fromEntries(
         fora
           .map((p) => {
-            const texto = readFileSync(p, 'utf8');
+            const texto = lerArquivo(p);
             return [relApp(p), [...especificadores(texto), ...importacoesDeValor(texto)]] as const;
           })
           .map(
@@ -6597,7 +6607,7 @@ describe('the step-13 price core guards (13-c)', () => {
     expect(classes).toEqual([]);
     expect([...PRECO_PUROS, ...Object.keys(E_S_EM_PRECO)].sort()).toEqual([...arquivos].sort());
     for (const arquivo of preco.filter((p) => rel(p) in E_S_EM_PRECO)) {
-      const texto = readFileSync(arquivo, 'utf8');
+      const texto = lerArquivo(arquivo);
       const valores = [
         ...new Set(importacoesDeValor(texto).filter((e) => !e.startsWith('./'))),
       ].sort();
@@ -6620,7 +6630,7 @@ describe('the step-13 price core guards (13-c)', () => {
       ),
     ];
     for (const arquivo of preco.filter((p) => PRECO_PUROS.includes(rel(p)))) {
-      expect(paraES(readFileSync(arquivo, 'utf8')), rel(arquivo)).toEqual([]);
+      expect(paraES(lerArquivo(arquivo)), rel(arquivo)).toEqual([]);
     }
     // Anti-vacuity: the I/O names are the two modules, and the scan sees both forms.
     expect([...nomesES].sort()).toEqual([
@@ -6641,7 +6651,7 @@ describe('the step-13 price core guards (13-c)', () => {
   });
 
   it('★ (13-d) the price task writes Firestore ONLY through the shared write-back and the aviso raiser: every handle it names builds a by-id ref it READS', () => {
-    const fonte = readFileSync(join(RAIZ_LIB, 'preco', 'processarPreco.ts'), 'utf8');
+    const fonte = lerArquivo(join(RAIZ_LIB, 'preco', 'processarPreco.ts'));
     const codigo = semComentarios(fonte);
     expect(codigo).toMatch(/\bgravarEnvioListingAmazon\(/);
     expect(codigo).toMatch(/\bsincronizarAvisoContaListingsAmazon\(/);
@@ -6751,7 +6761,7 @@ describe('the step-13 price core guards (13-c)', () => {
     () => {
       const escritas = Object.fromEntries(
         preco
-          .map((p) => [rel(p), semComentarios(readFileSync(p, 'utf8'))] as const)
+          .map((p) => [rel(p), semComentarios(lerArquivo(p))] as const)
           .map(
             ([arquivo, codigo]) =>
               [arquivo, (codigo.match(ESCRITA_FIRESTORE_EM_FEEDS) ?? []).length] as const,
@@ -6764,7 +6774,7 @@ describe('the step-13 price core guards (13-c)', () => {
       const producao = fontesDeProducaoDoApp();
       const nomeiam = (re: RegExp) =>
         producao
-          .filter((p) => re.test(semComentarios(readFileSync(p, 'utf8'))))
+          .filter((p) => re.test(semComentarios(lerArquivo(p))))
           .map(relApp)
           .sort();
       expect(nomeiam(/\bprecoAmazonCollection\b/)).toEqual([
@@ -6881,7 +6891,7 @@ describe('the step-13 price core guards (13-c)', () => {
     '★ the task’s two-ref tabela read has ONE copy under preco/: only it and the routes’ body (their own read) parse the tabelas, only the task names its mask, and the page and the provider take `tabelas` alone (never the read’s clock)',
     { timeout: 30_000 },
     () => {
-      const codigoDe = (p: string) => semComentarios(readFileSync(p, 'utf8'));
+      const codigoDe = (p: string) => semComentarios(lerArquivo(p));
       const chamadasDe = (codigo: string, re: RegExp) => codigo.match(re)?.length ?? 0;
       const PARSE = /\btabelasDePrecoDaContaAmazon\s*\(/g;
       const MASCARA = /\bCAMPOS_CONTA_PRECO_AMAZON\b/g;
@@ -7156,7 +7166,7 @@ describe('the step-13 price route guards (13-g)', () => {
     () => {
       const corpo = `lib/amazon/${ARQUIVO_ROTAS_DE_PRECO}`;
       const importam = fontesDeProducaoDoApp()
-        .map((p) => [relApp(p), readFileSync(p, 'utf8')] as const)
+        .map((p) => [relApp(p), lerArquivo(p)] as const)
         .filter(([arquivo, texto]) => importaModulo(arquivo, texto, corpo.slice(0, -'.ts'.length)))
         .map(([arquivo]) => arquivo)
         .sort();
@@ -7495,18 +7505,15 @@ describe('the step-2b capture sanitizer guards', () => {
   });
 
   it('scripts/ is typechecked and linted: the tsconfig includes **/*.ts, the ESLint config ignores nothing of it', () => {
-    expect(readFileSync(join(RAIZ_APP, 'tsconfig.json'), 'utf8')).toContain('"**/*.ts"');
-    expect(readFileSync(join(RAIZ_APP, 'eslint.config.mjs'), 'utf8')).not.toMatch(/\bignores\b/);
+    expect(lerArquivo(join(RAIZ_APP, 'tsconfig.json'))).toContain('"**/*.ts"');
+    expect(lerArquivo(join(RAIZ_APP, 'eslint.config.mjs'))).not.toMatch(/\bignores\b/);
     expect(existsSync(join(RAIZ_APP, 'scripts', 'sanitizar.ts'))).toBe(true);
     // No shebang: the script runs through `tsx` (package.json), never as an executable.
-    expect(readFileSync(join(RAIZ_APP, 'scripts', 'sanitizar.ts'), 'utf8').startsWith('#!')).toBe(
-      false,
-    );
+    expect(lerArquivo(join(RAIZ_APP, 'scripts', 'sanitizar.ts')).startsWith('#!')).toBe(false);
   });
 
   it('the committed corpus keeps its .prettierignore and .gitattributes lines', () => {
-    const linhas = (arquivo: string) =>
-      readFileSync(join(RAIZ_REPO, arquivo), 'utf8').split(/\r?\n/);
+    const linhas = (arquivo: string) => lerArquivo(join(RAIZ_REPO, arquivo)).split(/\r?\n/);
     expect(linhas('.prettierignore')).toContain(LINHA_WIRE_PRETTIER);
     expect(linhas('.gitattributes')).toContain(LINHA_WIRE_ATRIBUTOS);
     expect(existsSync(join(RAIZ_REPO, WIRE, 'README.md'))).toBe(true);
@@ -8769,7 +8776,7 @@ describe('the step-10 product type definitions guards (10-c1)', () => {
       'definicoes/obterDefinicao.ts',
     ]);
     for (const arquivo of definicoes) {
-      const texto = readFileSync(arquivo, 'utf8');
+      const texto = lerArquivo(arquivo);
       expect(texto, rel(arquivo)).not.toMatch(/process\s*\.\s*env/);
       for (const espec of especificadores(texto)) {
         expect(espec, rel(arquivo)).not.toMatch(/^(?:next(?:\/|$)|@\/)/);
@@ -8784,7 +8791,7 @@ describe('the step-10 product type definitions guards (10-c1)', () => {
     () => {
       const fontes = fontesDoChamadorDeSearchOrders();
       const nomeiam = fontes
-        .filter((p) => CHAMADA_DAS_DEFINICOES.test(semComentarios(readFileSync(p, 'utf8'))))
+        .filter((p) => CHAMADA_DAS_DEFINICOES.test(semComentarios(lerArquivo(p))))
         .map(relApp)
         .sort();
       expect(nomeiam.filter((p) => !NOMEIAM_DEFINICOES_SEM_CHAMAR.includes(p))).toEqual([
@@ -8810,9 +8817,7 @@ describe('the step-10 product type definitions guards (10-c1)', () => {
     { timeout: 30_000 },
     () => {
       const nomeiam = fontesDoChamadorDeSearchOrders()
-        .filter((p) =>
-          /\bdefinicaoAmazonCollection\b/.test(semComentarios(readFileSync(p, 'utf8'))),
-        )
+        .filter((p) => /\bdefinicaoAmazonCollection\b/.test(semComentarios(lerArquivo(p))))
         .map(relApp);
       expect(nomeiam).toEqual([ESCRITOR_DAS_DEFINICOES]);
       // Anti-vacuity: it really imports the handle from the shared barrel.
@@ -8833,7 +8838,7 @@ describe('the step-10 product type definitions guards (10-c1)', () => {
       const fontes = fontesDoChamadorDeSearchOrders();
       const nomeiam = (re: RegExp) =>
         fontes
-          .filter((p) => re.test(semComentarios(readFileSync(p, 'utf8'))))
+          .filter((p) => re.test(semComentarios(lerArquivo(p))))
           .map(relApp)
           .sort();
       expect(nomeiam(/\bAMAZON_EDITOR_ANUNCIOS\b|\bCHAVE_EDITOR_ANUNCIOS_ENV_AMAZON\b/)).toEqual([
@@ -8931,7 +8936,7 @@ describe('the step-10 definition routes guards (10-c2)', () => {
     '★ across lib, app, functions and scripts, the body is imported by exactly the two routes, and the service by the body alone',
     { timeout: 30_000 },
     () => {
-      const fontes = fontesDeTodoOApp().map((p) => [relApp(p), readFileSync(p, 'utf8')] as const);
+      const fontes = fontesDeTodoOApp().map((p) => [relApp(p), lerArquivo(p)] as const);
       const importadoresDe = (alvo: string) =>
         fontes
           .filter(([arquivo, texto]) => importaModulo(arquivo, texto, alvo.replace(/\.ts$/, '')))
@@ -9109,12 +9114,12 @@ describe('W5: the manual write entry and the notifications setup', () => {
     () => {
       const fontes = fontesDoChamadorDeSearchOrders();
       const chamam = fontes
-        .filter((p) => chamaAEscritaManual(readFileSync(p, 'utf8')))
+        .filter((p) => chamaAEscritaManual(lerArquivo(p)))
         .map(relApp)
         .sort();
       expect(chamam).toEqual(CHAMADORES_DA_ESCRITA_MANUAL);
       const nomeiam = fontes
-        .filter((p) => nomeiaAEscritaManual(readFileSync(p, 'utf8')))
+        .filter((p) => nomeiaAEscritaManual(lerArquivo(p)))
         .map(relApp)
         .sort();
       expect(nomeiam).toEqual([MOTOR_DE_ESCRITA, ...CHAMADORES_DA_ESCRITA_MANUAL].sort());
@@ -9144,7 +9149,7 @@ describe('W5: the manual write entry and the notifications setup', () => {
       const fontes = fontesDoChamadorDeSearchOrders();
       const importam = fontes
         .filter((p) =>
-          especificadores(readFileSync(p, 'utf8')).some((e) =>
+          especificadores(lerArquivo(p)).some((e) =>
             /(?:^|\/)notificacoes\/assinaturaNotificacoes$/.test(e),
           ),
         )
@@ -9152,7 +9157,7 @@ describe('W5: the manual write entry and the notifications setup', () => {
         .sort();
       expect(importam).toEqual(IMPORTADORES_DA_ASSINATURA);
       const nomeiam = fontes
-        .filter((p) => CHAMADA_DAS_NOTIFICACOES.test(semComentarios(readFileSync(p, 'utf8'))))
+        .filter((p) => CHAMADA_DAS_NOTIFICACOES.test(semComentarios(lerArquivo(p))))
         .map(relApp)
         .sort();
       expect(nomeiam.filter((p) => !NOMEIAM_AS_NOTIFICACOES_SEM_CHAMAR.includes(p))).toEqual([
@@ -9171,7 +9176,7 @@ describe('W5: the manual write entry and the notifications setup', () => {
       // wrapper by the context module (declaration) and the W5 module alone.
       const nomeiamATroca = (re: RegExp) =>
         fontes
-          .filter((p) => re.test(semComentarios(readFileSync(p, 'utf8'))))
+          .filter((p) => re.test(semComentarios(lerArquivo(p))))
           .map(relApp)
           .sort();
       expect(nomeiamATroca(/\btrocarCredenciaisCliente\b/)).toEqual([

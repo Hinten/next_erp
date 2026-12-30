@@ -56,7 +56,10 @@ const AUTOMATICA = /escolhida automaticamente: é só a primeira/;
 
 function abrir(freteInicial: unknown = null, recompra = false) {
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    // The lookup's own `retry` predicate still runs; only its backoff is dropped.
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } })}
+    >
       <MantineTestProvider>
         <EtiquetaComprarModal
           opened
@@ -153,9 +156,7 @@ describe('EtiquetaComprarModal — the drop-off agency', () => {
     h.resolved.agenciasPadrao = [PADRAO];
     h.agencias.mockRejectedValue(new FreightServerError('fora do ar', 502, null));
     abrir();
-    await waitFor(async () => expect((await campo()).value).toBe('Agência B — Rua B, 2'), {
-      timeout: 4000,
-    });
+    await waitFor(async () => expect((await campo()).value).toBe('Agência B — Rua B, 2'));
     await comprar();
     expect(enviada().agency).toBe(12);
   });
@@ -163,9 +164,7 @@ describe('EtiquetaComprarModal — the drop-off agency', () => {
   it('a failed lookup with no default warns, and leaves the choice to the server', async () => {
     h.agencias.mockRejectedValue(new FreightServerError('fora do ar', 502, null));
     abrir();
-    expect(
-      await screen.findByText(/Não foi possível consultar as agências/, {}, { timeout: 4000 }),
-    ).toBeDefined();
+    expect(await screen.findByText(/Não foi possível consultar as agências/)).toBeDefined();
     await comprar();
     expect(enviada()).not.toHaveProperty('agency');
   });
@@ -258,9 +257,7 @@ describe('EtiquetaComprarModal — the drop-off agency', () => {
     it("⚠️ an unreadable list never sends the OLD label's agency unseen", async () => {
       h.agencias.mockRejectedValue(new FreightServerError('fora do ar', 502, null));
       abrir(ANTIGA, true);
-      expect(
-        await screen.findByText(/ela será escolhida automaticamente/, {}, { timeout: 5000 }),
-      ).toBeDefined();
+      expect(await screen.findByText(/ela será escolhida automaticamente/)).toBeDefined();
       await confirmar();
       await comprar('Comprar nova etiqueta');
       expect(enviada().agency).toBeUndefined();
