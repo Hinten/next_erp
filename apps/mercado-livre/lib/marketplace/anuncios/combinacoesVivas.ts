@@ -178,11 +178,15 @@ export function alinharVariacaoNova(
   issues: string[],
 ): MlAttribute[] | null {
   const referencia = publicadas[0]!.vivas;
-  const alinhados = nova.combos.map((doErp) => ({
-    doErp,
-    atributo: atributoAtual(doErp, referencia),
-  }));
-  const usados = new Set(alinhados.map((a) => a.atributo));
+  const usados = new Set<MlAttribute>();
+  const alinhados = nova.combos.map((doErp) => {
+    const atributo = atributoVivo(doErp, referencia);
+    // Two ERP groups on ONE live attribute: the second is an extra, never a
+    // second entry for the same attribute.
+    if (atributo == null || usados.has(atributo)) return { doErp, atributo: undefined };
+    usados.add(atributo);
+    return { doErp, atributo };
+  });
   const faltando = referencia.filter((a) => !usados.has(a));
   const sobrando = alinhados.filter((a) => a.atributo == null).map((a) => a.doErp);
   if (faltando.length > 0 || sobrando.length > 0) {
@@ -208,7 +212,7 @@ export function alinharVariacaoNova(
     });
 
     const doMesmoAtributo = publicadas.flatMap((p) => {
-      const vivo = atributoAtual(doErp, p.vivas);
+      const vivo = atributoVivo(doErp, p.vivas);
       return vivo ? [{ publicada: p, vivo }] : [];
     });
     const jaNoAnuncio = doMesmoAtributo.find(({ vivo }) => mesmoValorDeAtributoMl(doErp, vivo));
@@ -232,6 +236,23 @@ export function alinharVariacaoNova(
     return doErp;
   });
   return recusada ? null : out;
+}
+
+/**
+ * The live attribute an ERP combination entry stands for.
+ *
+ * An ERP group whose doc id is not an ML attribute id sends an id-LESS entry, yet
+ * the importer links such a group to ML's own attribute by exact name
+ * (`matchGrupo`: a group "Sabor" ↔ `{ id: 'FLAVOR', name: 'Sabor' }`). So an
+ * id-less entry with no id-less match falls back to that same rule.
+ *
+ * ⚠️ Kept out of `atributoAtual`: the User Products pre-flight relies on a custom
+ * attribute never matching one of ML's own.
+ */
+function atributoVivo(doErp: MlAttribute, vivas: readonly MlAttribute[]): MlAttribute | undefined {
+  const direto = atributoAtual(doErp, vivas);
+  if (direto != null || doErp.id || !doErp.name) return direto;
+  return vivas.find((a) => a.id != null && a.name === doErp.name);
 }
 
 /** Do two variations combine exactly the same values? ML refuses the repetition. */

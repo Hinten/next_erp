@@ -80,6 +80,56 @@ describe('alinharVariacaoNova', () => {
     expect(r).toEqual({ combos: [{ name: 'Sabor', value_name: 'Uva' }], issues: [] });
   });
 
+  describe("an ERP group the importer linked to ML's own attribute by name", () => {
+    const sabor = (value_name: string): MlAttribute => ({ name: 'Sabor', value_name });
+    const flavor = (value_name: string): MlAttribute => ({
+      id: 'FLAVOR',
+      name: 'Sabor',
+      value_name,
+    });
+
+    it('EQUAL pair: the same exact name goes out under the live id', () => {
+      const r = alinhar([sabor('Uva')], [publicada([sabor('Limão')], [flavor('Limão')])]);
+      expect(r).toEqual({ combos: [{ id: 'FLAVOR', value_name: 'Uva' }], issues: [] });
+    });
+
+    it('its value is compared with the live ones too', () => {
+      const reusa = alinhar(
+        [sabor('Uva Verde'), tam('G')],
+        [publicada([sabor('Uva Verde'), tam('M')], [flavor('Uva-Verde'), tam('M')])],
+      );
+      expect(reusa).toEqual({
+        combos: [{ id: 'FLAVOR', value_name: 'Uva-Verde' }, tam('G')],
+        issues: [],
+      });
+
+      const recusa = alinhar(
+        [sabor('Uva'), tam('G')],
+        [publicada([sabor('Uva'), tam('M')], [flavor('Limão'), tam('M')])],
+      );
+      expect(recusa.combos).toBeNull();
+      expect(recusa.issues[0]).toMatch(/Sabor "Uva".*"Limão"/);
+    });
+
+    it('⚠️ NEAR-MISS: another name is another attribute', () => {
+      const r = alinhar(
+        [{ name: 'Sabores', value_name: 'Uva' }],
+        [publicada([sabor('Limão')], [flavor('Limão')])],
+      );
+      expect(r.combos).toBeNull();
+      expect(r.issues[0]).toMatch(/falta Sabor; sobra Sabores/);
+    });
+
+    it('two ERP groups on one live attribute are refused, never sent twice', () => {
+      const r = alinhar(
+        [{ id: 'FLAVOR', value_name: 'Uva' }, sabor('Uva')],
+        [publicada([sabor('Limão')], [flavor('Limão')])],
+      );
+      expect(r.combos).toBeNull();
+      expect(r.issues[0]).toMatch(/sobra Sabor$/);
+    });
+  });
+
   it('names a missing and an extra attribute', () => {
     const r = alinhar(
       [cor('Branco'), { name: 'Estampa', value_name: 'Lisa' }],
