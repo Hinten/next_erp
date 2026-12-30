@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Alert, Anchor, Group, Loader, Text } from '@mantine/core';
 import type { Firestore } from 'firebase/firestore';
@@ -34,6 +34,7 @@ export interface LojaIntegradaTabProps {
 /** What was typed and chosen on each conta's card. */
 type RascunhosLi = ReadonlyMap<string, RascunhoCartaoLi>;
 const SEM_RASCUNHOS: RascunhosLi = new Map();
+const temTextoLi = ({ edicao }: RascunhoCartaoLi) => edicao !== null;
 
 /**
  * The produto editor's **Loja Integrada** tab (master plan step 11, edit screen only): one listing
@@ -52,15 +53,32 @@ export function LojaIntegradaTab({ produtoId, ...resto }: LojaIntegradaTabProps)
 }
 
 /** What has to hold before any store is asked. */
-function AnunciosDoProdutoLi({ produto, ...resto }: LojaIntegradaTabProps) {
+function AnunciosDoProdutoLi({ produto, onDirtyChange, ...resto }: LojaIntegradaTabProps) {
   // ⚠️ Above every early return, here and below: each of them takes the cards away, and what a
   // person typed outlives that (a tab hidden for long reads its contas again).
   const [rascunhos, setRascunhos] = useState(SEM_RASCUNHOS);
-  const mudarRascunho = useCallback<ContasLiProps['onRascunho']>((contaId, atualizar) => {
-    setRascunhos((antes) =>
-      new Map(antes).set(contaId, atualizar(antes.get(contaId) ?? SEM_RASCUNHO_LI)),
-    );
-  }, []);
+  const guardadosRef = useRef(SEM_RASCUNHOS);
+  /** The last thing the page was told. */
+  const ditoRef = useRef<boolean | null>(null);
+  const dizer = useCallback(
+    (sujo: boolean) => {
+      if (sujo === ditoRef.current) return;
+      ditoRef.current = sujo;
+      onDirtyChange(sujo);
+    },
+    [onDirtyChange],
+  );
+  const mudarRascunho = useCallback<ContasLiProps['onRascunho']>(
+    (contaId, atualizar) => {
+      const antes = guardadosRef.current;
+      const depois = new Map(antes).set(contaId, atualizar(antes.get(contaId) ?? SEM_RASCUNHO_LI));
+      guardadosRef.current = depois;
+      setRascunhos(depois);
+      // ⚠️ Here too: an answer may take the last text while the tab is hidden, and no effect runs then.
+      if (![...depois.values()].some(temTextoLi)) dizer(false);
+    },
+    [dizer],
+  );
   const leitura = usePermission(PERM.integracao.read);
   const { indisponivel } = useBackendLojaIntegrada();
 
@@ -91,7 +109,15 @@ function AnunciosDoProdutoLi({ produto, ...resto }: LojaIntegradaTabProps) {
       </Alert>
     );
   }
-  return <ContasLi produto={produto} rascunhos={rascunhos} onRascunho={mudarRascunho} {...resto} />;
+  return (
+    <ContasLi
+      produto={produto}
+      rascunhos={rascunhos}
+      onRascunho={mudarRascunho}
+      onDirtyChange={dizer}
+      {...resto}
+    />
+  );
 }
 
 interface ContasLiProps extends Omit<CartaoAnuncioLiProps, 'contaId' | 'rascunho' | 'onRascunho'> {
@@ -111,7 +137,7 @@ function ContasLi({ db, rascunhos, onRascunho, onDirtyChange, ...doCartao }: Con
   const contas = rows.filter(
     ({ data }) => data.tipo === INTEGRACAO_TIPO.lojaIntegrada && data.ativo === true,
   );
-  const digitada = (contaId: string) => (rascunhos.get(contaId)?.edicao ?? null) !== null;
+  const digitada = (contaId: string) => temTextoLi(rascunhos.get(contaId) ?? SEM_RASCUNHO_LI);
   // Contas not read yet: any of them may be listed. A conta that is not listed has no card to send
   // or undo the text on, so it holds nobody back.
   const sujo = (lidas ? contas.map(({ id }) => id) : [...rascunhos.keys()]).some(digitada);

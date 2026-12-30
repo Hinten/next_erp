@@ -239,8 +239,8 @@ function avisoDaFichaLi(card: RespostaAnuncioLi, digitada: boolean): string | nu
       ? 'A ação em andamento não leva o que você digitou. Quando ela terminar, clique em Enviar.'
       : 'Alterações ainda não enviadas.';
   }
-  if (digitadaENaoEnviadaLi(card)) return 'Guardada, ainda não enviada.';
+  if (digitadaENaoEnviadaLi(card)) return 'Guardada, mas o último Enviar não começou.';
   return card.fichaEm === null && Object.values(card.ficha).some((valor) => valor !== null)
-    ? 'Estes valores vieram da loja ou do cadastro do ERP. Confira antes de enviar.'
+    ? 'Estes valores vieram da loja ou do cadastro do ERP.'
     : null;
 }

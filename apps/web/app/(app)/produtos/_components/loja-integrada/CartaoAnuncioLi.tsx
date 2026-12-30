@@ -50,6 +50,7 @@ import {
   modoAbertoLi,
   motivoDesligadoLi,
   motivoDoEnviarDesligadoLi,
+  principalLi,
   semVinculoNoAlvoLi,
   type SituacaoDoCartaoLi,
   situacaoDoCartaoLi,
@@ -66,7 +67,6 @@ import {
   corpoDoEnviarLi,
   type RascunhoCartaoLi,
   rascunhoVivoLi,
-  SEM_RASCUNHO_LI,
 } from '@/lib/loja-integrada/fichaAnuncio';
 import { type LeituraDoAnuncioLi, useAnuncioLi } from '@/lib/loja-integrada/useAnuncioLi';
 import { formatarInstanteJob } from '@/lib/marketplace/contaJobs/cadencia';
@@ -176,13 +176,13 @@ const FICHA_MUDOU = 'ficha-mudou';
 
 function fichaMudouLi(leituraFalhou: boolean, emConflito: boolean): ResultadoDoCliqueLi {
   let texto =
-    'Nada foi enviado: o cartão mudou enquanto você enviava. Confira e clique em Enviar de novo.';
-  if (leituraFalhou) {
+    'Nada foi enviado: a ficha guardada tinha mudado. Confira e clique em Enviar de novo.';
+  // ⚠️ The conflict first: it is on screen, so the new ficha was read, whatever became of a later read.
+  if (emConflito) texto = 'Nada foi enviado: escolha acima qual ficha vale.';
+  else if (leituraFalhou) {
     texto =
-      'Nada foi enviado: a ficha guardada mudou, e não foi possível ler a nova. O que você digitou ' +
-      'continua aqui. Clique em Atualizar.';
-  } else if (emConflito) {
-    texto = 'Nada foi enviado: escolha acima qual ficha vale.';
+      'Nada foi enviado: a ficha guardada mudou, e não foi possível ler a nova. Clique em ' +
+      'Atualizar: nada do que você digitou se perde.';
   }
   return { cor: 'orange', texto };
 }
@@ -218,8 +218,10 @@ function CartaoLidoLi({
   const situacaoRef = useRef<HTMLDivElement>(null);
   // The lock: a second click can land before `emVoo` renders.
   const travaRef = useRef(false);
+  const cliquesRef = useRef(0);
   const [emVoo, setEmVoo] = useState<CliqueDoCartaoLi | null>(null);
-  // Only a read this person asked for: a poll that turned its button off would take the focus away.
+  // Only a read this person asked for, or the one after the product was saved: a poll that turned a
+  // button off would take the focus away.
   const [relendo, setRelendo] = useState(false);
   const [resultado, setResultado] = useState<ResultadoDoCliqueLi | typeof FICHA_MUDOU | null>(null);
   const [baixarPreco, setBaixarPreco] = useState(false);
@@ -243,7 +245,7 @@ function CartaoLidoLi({
   const mostrarSemResposta = !card.pausado;
   const caixas: CaixasDoEnvioLi = {
     mostrar: card.primeiraTerminada ? null : (rascunho.mostrar ?? mostrarSemResposta),
-    baixarPreco: card.vinculos.some((v) => ehVinculadoLi(v.tipo)) ? baixarPreco : null,
+    baixarPreco: ehVinculadoLi(principalLi(card).tipo) ? baixarPreco : null,
     procurou: card.skuIncerto === null ? null : rascunho.skuProcurado !== null,
   };
 
@@ -284,16 +286,33 @@ function CartaoLidoLi({
     return `${base}-motivo-${String(motivos.indexOf(motivo))}`;
   };
 
+  async function lerDeNovo() {
+    setRelendo(true);
+    const lido = await reler();
+    setRelendo(false);
+    return lido;
+  }
+
   /**
    * ⚠️ Never during a click: a second read would answer the click's own with the OLD card. What the
-   * last click left may not be true of the new card, so it goes.
+   * last click left may not be true of the new card, so it goes, unless that click came meanwhile.
    */
   async function atualizar() {
     if (travaRef.current) return;
-    setRelendo(true);
-    if ((await reler()) !== null) setResultado(null);
-    setRelendo(false);
+    const cliques = cliquesRef.current;
+    if ((await lerDeNovo()) !== null && cliquesRef.current === cliques) setResultado(null);
   }
+
+  // What this card says of the product itself (photos, text, size chart) was read before its last
+  // save. The line of the last click stays: it may list more to fix.
+  const lidoAntesDeSalvarRef = useRef(false);
+  useEffect(() => {
+    if (produtoSujo) lidoAntesDeSalvarRef.current = true;
+    else if (lidoAntesDeSalvarRef.current && emVoo === null) {
+      lidoAntesDeSalvarRef.current = false;
+      void lerDeNovo();
+    }
+  });
 
   /** One click: the request, then exactly one read, and only then the next click. */
   async function clicar<T>(
@@ -303,6 +322,7 @@ function CartaoLidoLi({
   ) {
     if (client === null || travaRef.current) return;
     travaRef.current = true;
+    cliquesRef.current += 1;
     setEmVoo(acao);
     setResultado(null);
     try {
@@ -345,7 +365,9 @@ function CartaoLidoLi({
           await guardar((antes) =>
             cartaoComEnvioIniciadoLi(antes, { ficha: corpo.ficha, fichaEm }),
           );
-          onRascunho(() => SEM_RASCUNHO_LI);
+          // «Mostrar» stays: a send may stop halfway, and the next one must not show the product
+          // behind a person who hid it.
+          mudar({ edicao: null, skuProcurado: null });
         } else if (resposta.tipo === 'recusado' && resposta.fichaEm !== null) {
           // Refused, and saved all the same: nothing of it is typed text any more.
           const { fichaEm } = resposta;
@@ -506,7 +528,12 @@ function CartaoLidoLi({
                   type="button"
                   variant={acao === ACAO_ANUNCIO_LI.enviar ? 'filled' : 'default'}
                   loading={emVoo === acao}
-                  disabled={emVoo !== null || motivo !== null}
+                  // Not over a card being read again: what the send does is told from it.
+                  disabled={
+                    emVoo !== null ||
+                    motivo !== null ||
+                    (relendo && acao === ACAO_ANUNCIO_LI.enviar)
+                  }
                   aria-describedby={idDoMotivo(motivo)}
                   onClick={() => {
                     if (acao === ACAO_ANUNCIO_LI.pausar) {

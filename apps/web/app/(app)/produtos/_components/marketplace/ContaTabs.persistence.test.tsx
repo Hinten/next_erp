@@ -5,7 +5,12 @@ import { MantineProvider } from '@mantine/core';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { initializeApp } from 'firebase/app';
 import { getFirestore } from 'firebase/firestore';
-import { INTEGRACAO_TIPO, MODO_LI, type RespostaPublicarLi } from '@delfrance/schemas';
+import {
+  INTEGRACAO_TIPO,
+  MODO_LI,
+  type RespostaAnuncioLi,
+  type RespostaPublicarLi,
+} from '@delfrance/schemas';
 import { SectionTabs } from '@delfrance/ui';
 
 import {
@@ -146,7 +151,7 @@ describe('the Loja Integrada tab hidden behind another produto tab', () => {
   async function abrir(gcTime?: number) {
     const { queries } = QUERY_DEFAULT_OPTIONS;
     qc = new QueryClient({ defaultOptions: { queries: { ...queries, gcTime } } });
-    render(
+    const pagina = (produtoSujo: boolean) => (
       <MantineProvider>
         <QueryClientProvider client={qc}>
           <SectionTabs
@@ -159,17 +164,19 @@ describe('the Loja Integrada tab hidden behind another produto tab', () => {
                   db={db}
                   produto={{ paiId: null, nome: 'Camisa Exemplo', sku: 'SKU-A' }}
                   filhos={[]}
-                  produtoSujoForaDoFormulario={false}
+                  produtoSujoForaDoFormulario={produtoSujo}
                   onDirtyChange={onDirtyChange}
                 />
               ),
             }}
           />
         </QueryClientProvider>
-      </MantineProvider>,
+      </MantineProvider>
     );
+    const { rerender } = render(pagina(false));
     switchTo('Loja Integrada');
     await screen.findByRole('status', { name: 'Situação do anúncio' });
+    return { mudarProduto: (sujo: boolean) => rerender(pagina(sujo)) };
   }
   const descricao = () =>
     screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Descrição só para esta loja' });
@@ -196,6 +203,28 @@ describe('the Loja Integrada tab hidden behind another produto tab', () => {
     expect(avisos().slice(1)).not.toContain(false);
   });
 
+  it('the product changed and saved meanwhile: one read when it shows, and the Enviar waits for it', async () => {
+    const { mudarProduto } = await abrir();
+    const enviar = () => screen.getByRole('button', { name: 'Enviar' }).hasAttribute('disabled');
+    mudarProduto(true);
+    switchTo('Dados gerais');
+    mudarProduto(false);
+    expect(anuncio).toHaveBeenCalledTimes(1);
+    let ler: (card: RespostaAnuncioLi) => void = () => undefined;
+    anuncio.mockReturnValue(
+      new Promise((resolve) => {
+        ler = resolve;
+      }),
+    );
+    switchTo('Loja Integrada');
+    await waitFor(() => expect(anuncio).toHaveBeenCalledTimes(2));
+    expect(enviar()).toBe(true);
+    ler(respostaAnuncioLiFalsa({ ...GUARDADA, fotosErp: 2 }));
+    await waitFor(() => expect(enviar()).toBe(false));
+    expect(screen.getByText('Vão 2 fotos do ERP.')).toBeTruthy();
+    expect(anuncio).toHaveBeenCalledTimes(2);
+  });
+
   it('a send answered while it is hidden has started when it shows again', async () => {
     await abrir();
     fireEvent.change(descricao(), { target: { value: 'Texto novo.' } });
@@ -213,6 +242,8 @@ describe('the Loja Integrada tab hidden behind another produto tab', () => {
       responder({ execucao: 'exec-1', modo: MODO_LI.on, fichaEm: 2_000 });
       await new Promise((pronto) => setTimeout(pronto, 0));
     });
+    // Told at once: until the tab shows again the page would hold back a save with nothing unsent.
+    expect(avisos()).toEqual([false, true, false]);
 
     switchTo('Loja Integrada');
     expect(screen.getByText('Enviando')).toBeTruthy();
