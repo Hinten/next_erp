@@ -51,6 +51,26 @@ export class RegistroNaoConferidoError extends Error {
 }
 
 /**
+ * After a read found nothing: returns only when the SERVER confirmed that the document does not
+ * exist. Costs one document read.
+ *
+ * @throws RegistroNaoConferidoError when that could not be confirmed
+ */
+export async function exigirAusencia(ref: DocumentReference<unknown>): Promise<void> {
+  const ausencia = await conferirAusencia(ref);
+  if (ausencia !== 'ausente') throw new RegistroNaoConferidoError(ausencia);
+}
+
+/**
+ * TanStack `retry` for a query built on {@link lerDocConferido}: up to `max` retries, but none for
+ * a {@link RegistroNaoConferidoError} — it already waited for the server, or paid for its answer.
+ */
+export const retryConferido =
+  (max: number) =>
+  (falhas: number, err: Error): boolean =>
+    !(err instanceof RegistroNaoConferidoError) && falhas < max;
+
+/**
  * `getDoc` whose `null` means that the SERVER confirmed that the document does not exist.
  *
  * @throws RegistroNaoConferidoError when that could not be confirmed
@@ -66,7 +86,6 @@ export async function lerDocConferido<T>(ref: DocumentReference<T>): Promise<T |
     }
     throw err;
   }
-  const ausencia = await conferirAusencia(ref);
-  if (ausencia === 'ausente') return null;
-  throw new RegistroNaoConferidoError(ausencia);
+  await exigirAusencia(ref);
+  return null;
 }

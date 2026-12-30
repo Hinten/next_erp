@@ -36,6 +36,8 @@ import { emitirNFeComNotificacao } from './emitirNFeComNotificacao';
 import { registrarIncidentesDeTrocaBestEffort } from './trocaIncidentesBestEffort';
 import { createPedidoWithNumero, resolveOperacaoNome } from '@/lib/pedidos/createPedido';
 import { createClientPedidoPort } from '@/lib/pedidos/clientPort';
+import { RegistroNaoConferidoError, retryConferido } from '@/lib/data/lerDocConferido';
+import { RegistroNaoConferidoAlert } from '@/components/feedback/RegistroNaoConferidoAlert';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useAuth } from '@/lib/auth/useAuth';
 import { useNFeClient } from '@/lib/nfe/client';
@@ -285,15 +287,47 @@ function useCreatePedidoSubmit(direcao: Direcao, troca?: NovaTrocaSeed) {
   };
 }
 
+/**
+ * The port a create page reads its origin pedido through: an origin that was not found, and that
+ * the server did not confirm as gone, rejects instead of reading as "não existe mais".
+ */
+const portDaOrigem = () =>
+  createClientPedidoPort(getFirebaseFirestore(), { conferirAusencia: true });
+
+/** In place of the form: the origin pedido was not found, and not confirmed as gone. */
+function PedidoNaoConferido(props: {
+  erro: RegistroNaoConferidoError;
+  tentando: boolean;
+  onTentarDeNovo: () => void;
+}) {
+  return (
+    <RegistroNaoConferidoAlert
+      {...props}
+      titulo="Não foi possível conferir o pedido de origem no servidor"
+    >
+      Isso não significa que ele foi excluído. Verifique a conexão.
+    </RegistroNaoConferidoAlert>
+  );
+}
+
 function NovaTroca({ ids }: { ids: string[] }) {
-  const { data, error } = useQuery({
+  const { data, error, isFetching, refetch } = useQuery({
     queryKey: ['nova-troca', ids],
-    queryFn: () => carregarTroca(createClientPedidoPort(getFirebaseFirestore()), ids),
+    queryFn: () => carregarTroca(portDaOrigem(), ids),
+    networkMode: 'always',
     // Keep the origin baseline fixed for the lifetime of this draft.
     staleTime: 'static',
     gcTime: 0,
     retry: false,
   });
+  if (error instanceof RegistroNaoConferidoError)
+    return (
+      <PedidoNaoConferido
+        erro={error}
+        tentando={isFetching}
+        onTentarDeNovo={() => void refetch()}
+      />
+    );
   if (error)
     return (
       <Alert color="red" title="Não foi possível iniciar a troca">
@@ -380,17 +414,19 @@ function NovoPedidoCopia({ direcao, originId }: { direcao: Direcao; originId: st
     enderecoCopyPromptElement,
   } = useCreatePedidoSubmit(direcao);
 
-  const port = useMemo(() => createClientPedidoPort(getFirebaseFirestore()), []);
-
   const {
     data: seed,
     error,
     isPending,
+    isFetching,
+    refetch,
   } = useQuery({
     queryKey: ['pedidos', 'duplicarSeed', originId, usuarioRef],
+    networkMode: 'always',
     // A missing origin is definitive — don't retry it.
-    retry: (failureCount, err) => !(err instanceof PedidoConflictError) && failureCount < 2,
-    queryFn: () => buildDuplicarPedidoSeed(port, { originId, usuarioRef }),
+    retry: (failureCount, err) =>
+      !(err instanceof PedidoConflictError) && retryConferido(2)(failureCount, err),
+    queryFn: () => buildDuplicarPedidoSeed(portDaOrigem(), { originId, usuarioRef }),
   });
 
   const direcaoDoOriginal = seed
@@ -420,6 +456,12 @@ function NovoPedidoCopia({ direcao, originId }: { direcao: Direcao; originId: st
             <Skeleton height={32} width={240} />
             <Skeleton height={400} />
           </Stack>
+        ) : error instanceof RegistroNaoConferidoError ? (
+          <PedidoNaoConferido
+            erro={error}
+            tentando={isFetching}
+            onTentarDeNovo={() => void refetch()}
+          />
         ) : error instanceof PedidoConflictError ? (
           <Alert color="yellow" title="Pedido não encontrado">
             O pedido a ser duplicado não existe mais.{' '}
@@ -477,14 +519,18 @@ function NovaEntradaDevolucaoIntegral({ originId }: { originId: string }) {
     data: seed,
     error,
     isPending,
+    isFetching,
+    refetch,
   } = useQuery({
     queryKey: ['pedidos', 'devolucaoIntegralSeed', originId, usuarioRef],
+    networkMode: 'always',
     // Keep the cancellation baseline paired with the mounted form's defaults.
     // A new visit gets a fresh seed. The transaction catches changes in between.
     staleTime: 'static',
     gcTime: 0,
-    retry: (failureCount, err) => !(err instanceof PedidoConflictError) && failureCount < 2,
-    queryFn: () => buildDevolucaoIntegralSeed(port, { originId, usuarioRef }),
+    retry: (failureCount, err) =>
+      !(err instanceof PedidoConflictError) && retryConferido(2)(failureCount, err),
+    queryFn: () => buildDevolucaoIntegralSeed(portDaOrigem(), { originId, usuarioRef }),
   });
   const origemCancelada = seed?.values.estado === ESTADO_PEDIDO.cancelado;
 
@@ -606,6 +652,12 @@ function NovaEntradaDevolucaoIntegral({ originId }: { originId: string }) {
             <Skeleton height={32} width={240} />
             <Skeleton height={400} />
           </Stack>
+        ) : error instanceof RegistroNaoConferidoError ? (
+          <PedidoNaoConferido
+            erro={error}
+            tentando={isFetching}
+            onTentarDeNovo={() => void refetch()}
+          />
         ) : error instanceof PedidoConflictError ? (
           <Alert color="yellow" title="Pedido de origem indisponível">
             {error.current === null

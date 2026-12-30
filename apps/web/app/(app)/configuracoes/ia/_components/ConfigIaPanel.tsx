@@ -11,7 +11,7 @@
  * `saveRecord` takes a `tx.update` path that throws when the document does not
  * exist — which is precisely the state of a fresh `configIa/{agenteId}`. The
  * precedent for editing a known-id config doc is `NfeConfigPanel.tsx`, and this
- * follows it: `useQuery` + `getDoc`, save through `runTransaction` re-reading
+ * follows it: `useQuery` + `lerDocConferido`, save through `runTransaction` re-reading
  * inside the transaction, an explicit "does not exist yet" state, and a
  * `usePermission` write gate.
  *
@@ -48,7 +48,7 @@ import {
 import { notifications } from '@mantine/notifications';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FirebaseError } from 'firebase/app';
-import { getDoc, runTransaction } from 'firebase/firestore';
+import { runTransaction } from 'firebase/firestore';
 import { z } from 'zod';
 
 import { PERM } from '@delfrance/auth';
@@ -63,10 +63,16 @@ import {
 
 import { usePermission } from '@/lib/auth';
 import { configIaCollection } from '@/lib/data/configIaCollection';
+import {
+  RegistroNaoConferidoError,
+  lerDocConferido,
+  retryConferido,
+} from '@/lib/data/lerDocConferido';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useMercadoLivreClient, type MercadoLivreIaModelos } from '@/lib/mercado-livre/client';
 import { isRetryableMercadoLivreError, mercadoLivreQueryRetry } from '@/lib/mercado-livre/errors';
 import { queryRetry } from '@/lib/query/queryRetry';
+import { ConfigNaoConferida } from '@/app/(app)/configuracoes/filiais/_components/ConfigNaoConferida';
 import { RetryAlert } from '@/components/feedback/RetryAlert';
 import { DecimalInput } from '@delfrance/ui';
 
@@ -126,12 +132,13 @@ export function ConfigIaPanel({ agenteId, titulo, descricao, modelosProduto }: C
 
   const cfgQuery = useQuery({
     queryKey: ['configIa', agenteId],
-    queryFn: async () => {
-      const snap = await getDoc(configIaCollection.docRef(db, {}, agenteId));
-      // `null` is a first-class answer, not an error: no tenant has this doc
-      // until someone saves this page for the first time.
-      return snap.exists() ? snap.data() : null;
-    },
+    // `null` is a first-class answer, not an error: no tenant has this doc
+    // until someone saves this page for the first time. It takes the server's
+    // word for it, because the panel then offers the defaults to be saved.
+    queryFn: () => lerDocConferido(configIaCollection.docRef(db, {}, agenteId)),
+    // A paused offline query has no data either, which would read as "não existe".
+    networkMode: 'always',
+    retry: retryConferido(1),
   });
 
   const modelosQuery = useQuery({
@@ -248,6 +255,15 @@ export function ConfigIaPanel({ agenteId, titulo, descricao, modelosProduto }: C
   });
 
   if (cfgQuery.isLoading) return <Loader size="sm" />;
+  if (cfgQuery.error instanceof RegistroNaoConferidoError) {
+    return (
+      <ConfigNaoConferida
+        erro={cfgQuery.error}
+        tentando={cfgQuery.isFetching}
+        onTentarDeNovo={() => void cfgQuery.refetch()}
+      />
+    );
+  }
   if (cfgQuery.isError) {
     return (
       <Alert color="red" title="Falha ao carregar a configuração de IA">

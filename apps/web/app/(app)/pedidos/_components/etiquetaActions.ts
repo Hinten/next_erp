@@ -13,7 +13,7 @@
  * lazily resolves the cart primitives from a pedido **doc** (not the form) for
  * the buy.
  */
-import { type DocumentReference, type Firestore, getDoc, getDocs } from 'firebase/firestore';
+import { type DocumentReference, type Firestore, getDocs } from 'firebase/firestore';
 import {
   type AgenciaPadrao,
   ESTADO_NFE,
@@ -34,6 +34,7 @@ import {
 import type { CartInsertRequest } from '@delfrance/integrations-freight-br/http-client';
 
 import { dereferenceOuterRef } from '@/lib/data/dereferenceOuterRef';
+import { RegistroNaoConferidoError, lerDocConferido } from '@/lib/data/lerDocConferido';
 import { nfeCollection } from '@/lib/data/nfeCollection';
 import { descreverRecusaDimensoes } from '@/lib/produtos/dimensoesDoRascunho';
 import { flattenItens } from './flattenItens';
@@ -198,11 +199,10 @@ export type ResolveEtiquetaCartResult =
     }
   | { readonly ok: false; readonly error: string };
 
+/** `null`: no ref, or the server confirmed that its document does not exist. */
 async function readDoc<T>(db: Firestore, ref: unknown): Promise<T | null> {
   const docRef = dereferenceOuterRef(db, ref) as DocumentReference<T> | null;
-  if (!docRef) return null;
-  const snap = await getDoc(docRef);
-  return snap.exists() ? (snap.data() as T) : null;
+  return docRef && lerDocConferido(docRef);
 }
 
 /**
@@ -318,9 +318,23 @@ async function volumesOuRecusa(
  * Resolve the Melhor Envio cart payload from a pedido **doc** (the list row
  * has no form). Lazy — call it only when the buy is actually triggered, so the
  * list never fans out these reads. Returns a discriminated result so the caller
- * surfaces a clear message instead of a thrown error.
+ * surfaces a clear message instead of a thrown error — a document that was not found, and that
+ * the server did not confirm as gone, included: it is never called "não encontrada".
  */
 export async function resolveEtiquetaCartInput(
+  db: Firestore,
+  pedido: Pedido,
+  pedidoId: string,
+): Promise<ResolveEtiquetaCartResult> {
+  try {
+    return await montarCartInput(db, pedido, pedidoId);
+  } catch (err) {
+    if (err instanceof RegistroNaoConferidoError) return { ok: false, error: err.message };
+    throw err;
+  }
+}
+
+async function montarCartInput(
   db: Firestore,
   pedido: Pedido,
   pedidoId: string,
