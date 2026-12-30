@@ -124,14 +124,28 @@ function fontesDoApp(): Map<string, string> {
   return fontes;
 }
 
+// A mutant edits ONE file, so every other (file, text) pair repeats across the
+// analyses: each is parsed once. The trees are only ever read.
+const ARVORES = new Map<string, Map<string, ts.SourceFile>>();
+
 function analisarFonte(arquivo: string, texto: string): ts.SourceFile {
-  return ts.createSourceFile(
-    arquivo,
-    texto,
-    ts.ScriptTarget.Latest,
-    true,
-    arquivo.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-  );
+  let doArquivo = ARVORES.get(arquivo);
+  if (doArquivo === undefined) {
+    doArquivo = new Map();
+    ARVORES.set(arquivo, doArquivo);
+  }
+  let fonte = doArquivo.get(texto);
+  if (fonte === undefined) {
+    fonte = ts.createSourceFile(
+      arquivo,
+      texto,
+      ts.ScriptTarget.Latest,
+      true,
+      arquivo.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+    );
+    doArquivo.set(texto, fonte);
+  }
+  return fonte;
 }
 
 /** `(x)` → `x`, any depth. */
