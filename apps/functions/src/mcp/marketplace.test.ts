@@ -886,6 +886,20 @@ describe('ML category research', () => {
       expect.objectContaining({ id: 'MODEL', value_id: 'm59', value_name: 'Valor 59' }),
     ]);
   });
+  it('takes a number with a unit as number plus unit or as an option id, never as the option name', () => {
+    const base = full.atributos.find((x) => x.id === 'CAPACITY')!;
+    const option = { ...base.values?.[0], id: '3681798', name: '355 mL' };
+    const category = { ...full, atributos: [{ ...base, values: [option] }] };
+    const save = (value: object) =>
+      applyAttributes(null, [{ id: 'CAPACITY', ...value }], category as typeof full);
+    expect(() => save({ value_name: '355 mL' })).toThrow(
+      /Número inválido em CAPACITY\. Envie só o número em value_name e a unidade em unit_id, ou o id/,
+    );
+    expect(save({ value_id: '3681798' })).toEqual([
+      expect.objectContaining({ id: 'CAPACITY', value_id: '3681798' }),
+    ]);
+    expect(save({ value_name: '355', unit_id: 'mL' })).toHaveLength(1);
+  });
   it('refuses with every wrong attribute at once, naming where the product ones are edited', () => {
     const attempt = () =>
       applyAttributes(

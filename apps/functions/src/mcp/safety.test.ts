@@ -369,6 +369,7 @@ describe('MCP documentation', () => {
       'value_id',
       'preenchidosPeloErp',
       'propor_vinculo_tabela',
+      'passar de 60 caracteres',
       'propor_anuncio e confira pendencias',
       'substitui',
       'categoria e tipo não mudam',

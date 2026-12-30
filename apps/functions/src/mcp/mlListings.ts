@@ -111,7 +111,13 @@ function attributeRow(
   if (!name || (attr.valueMaxLength != null && name.length > attr.valueMaxLength))
     return 'Valor inválido em ' + attr.id;
   if ((kind === 'number_unit' || attr.valueType === 'number') && !/^\d+(?:[.,]\d+)?$/.test(name))
-    return 'Número inválido em ' + attr.id;
+    return (
+      'Número inválido em ' +
+      attr.id +
+      (kind === 'number_unit'
+        ? '. Envie só o número em value_name e a unidade em unit_id, ou o id de uma opção em value_id.'
+        : '. Envie só o número em value_name.')
+    );
   if (
     kind === 'number_unit'
       ? !unitOptions(attr).some((u) => u.value === c.unit_id)
