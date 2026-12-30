@@ -313,6 +313,24 @@ describe('executarAgente', () => {
     });
   });
 
+  it('shows each call to whoever asks, and logs only name, result and time', async () => {
+    const usos: unknown[] = [];
+    const t = montar(
+      [
+        chama(['buscar', { texto: 'ok' }], ['buscar', { texto: 'x' }], ['inventada', 1]),
+        diz('fim'),
+      ],
+      { aoUsar: (u) => usos.push(u) },
+    );
+    await t.rodar();
+    expect(usos).toMatchObject([
+      { nome: 'buscar', args: { texto: 'ok' }, resposta: { ok: true, saida: { achados: ['ok'] } } },
+      { nome: 'buscar', args: { texto: 'x' }, resposta: { ok: false } },
+      { nome: FERRAMENTA_DESCONHECIDA, args: 1, resposta: { ok: false } },
+    ]);
+    expect(Object.keys(t.registro.ferramentas[0]!)).toEqual(['nome', 'ok', 'duracaoMs']);
+  });
+
   it('leaves the history of the caller alone', async () => {
     const mensagens = [{ papel: 'usuario' as const, texto: 'oi' }];
     await montar([chama(['buscar', { texto: 'ok' }]), diz('fim')], { mensagens }).rodar();

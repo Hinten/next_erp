@@ -3,9 +3,9 @@ import type { Firestore } from 'firebase-admin/firestore';
 import type { z } from 'zod';
 import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
 import { getAdminFirestore } from '@/lib/firebase/admin';
-import { ConfigIaConflitoError, ConfigIaRecusadaError } from '@/lib/ia/config';
+import { ConfigIaConflitoError, ConfigIaRecusadaError, IaIndisponivelError } from '@/lib/ia/config';
 
-/** The shared shape of the routes that change the attendant's settings. */
+/** The shared shape of the routes that change or try the attendant's settings. */
 export async function mudarConfigIa<S extends z.ZodType>(
   req: Request,
   schema: S,
@@ -32,6 +32,8 @@ export async function mudarConfigIa<S extends z.ZodType>(
       );
     if (error instanceof ConfigIaRecusadaError)
       return NextResponse.json({ error: error.message }, { status: 400 });
+    if (error instanceof IaIndisponivelError)
+      return NextResponse.json({ error: error.message }, { status: 503 });
     throw error;
   }
 }

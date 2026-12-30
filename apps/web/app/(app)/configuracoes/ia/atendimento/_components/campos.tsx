@@ -4,6 +4,13 @@ import { useState } from 'react';
 import { NumberInput } from '@mantine/core';
 import type { ConfigAtendimentoIaEditavel } from '@delfrance/schemas';
 import { DecimalInput } from '@delfrance/ui';
+import { WhatsappClientHttpError, WhatsappClientNetworkError } from '@/lib/whatsapp/client';
+
+/** The backend said no, or did not answer. Its message is for the person on the page. */
+export const ehErroDoWhatsapp = (
+  err: unknown,
+): err is WhatsappClientHttpError | WhatsappClientNetworkError =>
+  err instanceof WhatsappClientHttpError || err instanceof WhatsappClientNetworkError;
 
 /** What each tab receives. `mudar` replaces whole fields of the form. */
 export interface AbaProps {

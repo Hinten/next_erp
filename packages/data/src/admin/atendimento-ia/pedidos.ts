@@ -10,6 +10,11 @@ const MAX_PEDIDOS = 5;
 const MAX_ITENS = 20;
 const DIA_US = 86_400_000_000;
 
+export const CLIENTE_NAO_CONFIRMADO =
+  'O cliente ainda não foi confirmado. Use confirmar_cliente antes de falar de pedidos.';
+export const NENHUM_PEDIDO =
+  'Nenhum pedido deste cliente com esses dados. Confira o número com ele ou busque sem filtro.';
+
 /** What a customer may read about their own order. No price, no cost, no internal note. */
 export interface PedidoParaCliente {
   pedidoId: string;
@@ -35,7 +40,7 @@ const DATA = new Intl.DateTimeFormat('pt-BR', {
   year: 'numeric',
 });
 /** From the microseconds a pedido stores. */
-const dataBr = (us: number | null | undefined) =>
+export const dataBr = (us: number | null | undefined) =>
   typeof us === 'number' ? DATA.format(us / 1000) : null;
 
 /** The lines in the order the pedido shows them, a returned one included. */
@@ -84,10 +89,7 @@ export const buscarPedidos = (ctx: ContextoDoCliente) =>
       const { achados, nomes } = await lerCatalogo(ctx.db, async (leitura) => {
         const { tx } = leitura;
         const { clienteIds } = (await lerSessao(tx, ctx)).confirmacao;
-        if (clienteIds.length === 0)
-          throw new RecusaAtendenteError(
-            'O cliente ainda não foi confirmado. Use confirmar_cliente antes de falar de pedidos.',
-          );
+        if (clienteIds.length === 0) throw new RecusaAtendenteError(CLIENTE_NAO_CONFIRMADO);
         const lidos: PedidoLido[] = numeroPedido
           ? (await pedidosPeloNumero(tx, ctx, numeroPedido)).filter((p) =>
               clienteIds.includes(clienteDoPedido(p) ?? ''),
@@ -110,10 +112,7 @@ export const buscarPedidos = (ctx: ContextoDoCliente) =>
           nomes: new Map([...produtos].map(([id, p]) => [id, p.data.nome])),
         };
       });
-      if (achados.length === 0)
-        throw new RecusaAtendenteError(
-          'Nenhum pedido deste cliente com esses dados. Confira o número com ele ou busque sem filtro.',
-        );
+      if (achados.length === 0) throw new RecusaAtendenteError(NENHUM_PEDIDO);
       const pedidos = achados.slice(0, MAX_PEDIDOS).map(({ id, data }): PedidoParaCliente => {
         const itens = itensDe(data);
         return {

@@ -202,10 +202,12 @@ describe('confirmar_cliente', () => {
       const r = await m.usar('confirmar_cliente', { numeroPedido: '11111', cep: '99999999' });
       return { ...m, r };
     };
-    const { usar } = await errar();
-    await expect(
-      usar('confirmar_cliente', { numeroPedido: '11111', cep: '99999999' }),
-    ).rejects.toThrow('já foram conferidos');
+    const primeira = await errar();
+    // Asked again in the same turn: the same answer, and nothing is counted.
+    expect(
+      await primeira.usar('confirmar_cliente', { numeroPedido: '11111', cep: '99999999' }),
+    ).toEqual(primeira.r);
+    expect(primeira.confirmacao()).toMatchObject({ falhas: 1 });
     expect((await errar()).ctx.memoria.transferencia).toBeNull();
     const terceira = await errar();
     expect(terceira.ctx.memoria.transferencia).toBe('clienteNaoConfirmado');

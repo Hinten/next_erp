@@ -40,8 +40,11 @@ export interface MemoriaDoTurno {
   pedidos: Map<string, PedidoParaCliente>;
   /** Set by code when a person must continue, whatever the model answers. */
   transferencia: MotivoTransferenciaIa | null;
-  /** A turn compares the customer's data once, so the model cannot try combinations. */
-  conferiuCliente: boolean;
+  /**
+   * What `confirmar_cliente` answered. A turn compares the customer's data once, so the
+   * model cannot try combinations: a second call gets this same answer.
+   */
+  conferencia: { confirmado: boolean; instrucao?: string } | null;
 }
 
 export const novaMemoriaDoTurno = (): MemoriaDoTurno => ({
@@ -50,7 +53,7 @@ export const novaMemoriaDoTurno = (): MemoriaDoTurno => ({
   imagem: null,
   pedidos: new Map(),
   transferencia: null,
-  conferiuCliente: false,
+  conferencia: null,
 });
 
 /** From the account and the settings, never from the model. */

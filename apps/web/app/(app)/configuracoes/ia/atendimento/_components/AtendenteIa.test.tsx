@@ -5,6 +5,8 @@ import {
   INTEGRACAO_TIPO,
   integracaoSchema,
   PROMPT_PADRAO_ATENDIMENTO_IA,
+  type AnaliseDeChats,
+  type TestarIaResposta,
 } from '@delfrance/schemas';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { WhatsappClientHttpError } from '@/lib/whatsapp/client';
@@ -16,6 +18,7 @@ const h = vi.hoisted(() => ({
   podeEditar: true,
   salvar: vi.fn(),
   publicar: vi.fn(),
+  testar: vi.fn(),
   notify: vi.fn(),
 }));
 
@@ -54,6 +57,7 @@ const client = {
   }),
   iaSalvar: h.salvar,
   iaPublicar: h.publicar,
+  iaTestar: h.testar,
 };
 
 const { AtendenteIa } = await import('./AtendenteIa');
@@ -87,6 +91,7 @@ beforeEach(() => {
   h.salvar.mockReset().mockResolvedValue({});
   h.publicar.mockReset().mockResolvedValue({ numero: 1 });
   h.notify.mockReset();
+  h.testar.mockReset();
 });
 
 it('starts off, and saves over the revision the edit began with', async () => {
@@ -208,5 +213,178 @@ it('warns that a broken document keeps the AI off', async () => {
       revisao: 0,
       config: expect.objectContaining({ ativo: true, temperatura: 0.3 }) as unknown,
     }),
+  );
+});
+
+const saida = (extra: Partial<TestarIaResposta> = {}): TestarIaResposta => ({
+  resposta: 'Temos sim!',
+  imagemUrl: null,
+  transferencia: null,
+  recusadas: [],
+  ferramentas: [],
+  modelo: 'm',
+  uso: { chamadas: 1, tokensEntrada: 100, tokensCache: 0, tokensSaida: 10 },
+  custoUsd: 0.0012,
+  duracaoMs: 1500,
+  cliente: { confirmado: false, falhas: 0 },
+  ...extra,
+});
+async function perguntar(texto: string) {
+  const caixa = screen.getByLabelText<HTMLTextAreaElement>('Mensagem do cliente');
+  fireEvent.change(caixa, { target: { value: texto } });
+  await waitFor(() => expect(botao('Enviar').disabled).toBe(false));
+  fireEvent.click(botao('Enviar'));
+}
+
+it('tests what is on the page, saved or not, and carries the chat along', async () => {
+  h.config = {
+    politicas: [{ id: 'p', titulo: 'Troca', texto: 'Em 7 dias.', ativa: true }],
+    limites: { palavrasParaHumano: ['atacado'] },
+    modelo: 'gemini-3.6-flash',
+  };
+  h.testar.mockResolvedValue(saida({ cliente: { confirmado: false, falhas: 1 } }));
+  await abrir('Instruções');
+  fireEvent.change(await screen.findByLabelText('Como atender'), { target: { value: 'novo' } });
+  fireEvent.click(screen.getByRole('tab', { name: 'Testar' }));
+  await perguntar(' tem camiseta? ');
+  await screen.findByText('Temos sim!');
+  expect(h.testar).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      contaId: 'c1',
+      config: expect.objectContaining({
+        politicas: [expect.objectContaining({ titulo: 'Troca' })],
+        limites: expect.objectContaining({ palavrasParaHumano: ['atacado'] }) as unknown,
+        modelo: 'gemini-3.6-flash',
+      }) as unknown,
+      prompt: expect.objectContaining({ atendimento: 'novo' }) as unknown,
+      mensagens: [{ de: 'cliente', texto: 'tem camiseta?' }],
+      cliente: undefined,
+    }),
+  );
+  // Another tab and back: the chat is still there.
+  fireEvent.click(screen.getByRole('tab', { name: 'Limites' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Testar' }));
+  await perguntar('e azul?');
+  await waitFor(() => expect(h.testar).toHaveBeenCalledTimes(2));
+  expect(h.testar).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      mensagens: [
+        { de: 'cliente', texto: 'tem camiseta?' },
+        { de: 'loja', texto: 'Temos sim!' },
+        { de: 'cliente', texto: 'e azul?' },
+      ],
+      cliente: { confirmado: false, falhas: 1 },
+    }),
+  );
+  expect(h.salvar).not.toHaveBeenCalled();
+});
+
+it('ends the test when a person would take over, and keeps the text of a failed one', async () => {
+  h.testar.mockRejectedValueOnce(new WhatsappClientHttpError('O Google não respondeu', 503, null));
+  await abrir('Testar');
+  await perguntar('quero falar com alguém');
+  await waitFor(() =>
+    expect(h.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'O Google não respondeu' }),
+    ),
+  );
+  const caixa = screen.getByLabelText<HTMLTextAreaElement>('Mensagem do cliente');
+  expect(caixa.value).toBe('quero falar com alguém');
+  h.testar.mockResolvedValue(
+    saida({
+      resposta: null,
+      transferencia: { motivo: 'pediuPessoa', resumo: null, detalhe: null },
+    }),
+  );
+  fireEvent.click(botao('Enviar'));
+  await screen.findByText('Motivo: Pediu para falar com uma pessoa');
+  expect(caixa.disabled).toBe(true);
+  fireEvent.click(botao('Nova conversa'));
+  expect(caixa.disabled).toBe(false);
+});
+
+const secao = (...grupos: { nome: string; descricao: string }[]) => ({
+  grupos: grupos.map((g) => ({ ...g, pessoas: 9, pessoasRecentes: 3 })),
+  frases: 1,
+  total: 1,
+  falhou: false,
+});
+const ANALISE: AnaliseDeChats = {
+  versao: 1,
+  geradoEm: '2027-01-10T12:00:00Z',
+  modelo: 'm',
+  sessoes: 1200,
+  falhas: 0,
+  intencoes: [],
+  playbooks: [
+    {
+      intencao: 'frete',
+      gatilho: 'Pergunta do frete',
+      coletar: [],
+      passos: ['Diga que chega em [PRAZO]'],
+      nunca: [],
+      transferir: [],
+      exemplos: [],
+    },
+  ],
+  playbooksQueFalharam: [],
+  perguntas: secao({ nome: 'Tem loja física?', descricao: '' }),
+  objecoes: secao(),
+  politicas: secao({ nome: 'Trocas', descricao: 'Troca em [PRAZO].' }),
+  motivosDevolucao: secao(),
+  motivosTransferencia: secao(),
+};
+function escolherArquivo(conteudo: string) {
+  const entrada = document.querySelector('input[type=file]')!;
+  const arquivo = new File([conteudo], 'analise.json', { type: 'application/json' });
+  // jsdom has no `File.text`.
+  Object.defineProperty(arquivo, 'text', { value: async () => conteudo });
+  fireEvent.change(entrada, { target: { files: [arquivo] } });
+}
+
+it('imports an analysis as a draft nobody can publish while it has blanks', async () => {
+  await abrir('Instruções');
+  await screen.findByLabelText('Como atender');
+  escolherArquivo(JSON.stringify(ANALISE));
+  await screen.findByText(/Tem loja física\?/);
+  fireEvent.click(botao('Criar rascunho'));
+  const caixa = screen.getByLabelText<HTMLTextAreaElement>('Como atender');
+  expect(caixa.value).toContain('Assunto: Frete e entrega');
+  expect(screen.getByText('Há trechos para preencher')).toBeTruthy();
+  fireEvent.click(screen.getByRole('tab', { name: 'Políticas' }));
+  const ativa = await screen.findByRole<HTMLInputElement>('switch', { name: /Ativa/ });
+  expect([ativa.checked, ativa.disabled]).toEqual([false, true]);
+  fireEvent.change(screen.getByLabelText('Texto'), { target: { value: 'Troca em 7 dias.' } });
+  expect(ativa.disabled).toBe(false);
+});
+
+it('does not publish a saved draft with blanks', async () => {
+  h.config = { rascunho: { ...PROMPT_PADRAO_ATENDIMENTO_IA, exemplos: 'Em [PRAZO].' } };
+  await abrir('Instruções');
+  await screen.findByText('Há trechos para preencher');
+  expect(botao('Publicar').disabled).toBe(true);
+});
+
+it('keeps what is typed while the answer is on its way', async () => {
+  let responder: (r: TestarIaResposta) => void = () => {};
+  h.testar.mockReturnValue(new Promise<TestarIaResposta>((ok) => (responder = ok)));
+  await abrir('Testar');
+  await perguntar('oi');
+  await waitFor(() => expect(h.testar).toHaveBeenCalled());
+  const caixa = screen.getByLabelText<HTMLTextAreaElement>('Mensagem do cliente');
+  fireEvent.change(caixa, { target: { value: 'tem na cor azul?' } });
+  responder(saida());
+  await screen.findByText('Temos sim!');
+  expect(caixa.value).toBe('tem na cor azul?');
+});
+
+it.each(['{', '{"versao":2}'])('refuses the file %j', async (conteudo) => {
+  await abrir('Instruções');
+  await screen.findByLabelText('Como atender');
+  escolherArquivo(conteudo);
+  await waitFor(() =>
+    expect(h.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Este arquivo não é uma análise' }),
+    ),
   );
 });

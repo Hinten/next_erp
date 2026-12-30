@@ -1,7 +1,17 @@
 import type { AiPromptRequest, JsonSchemaNode } from '@delfrance/ai';
 import { CATEGORIAS_DADO_PESSOAL, mascararDadosPessoais } from '@delfrance/schemas/mascara';
+import {
+  intencaoDeChatSchema,
+  type AnaliseDeChats as Analise,
+  type GrupoDeChat as Grupo,
+  type IntencaoDeChat as Intencao,
+  type PlaybookDeChat as Playbook,
+  type SecaoDeChat as Secao,
+} from '@delfrance/schemas';
 import { z } from 'zod';
 import { amostrar, transcrever, type SessaoExportada } from './sessoes';
+
+export type { Analise, Grupo, Intencao, Playbook, Secao };
 
 /**
  * The pure half of `analisar:chats` (`analisar.ts`): what each model call asks,
@@ -13,20 +23,7 @@ import { amostrar, transcrever, type SessaoExportada } from './sessoes';
 /*                             What one visit was about                       */
 /* -------------------------------------------------------------------------- */
 
-export const INTENCOES = [
-  'duvidaProduto',
-  'medidas',
-  'preco',
-  'orcamento',
-  'disponibilidade',
-  'frete',
-  'statusPedido',
-  'trocaDevolucao',
-  'pagamento',
-  'reclamacao',
-  'outro',
-] as const;
-export type Intencao = (typeof INTENCOES)[number];
+export const INTENCOES = intencaoDeChatSchema.options;
 
 const DESFECHOS = ['resolvido', 'venda', 'semResposta', 'transferido', 'indefinido'] as const;
 const QUALIDADES = ['bom', 'regular', 'ruim'] as const;
@@ -140,14 +137,6 @@ export interface Frase {
   recente: boolean;
 }
 
-export interface Grupo {
-  nome: string;
-  descricao: string;
-  pessoas: number;
-  /** How many of them in the last 12 months. 0 in a sampled section proves nothing. */
-  pessoasRecentes: number;
-}
-
 export function frasesDe(
   facetas: readonly FacetaDaSessao[],
   ler: (f: FacetaDaSessao) => readonly string[] | string | null,
@@ -170,16 +159,6 @@ export function amostrarFrases(frases: readonly Frase[]): Frase[] {
     Math.max(MAXIMO_DE_FRASES / 4, MAXIMO_DE_FRASES - recentes.length),
   );
   return [...amostrar(recentes, MAXIMO_DE_FRASES - cotaAntiga), ...amostrar(antigas, cotaAntiga)];
-}
-
-/** One heading of the draft. */
-export interface Secao {
-  grupos: Grupo[];
-  /** Sentences grouped, out of `total`: below it, the counts are of a sample. */
-  frases: number;
-  total: number;
-  /** The model's answer was unusable: missing is not the same as "nothing found". */
-  falhou: boolean;
 }
 
 export function pedidoDeGrupos(assunto: string, itens: readonly Frase[]): AiPromptRequest {
@@ -269,7 +248,6 @@ const playbookSchema = z.object({
       }),
     ),
 });
-export type Playbook = z.infer<typeof playbookSchema> & { intencao: Intencao };
 
 /** One visit per customer — the newest — well served, newest first. */
 export function escolherModelos(
@@ -335,23 +313,6 @@ export function lerPlaybook(resposta: unknown, intencao: Intencao): Playbook | n
 /* -------------------------------------------------------------------------- */
 /*                                 The draft                                  */
 /* -------------------------------------------------------------------------- */
-
-export interface Analise {
-  versao: 1;
-  geradoEm: string;
-  modelo: string;
-  sessoes: number;
-  falhas: number;
-  intencoes: { intencao: Intencao; sessoes: number; pessoas: number; resolvidas: number }[];
-  playbooks: Playbook[];
-  /** Subjects with enough good visits whose playbook came back unusable. */
-  playbooksQueFalharam: Intencao[];
-  perguntas: Secao;
-  objecoes: Secao;
-  politicas: Secao;
-  motivosDevolucao: Secao;
-  motivosTransferencia: Secao;
-}
 
 export function contarIntencoes(facetas: readonly FacetaDaSessao[]): Analise['intencoes'] {
   return INTENCOES.map((intencao) => {

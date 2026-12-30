@@ -5,6 +5,7 @@ import { buscarPedidos } from './pedidos';
 import { consultarPolitica } from './politicas';
 import { buscarProdutos, detalharProduto } from './produtos';
 
+export { ferramentasDoClienteDeTeste } from './clienteDeTeste';
 export {
   novaMemoriaDoTurno,
   RecusaAtendenteError,

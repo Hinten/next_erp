@@ -236,8 +236,8 @@ The repository is public: real chats, playbooks and prompts stay in Firestore or
 | 4b | Product, size and policy tools; move `precoDoProdutoNaLista` and `selectableFaixas` to schemas | `packages/data/src/admin/atendimento-ia` | |
 | 4c | `buscar_cliente`, `confirmar_cliente`, `buscar_pedidos` | same module, `packages/schemas` | |
 | 5a | Settings page: Geral, Instruções with versions, Políticas, Limites | `apps/web` `/configuracoes/ia/atendimento`, `apps/whatsapp` routes | |
-| 5b | Testar tab, "Importar análise", "AI vs human" review list | same | |
-| 6 | Session start, turn queue, audio, sweep, **shadow mode** | `apps/whatsapp/{lib,functions}` | |
+| 5b | One checked answer (`gerarTurno`), Testar tab, "Importar análise" | same, `apps/whatsapp/lib/ia/turno` | |
+| 6 | Session start, turn queue, audio, sweep, **shadow mode**, "AI vs human" review list (only shadow mode has turns to compare) | `apps/whatsapp/{lib,functions}`, `apps/web` | |
 | 7 | Evaluation runner and synthetic cases | `apps/whatsapp/scripts` | |
 | 8 | Suggestion card, queue tab, sound in the app shell, takeover stamps (the template route included), aviso when overdue. A message sent from a suggestion carries the turn id in its own field, not `autorIa` | `apps/web`, `apps/whatsapp` | |
 | 9 | Internal service route for quoting; freight tool | `apps/melhor-envio`, step 4 module | |
@@ -252,12 +252,12 @@ The repository is public: real chats, playbooks and prompts stay in Firestore or
 - The maximum answer size covers what the model **thinks** as well as what it writes, and an answer cut there is never used (the turn goes to a person). Models that think by default need more room or a lower thinking level: step 5a offers both, step 7 measures them.
 - Text search sends the Admin SDK a plain string, so it needs no build change. Importing `@google-cloud/firestore/pipelines` in `packages/data`, even as a type, would: every app would have to keep it external.
 - The attendant's tools in `packages/data` are plain `{ descricao, schema, executar }`, because `packages/ai` depends on that package. The caller wraps them with `ferramentaIa` and turns `RecusaAtendenteError` into `FerramentaRecusouError`.
-- A size or a policy has numbers in it, and the output check of step 6 blocks numbers the customer did not write. It must allow what `consultar_medidas` and `consultar_politica` returned this turn.
+- The answer check (`apps/whatsapp/lib/ia/turno`) trusts each source differently: a price, deadline or instalment only from a policy read this turn; a date also from the customer's orders; other numbers from any tool or from the customer. New tools need their own line there: `{{frete:…}}` in step 9, "pedido criado" and "troca solicitada" in steps 10a and 11.
 - A product with no options is quoted by its parent's id. `criar_pedido` (10a) turns it into the unit that is sold, with `unidadeVendavel`.
 - The `melhor-envio` routes accept only user tokens. The internal route copies the Google service-token pattern in `apps/mercado-livre/app/api/internal/mcp/preflight/route.ts`.
 - An order the AI created for a customer nobody confirmed must not prove who that customer is (10a, 10c): its number and address came from the chat. `confirmar_cliente` ignores drafts; once `atendimentoIa` exists on the pedido, it must ignore those orders too, unless the session that made them was confirmed. The same for an e-mail the AI writes on a cliente.
 - The settings page offers only the modes in `MODOS_DISPONIVEIS_IA`. Steps 6, 8 and 12 each add theirs with the code that runs it. Discount, order value and the tool switches join the page in 10a, and the Devoluções tab in 11.
-- `REGRAS_FIXAS_ATENDIMENTO_IA` does not teach the model the `{{produto:id}}` block yet. Step 6 adds that line together with the code that renders it.
+- Step 6 runs the same `gerarTurno` as the Testar tab, with the real customer tools. It must read `memoria.transferencia`, pass the raw texts of the session as `textosDoCliente`, and count an unknown model in the daily spend with a high price, since `custoUsd` answers null for it.
 - Step 2 must be in production before step 6, or the function can start without its indexes.
 - New transactions go in `firestore-transaction-inventory.test.js`.
 

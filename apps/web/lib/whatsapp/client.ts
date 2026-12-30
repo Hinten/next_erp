@@ -32,7 +32,10 @@ import {
   type WhatsappDestino,
   type Cliente,
   type WhatsappVinculoResumo,
+  testarIaRespostaSchema,
   type ConfigAtendimentoIaEditavel,
+  type TestarIaPedido,
+  type TestarIaResposta,
 } from '@delfrance/schemas';
 
 import { envelopeDeErro, lerRespostaJson, resumirCampos } from '@delfrance/core/wire';
@@ -239,7 +242,7 @@ export interface WhatsappClient {
   /** Models for the AI attendant, and the one in use (PERM.integracao.read). */
   iaModelos(): Promise<WhatsappIaModelos>;
   /**
-   * The next two change the attendant's settings (PERM.integracao.write). `revisao` is the
+   * `iaSalvar` and `iaPublicar` change the attendant's settings (PERM.integracao.write). `revisao` is the
    * one the page was opened with; an older one is refused with IA_CONFIG_CONFLITO.
    */
   iaSalvar(pedido: { revisao: number; config: ConfigAtendimentoIaEditavel }): Promise<unknown>;
@@ -249,6 +252,8 @@ export interface WhatsappClient {
     nota: string;
     restaurar?: number;
   }): Promise<{ numero: number }>;
+  /** One turn of a test chat, with the settings as they are on the page. Saves nothing. */
+  iaTestar(pedido: TestarIaPedido): Promise<TestarIaResposta>;
   templates(conversaId: string): Promise<{ modelos: WhatsappModelo[] }>;
   templateMessage(
     conversaId: string,
@@ -451,6 +456,7 @@ export function createWhatsappClient(config: {
       ),
     iaModelos: () => call('GET', '/api/whatsapp/ia/modelos', whatsappIaModelosSchema),
     iaSalvar: (pedido) => call('POST', '/api/whatsapp/ia/config', z.object({}), pedido),
+    iaTestar: (pedido) => call('POST', '/api/whatsapp/ia/testar', testarIaRespostaSchema, pedido),
     iaPublicar: (pedido) =>
       call('POST', '/api/whatsapp/ia/publicar', z.object({ numero: z.number().int() }), pedido),
     templates: (conversaId) =>

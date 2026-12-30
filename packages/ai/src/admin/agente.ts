@@ -161,10 +161,20 @@ export type ResultadoAgente =
   /** No answer. `detalhe` is technical and holds no customer data. */
   | { fim: 'limite' | 'truncada' | 'bloqueada' | 'invalida'; detalhe: string };
 
+export type UsoDeFerramenta = TurnoIa['ferramentas'][number] & {
+  args: unknown;
+  resposta: ResultadoFerramenta['resposta'];
+};
+
 export interface ExecutarAgenteArgs extends Omit<ConversarArgs, 'ferramentas'> {
   conversar: ConversarFn;
   ferramentas: Readonly<Record<string, FerramentaIa>>;
   registro: RegistroAgente;
+  /**
+   * Sees each call with its arguments and result, for a test page. ⚠️ They hold customer
+   * data: a real turn keeps only what `registro` has.
+   */
+  aoUsar?: (uso: UsoDeFerramenta) => void;
   maxChamadasModelo?: number;
   maxChamadasFerramenta?: number;
 }
@@ -209,6 +219,7 @@ export async function executarAgente({
   conversar,
   ferramentas,
   registro,
+  aoUsar,
   maxChamadasModelo = MAX_CHAMADAS_MODELO,
   maxChamadasFerramenta = MAX_CHAMADAS_FERRAMENTA,
   mensagens: anteriores,
@@ -277,11 +288,13 @@ export async function executarAgente({
         if (!(err instanceof FerramentaRecusouError)) throw err;
         resultado = { ok: false, erro: err.message };
       } finally {
-        registro.ferramentas.push({
+        const uso = {
           nome: ferramenta ? nome : FERRAMENTA_DESCONHECIDA,
           ok: resultado.ok,
           duracaoMs: Math.round(performance.now() - inicio),
-        });
+        };
+        registro.ferramentas.push(uso);
+        aoUsar?.({ ...uso, args, resposta: resultado });
       }
       if (ferramenta?.encerra && resultado.ok)
         return { fim: 'ferramenta', nome, saida: resultado.saida };
