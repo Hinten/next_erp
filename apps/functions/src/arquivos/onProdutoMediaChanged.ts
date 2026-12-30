@@ -13,6 +13,13 @@ import { reconcileMediaMarks } from './mediaMarks';
  * produto DELETES (until #136), manual console edits and missed trigger
  * deliveries.
  *
+ * ⚠️ BEING RETIRED: `onProdutoChanged` now runs the same step
+ * (`reconcileProdutoMediaMarks`), so a produto save starts one function less.
+ * This one stays deployed until that is checked in production. While both run
+ * they compute the same marks, and the second finds the mark already there and
+ * writes nothing. Removing it needs a manual `functions:delete` first — see
+ * `DEPLOY.md`.
+ *
  * Targets the repo's NAMED `default` Firestore database (see getDb / gotcha #8);
  * an `onDocument*` that omits `database` binds to `(default)` and never fires.
  */

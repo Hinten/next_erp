@@ -24,6 +24,7 @@ import {
 } from '@delfrance/schemas';
 import { isFailedPrecondition } from '@delfrance/data/admin';
 
+import { reconcileProdutoMediaMarks } from '../arquivos/mediaMarks';
 import { getDb } from '../lib/admin';
 import { resolveUsuarioOuterRef } from '../lib/authContext';
 import { PRODUTO_HISTORY_ROOT } from '../lib/historyRoots';
@@ -623,6 +624,18 @@ export const LIMITE_DE_REENTREGA_MS = 6 * 3_600_000;
  * native-kit aviso per (conta, kit) — see `avisoReceitaKitShopee.ts`.
  * Targets the NAMED `default` database (gotcha #8).
  *
+ * ## The media step runs here too, beside the history
+ *
+ * An UPDATE that removed or re-added a photo, video or anexo (un)marks its
+ * `arquivos` document (`reconcileProdutoMediaMarks`). It used to be a function of
+ * its own, `onProdutoMediaChanged`, which a bulk price recalculation started
+ * 102,214 times on 2026-12-29 to do nothing: a price change touches no media. Here
+ * a write with no media change costs a pure diff and no read.
+ *
+ * The two steps are independent (`Promise.allSettled`): a failing media step never
+ * costs the history row or the price copy, and the other way round. Either failure
+ * rejects the delivery, so the event is retried and both run again.
+ *
  * ## ⚠️ `retry: true`, because a killed instance loses every event it holds
  *
  * On 2026-12-28 a bulk price recalculation ran instances of this function out of
@@ -657,18 +670,34 @@ export const onProdutoChanged = onDocumentWrittenWithAuthContext(
       logger.error(
         `onProdutoChanged: ${produtoId} — evento ${event.id} descartado depois de ` +
           `${LIMITE_DE_REENTREGA_MS / 3_600_000} h sem sucesso; histórico, preços das variações, ` +
-          `membro único e kits podem estar desatualizados`,
+          `membro único, kits e marcas de mídia podem estar desatualizados`,
       );
       return;
     }
-    await recordProdutoModificationAndPropagate(
-      getDb(),
-      produtoId,
-      before,
-      after,
-      event.id,
-      eventTimeMillis == null ? nowMicros() : millisToMicros(eventTimeMillis),
-      resolveUsuarioOuterRef(event.authType, event.authId),
-    );
+    const db = getDb();
+    const [historico, midia] = await Promise.allSettled([
+      recordProdutoModificationAndPropagate(
+        db,
+        produtoId,
+        before,
+        after,
+        event.id,
+        eventTimeMillis == null ? nowMicros() : millisToMicros(eventTimeMillis),
+        resolveUsuarioOuterRef(event.authType, event.authId),
+      ),
+      // An UPDATE only, as the trigger this step came from: a create has removed
+      // nothing, and a delete is `onProdutoDeleted`'s.
+      before && after ? reconcileProdutoMediaMarks(db, produtoId, before, after) : null,
+    ]);
+    if (historico.status === 'rejected') {
+      // Only one reason can be rethrown; the other must not vanish.
+      if (midia.status === 'rejected') {
+        logger.error(`onProdutoChanged: ${produtoId} — as marcas de mídia também falharam`, {
+          erro: midia.reason,
+        });
+      }
+      throw historico.reason;
+    }
+    if (midia.status === 'rejected') throw midia.reason;
   },
 );
