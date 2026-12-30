@@ -8,7 +8,8 @@ import { consoleApi, type Juncao, type Proposal } from '@/lib/erp-mcp/console';
 import { ConfirmAction } from '@/components/erp-mcp/ConfirmAction';
 import { kitRows } from './KitRecipes';
 import { photoOrderSchema } from './Photos';
-import { Diff, fields, mediaLabels, Prices } from './Preview';
+import { MediaChanges } from './MediaChanges';
+import { Diff, fields, Prices } from './Preview';
 import { label, object, price, shown } from './presentation';
 
 export const EDIT_TOOL = 'propor_edicao_produto';
@@ -335,17 +336,18 @@ export function EditDetails({ proposal: p }: { proposal: Proposal }) {
           ['videos', videos],
           ['anexos', anexos],
         ] as const
-      ).map(([area, media]) =>
-        object(media) ? (
-          <Stack gap="xs" key={area}>
-            <Title order={5}>{AREA[area]}</Title>
-            <Diff
-              before={{ itens: mediaLabels(media.antes) }}
-              after={{ itens: mediaLabels(media.depois) }}
-            />
-          </Stack>
-        ) : null,
-      )}
+      ).map(([area, media]) => {
+        const asked = p.input[area];
+        return object(media) ? (
+          <MediaChanges
+            key={area}
+            kind={area}
+            media={media}
+            order={object(asked) ? asked.order : undefined}
+            applied={p.status === 'applied'}
+          />
+        ) : null;
+      })}
       {rows(precos).map((item, i) => (
         <Stack gap="xs" key={i}>
           <Title order={5}>Preços · {shown(item.nomeLista ?? item.listaId)}</Title>

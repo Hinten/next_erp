@@ -175,14 +175,47 @@ const meta = z.object({
   ext: z.string().regex(/^[a-z0-9]{2,5}$/),
   nome: z.string().nullable(),
 });
-async function mediaMeta(db: Firestore, tx: Transaction, uid: string, id: string, kind: Tipo) {
+async function mediaMeta(db: Firestore, tx: Transaction, uid: string, id: string, kind?: Tipo) {
   const raw = (await tx.get(uploadRef(db, z.uuid().parse(id)))).data();
   if (!raw || raw.uid !== uid || raw.expiresAt <= Date.now())
     throw new McpError('Arquivo ausente ou expirado. Envie novamente com enviar_arquivo.');
   const found = meta.safeParse(raw);
-  if (!found.success || found.data.tipo !== kind)
-    throw new McpError('Este envio não é um ' + (kind === 'video' ? 'vídeo.' : 'anexo.'));
+  if (!found.success || (kind && found.data.tipo !== kind))
+    throw new McpError(
+      'Este envio não é um ' + (kind ? (kind === 'video' ? 'vídeo.' : 'anexo.') : 'arquivo.'),
+    );
   return found.data;
+}
+
+// Base64 adds a third, and Cloud Run refuses a response above 32 MiB: a whole
+// 30 MiB video would not fit in one answer.
+const PARTE_BYTES = 8 * 1024 * 1024;
+
+/**
+ * One part of a staged file, for the operator to open it before approving. Console only:
+ * the object has no download URL and no client may read its prefix. The type is the one
+ * `sniffMedia` found in the bytes, so it is never HTML.
+ */
+export async function stagedFile(
+  db: Firestore,
+  person: Principal,
+  input: { uploadId: string; parte: number },
+) {
+  const m = await db.runTransaction(async (tx) => {
+    await authorize(db, tx, person, photoBits);
+    return mediaMeta(db, tx, person.uid, input.uploadId);
+  });
+  const partes = Math.ceil(m.size / PARTE_BYTES);
+  if (input.parte >= partes) throw new McpError('Parte do arquivo inexistente.');
+  const file = bucket().file(stagingPath(person.uid, input.uploadId));
+  const [exists] = await file.exists();
+  if (!exists) throw new McpError('Arquivo expirado. Envie novamente com enviar_arquivo.');
+  const start = input.parte * PARTE_BYTES;
+  const [bytes] = await file.download({
+    start,
+    end: Math.min(start + PARTE_BYTES, m.size) - 1,
+  });
+  return { base64: bytes.toString('base64'), contentType: m.contentType, partes };
 }
 
 export const organize = z.strictObject({
@@ -224,6 +257,8 @@ export async function promoteMedia(db: Firestore, person: Principal, input: unkn
       bytes,
       contentType: m.contentType,
       filetype: a.tipo === 'video' ? FILETYPE.video : filetypeFromMime(m.contentType),
+      // An attachment entry holds no name: without this one, only the file id is left.
+      originalFilename: m.nome,
     });
   }
 }
