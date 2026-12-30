@@ -68,6 +68,7 @@ const guardadoNoCartaoLiSchema = z.object({
   membros: F.membros.catch([]),
   pausado: F.pausado.catch(false),
   url: F.url.catch(null),
+  urlDe: F.urlDe.catch(null),
   atualizadoEm: F.atualizadoEm.catch(null),
   intencao: F.intencao.catch(null),
   /** `null`: it does not read, so nobody knows whether the main product is still hidden. */
@@ -120,7 +121,7 @@ export async function lerCartaoAnuncioLi(
   const ilegivel = cabecalhoDoInicioLi(lida) === 'ilegivel';
   const leitura = daMesmaChaveLi(lida, e) ? lida : AUSENTE;
   const bruto = leitura.kind === 'ausente' ? {} : leitura.bruto;
-  const { intencao, ocultos, membros, ...guardado } = guardadoNoCartaoLiSchema.parse(bruto);
+  const { intencao, ocultos, membros, urlDe, ...guardado } = guardadoNoCartaoLiSchema.parse(bruto);
   const andamento = andamentoNoCartaoLiSchema.safeParse(bruto);
   const emAndamento = andamento.success && emAndamentoAnuncioLi(andamento.data, deps.agoraMs());
 
@@ -160,8 +161,8 @@ export async function lerCartaoAnuncioLi(
     skuIncerto: incerta ? intencao.sku : null,
     ficha: guardada ?? fichaInicialLi({ contaId, links: linksDaRaiz, ehUsado }),
     fichaEm: guardadaEm,
-    // The address of a product that is no longer this one's after an unlink.
-    url: vinculada ? guardado.url : null,
+    // Another store product's address after an unlink: never this one's.
+    url: vinculada && urlDe === daRaiz.idLi ? guardado.url : null,
     vinculos,
     fotosErp: quantasFotosLi(familia),
     descricaoErp,

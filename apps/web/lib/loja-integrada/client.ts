@@ -33,6 +33,8 @@
  * | `atualizarPrecos(id, corpo)` | `POST …/conta/[id]/preco/atualizar` | `respostaAtualizacaoPrecoLiSchema` |
  * | `andamentoPrecos(id, execucaoId, opcoes)` | `GET …/conta/[id]/preco/atualizar/status` | `respostaAndamentoAtualizacaoPrecoLiSchema` |
  * | `mudarStatusAnuncio(corpo, opcoes)` | `POST …/anuncio-status` | `respostaAnuncioStatusLiSchema` |
+ * | `anuncio(id, produtoId)` | `GET …/conta/[id]/anuncio/[produtoId]` | `respostaAnuncioLiSchema` |
+ * | `desvincularAnuncio(corpo)` | `POST …/desvincular` | `respostaDesvincularLiSchema` |
  *
  * Every answer — the 2xx bodies AND the error envelope — is read against the ONE
  * shared contract in `@delfrance/schemas` (`contaLojaIntegrada.ts`,
@@ -80,14 +82,22 @@
  * by {@link PRAZO_RESULTADO_PRECO_LI_MS} and by the caller's signal. `andamentoPrecos` is its twin
  * for "Atualizar preços na loja": how that run is going, read by the card in the rail.
  *
- * ## Pausing and showing listings (master plan step 11)
+ * ## The listings (master plan step 11)
  *
- * `mudarStatusAnuncio` starts one job per MAIN product of the selection and calls
- * no Loja Integrada endpoint. ⚠️ A 200 says nothing by itself: read each row's
- * `resultado`. The body is rebuilt by name and parsed through the shared strict
- * schema before the token is asked for. Bounded by
- * {@link PRAZO_ACAO_ANUNCIO_LI_MS} and the caller's signal; a deadline that fires
- * is "unknown", and repeating the same request is safe.
+ * None of the three calls a Loja Integrada endpoint. The two bodies are rebuilt by
+ * name and parsed through the shared strict schema before the token is asked for.
+ *
+ * - `mudarStatusAnuncio` pauses or shows the listings of a selection: one job per
+ *   MAIN product. ⚠️ A 200 says nothing by itself: read each row's `resultado`.
+ *   Bounded by {@link PRAZO_ACAO_ANUNCIO_LI_MS} and the caller's signal; a
+ *   deadline that fires is "unknown", and repeating the same request is safe.
+ * - `anuncio` reads one product's card in one store. It takes NO signal: a read
+ *   that hiding a tab aborts would come back as the OLD card (`useAnuncioLi.ts`).
+ *   Bounded by {@link PRAZO_CARTAO_ANUNCIO_LI_MS}.
+ * - `desvincularAnuncio` deletes the ERP's links of a family, or of some of its
+ *   variations. It takes NO signal: an abort would hide links that are gone.
+ *   Bounded by {@link PRAZO_ACAO_ANUNCIO_LI_MS}; a deadline that fires is
+ *   "unknown", and the same request finishes what one left halfway.
  *
  * ## The two catalogue reads (master plan step 10)
  *
@@ -153,7 +163,8 @@
  * | {@link PRAZO_ENVIO_PRECO_LI_MS} | `enviarPrecos` | the same: Firestore reads and enqueues in rounds |
  * | {@link PRAZO_RESULTADO_PRECO_LI_MS} | `resultadosPrecos`, `andamentoPrecos` | no Loja Integrada call: at most 30 Firestore documents by id |
  * | {@link PRAZO_ATUALIZACAO_PRECO_LI_MS} | `atualizarPrecos` | no Loja Integrada call: a few Firestore reads and one enqueue |
- * | {@link PRAZO_ACAO_ANUNCIO_LI_MS} | `mudarStatusAnuncio` | no Loja Integrada call: Firestore reads, writes and enqueues in rounds |
+ * | {@link PRAZO_ACAO_ANUNCIO_LI_MS} | `mudarStatusAnuncio`, `desvincularAnuncio` | no Loja Integrada call: Firestore reads, writes and enqueues in rounds |
+ * | {@link PRAZO_CARTAO_ANUNCIO_LI_MS} | `anuncio` | no Loja Integrada call: the whole family's Firestore documents, in rounds |
  *
  * The other conta routes (the status and the credential) have none.
  *
@@ -185,6 +196,7 @@ import {
   ACAO_IMPORTACAO_LI,
   type CorpoAnuncioStatusLi,
   type CorpoAtualizacaoPrecoLi,
+  type CorpoDesvincularLi,
   type CorpoEnvioEstoqueLi,
   type CorpoEnvioPrecoLi,
   type CorpoPedidoManualLi,
@@ -194,10 +206,12 @@ import {
   OPCOES_IMPORTACAO_LI_PADRAO,
   type OpcoesImportacaoLi,
   type RespostaAndamentoAtualizacaoPrecoLi,
+  type RespostaAnuncioLi,
   type RespostaAnuncioStatusLi,
   type RespostaAtualizacaoPrecoLi,
   type RespostaConferenciaPagamentoLi,
   type RespostaCredencialLojaIntegrada,
+  type RespostaDesvincularLi,
   type RespostaEnvioEstoqueLi,
   type RespostaEnvioPrecoLi,
   type RespostaGradeLi,
@@ -215,6 +229,7 @@ import {
   type StatusContaLojaIntegrada,
   corpoAnuncioStatusLiSchema,
   corpoAtualizacaoPrecoLiSchema,
+  corpoDesvincularLiSchema,
   corpoEnvioEstoqueLiSchema,
   corpoEnvioPrecoLiSchema,
   corpoPedidoManualLiSchema,
@@ -222,10 +237,12 @@ import {
   erroContaLojaIntegradaSchema,
   opcoesImportacaoLiSchema,
   respostaAndamentoAtualizacaoPrecoLiSchema,
+  respostaAnuncioLiSchema,
   respostaAnuncioStatusLiSchema,
   respostaAtualizacaoPrecoLiSchema,
   respostaConferenciaPagamentoLiSchema,
   respostaCredencialLojaIntegradaSchema,
+  respostaDesvincularLiSchema,
   respostaEnvioEstoqueLiSchema,
   respostaEnvioPrecoLiSchema,
   respostaGradeLiSchema,
@@ -268,6 +285,9 @@ const RESULTADOS_PRECO_PATH = `${ENVIO_PRECO_PATH}/resultados`;
 /** Pausing and showing listings (master plan step 11): conta-scoped by its BODY too. */
 const ANUNCIO_STATUS_PATH = '/api/marketplace/loja-integrada/anuncio-status';
 
+/** Unlinking a listing (master plan step 11): conta-scoped by its BODY too. */
+const DESVINCULAR_PATH = '/api/marketplace/loja-integrada/desvincular';
+
 /**
  * How long the manual stock push may take, in ms. The route calls nothing
  * outside: its worst case is Firestore reads and Cloud Tasks enqueues in
@@ -301,12 +321,19 @@ export const PRAZO_RESULTADO_PRECO_LI_MS = 30_000;
 export const PRAZO_ATUALIZACAO_PRECO_LI_MS = 45_000;
 
 /**
- * How long a request to pause or show listings may take, in ms. The route reads and
- * writes Firestore and enqueues, in rounds: about 60 s at its bounds
- * (`prazos.test.ts`, the same file), plus a cold start and the CORS preflight.
- * ⚠️ When it fires the outcome is UNKNOWN: some of the jobs may be queued.
+ * How long a click on a listing may take, in ms: pausing or showing it, or unlinking
+ * it. The two routes work on Firestore in rounds, about 60 s and 73 s at their bounds
+ * (`prazos.test.ts`, the same file), plus a cold start and the CORS preflight. ⚠️ When
+ * it fires the outcome is UNKNOWN: some of the jobs may be queued, or some links gone.
  */
 export const PRAZO_ACAO_ANUNCIO_LI_MS = 120_000;
+
+/**
+ * How long one read of a listing card may take, in ms: the family and every member's
+ * links, about 32 s at the route's bounds (`prazos.test.ts`, the same file), plus a
+ * cold start.
+ */
+export const PRAZO_CARTAO_ANUNCIO_LI_MS = 45_000;
 
 /**
  * How long the label routing call may take, in ms. The route reads the ERP and
@@ -748,6 +775,19 @@ export interface LojaIntegradaClient {
     corpo: CorpoAnuncioStatusLi,
     opcoes?: OpcoesStatusAnuncioLi,
   ): Promise<RespostaAnuncioStatusLi>;
+  /**
+   * What the ERP knows about one MAIN product's listing in one store
+   * (`PERM.integracao.read`). A variation rejects with `LI_ANUNCIO_RECUSADO`. No signal on
+   * purpose (the header). Bounded by {@link PRAZO_CARTAO_ANUNCIO_LI_MS}.
+   */
+  anuncio(integracaoId: string, produtoId: string): Promise<RespostaAnuncioLi>;
+  /**
+   * Delete the ERP's links of a family (`'familia'`), or of the variations named
+   * (`PERM.produto.delete`): how many this request deleted, 0 when none was left. The store
+   * keeps the product as it is. A running job rejects with `LI_ANUNCIO_EM_ANDAMENTO`. No
+   * signal on purpose (the header). Bounded by {@link PRAZO_ACAO_ANUNCIO_LI_MS}.
+   */
+  desvincularAnuncio(corpo: CorpoDesvincularLi): Promise<RespostaDesvincularLi>;
 }
 
 /**
@@ -1184,6 +1224,25 @@ export function createLojaIntegradaClient(config: {
         enviado,
         limitesComSinal(PRAZO_ACAO_ANUNCIO_LI_MS, opcoes),
       );
+    },
+    anuncio: (integracaoId, produtoId) =>
+      call(
+        'GET',
+        `${caminhoDaConta(integracaoId)}/anuncio/${encodeURIComponent(produtoId)}`,
+        respostaAnuncioLiSchema,
+        undefined,
+        { prazoMs: PRAZO_CARTAO_ANUNCIO_LI_MS },
+      ),
+    desvincularAnuncio: async (corpo) => {
+      // Rebuilt by name and parsed BEFORE the token is asked for (the header).
+      const enviado = corpoDesvincularLiSchema.parse({
+        contaId: corpo.contaId,
+        produtoId: corpo.produtoId,
+        alvo: corpo.alvo,
+      });
+      return call('POST', DESVINCULAR_PATH, respostaDesvincularLiSchema, enviado, {
+        prazoMs: PRAZO_ACAO_ANUNCIO_LI_MS,
+      });
     },
   };
 }

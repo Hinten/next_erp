@@ -161,6 +161,7 @@ describe('the whole card', () => {
     const nota = { codigo: 'fluxo-nao-enviado', mensagem: 'Não enviado.' };
     const r = await cartaoDe({
       ...shown,
+      urlDe: ID_PAI_ANUNCIO_LI,
       avisos: [{ ...nota, caso: 'preco:desligado', itens: ['SKU-A-1'] }],
     });
     expect(r).toMatchObject({ ...shown, avisos: [nota] });
@@ -314,11 +315,12 @@ describe('a document that does not read whole', () => {
     membros: [membro(RAIZ_ENVIAR_LI, true), membro(FILHO_ENVIAR_LI, false)],
     pausado: true,
     url: 'https://loja.invalid/produto-500',
+    urlDe: ID_PAI_ANUNCIO_LI,
     ficha: FICHA_GUARDADA,
     fichaEm: ANTES_MS,
     avisos: [{ codigo: 'c', mensagem: 'm' }],
   };
-  const { membros: _membros, ...DO_DOCUMENTO } = BOM;
+  const { membros: _membros, urlDe: _urlDe, ...DO_DOCUMENTO } = BOM;
   const MOSTRADO = {
     ...DO_DOCUMENTO,
     progresso: { feitos: 1, total: 2 },
@@ -340,6 +342,7 @@ describe('a document that does not read whole', () => {
     ['ficha', { ficha: FICHA_VAZIA }],
     ['fichaEm', { fichaEm: null }],
     ['url', { url: null }],
+    ['urlDe', { url: null }],
     ['codigo', { codigo: null }],
     ['codigoDe', { codigoDe: null }],
     ['mensagem', { mensagem: null }],
@@ -488,7 +491,12 @@ describe('the first send, the lost create, the address and the pause', () => {
 
   it('nothing linked, a create still open and the product paused ⇒ paused, the SKU asked, no address, not finished', async () => {
     const r = await cartaoDe(
-      { ...intencao(RAIZ_ENVIAR_LI), pausado: true, url: 'https://loja.invalid/produto-500' },
+      {
+        ...intencao(RAIZ_ENVIAR_LI),
+        pausado: true,
+        url: 'https://loja.invalid/produto-500',
+        urlDe: ID_PAI_ANUNCIO_LI,
+      },
       { semVinculos: true },
     );
     expect(r).toMatchObject({
@@ -516,13 +524,29 @@ describe('the first send, the lost create, the address and the pause', () => {
   it('the main product in the store’s trash is still linked ⇒ its address, finished; NEAR-MISS two store ids ⇒ neither', async () => {
     const url = 'https://loja.invalid/produto-500';
     const rig = montar();
-    guardar(rig, { url });
+    guardar(rig, { url, urlDe: ID_PAI_ANUNCIO_LI });
     linkDaRaiz(rig, { removido: true });
     expect(await cartao(rig)).toMatchObject({ url, primeiraTerminada: true });
     const dois = montar();
-    guardar(dois, { url });
+    guardar(dois, { url, urlDe: ID_PAI_ANUNCIO_LI });
     seedLinkFilho(dois.db, RAIZ_ENVIAR_LI, 'link-599', CONTA_ENVIAR_LI, 599);
     expect(await cartao(dois)).toMatchObject({ url: null, primeiraTerminada: false });
+  });
+
+  it.each([
+    ['of the linked store product', ID_PAI_ANUNCIO_LI, true],
+    ['of another store product', 777, false],
+    ['of nobody knows which', null, false],
+  ])('an address %s (%s) ⇒ shown: %s', async (_caso, urlDe, mostrado) => {
+    const url = 'https://loja.invalid/produto-500';
+    expect(await cartaoDe({ url, urlDe })).toMatchObject({ url: mostrado ? url : null });
+  });
+
+  it('with nothing linked, an address of nobody knows which stays out too', async () => {
+    const url = 'https://loja.invalid/produto-500';
+    expect(await cartaoDe({ url, urlDe: null }, { semVinculos: true })).toMatchObject({
+      url: null,
+    });
   });
 
   it('skuIncerto: not while a job runs, nor once its product is linked; NEAR-MISS linked to another conta', async () => {

@@ -448,7 +448,10 @@ export const anuncioLojaIntegradaSchema = z.object({
     )
     .max(20)
     .default([]),
+  /** The main product's public address, as the store answered it. */
   url: z.string().nullable().default(null),
+  /** The store id `url` is of: it counts only beside a link naming this one. */
+  urlDe: idLiSchema.nullable().default(null),
   iniciadoEm: millisSinceEpoch().nullable().default(null),
   atualizadoEm: millisSinceEpoch().nullable().default(null),
 });
