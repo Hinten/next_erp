@@ -471,6 +471,12 @@ service cloud.firestore {
       allow delete: if isSuperUser() || p('d_pagamento', 4);
     }
 
+    match /problemasAnuncio/{docId} {
+      allow read: if isSuperUser() || p('d_produto', 1);
+      // Server-owned collection — Admin SDK only, no su bypass.
+      allow create, update, delete: if false;
+    }
+
     match /produtos/{docId} {
       allow read: if isSuperUser() || p('d_produto', 1);
       allow create: if (isSuperUser() || p('d_produto', 2)) && v_produtos(request.resource.data, request.resource.data.keys());

@@ -4255,6 +4255,84 @@
           "order": "ASCENDING"
         }
       ]
+    },
+    {
+      "collectionGroup": "problemasAnuncio",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "situacao",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "detectadoEm",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "problemasAnuncio",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "situacao",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "canal",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "detectadoEm",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "problemasAnuncio",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "situacao",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "contaId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "detectadoEm",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "problemasAnuncio",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "situacao",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "efeito",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "detectadoEm",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "problemasAnuncio",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "produtoId",
+          "order": "ASCENDING"
+        }
+      ]
     }
   ],
   "fieldOverrides": [
@@ -4350,6 +4428,12 @@
     },
     {
       "collectionGroup": "contagensEnvioPrecoLojaIntegrada",
+      "fieldPath": "expiraEm",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "problemasAnuncio",
       "fieldPath": "expiraEm",
       "ttl": true,
       "indexes": []
