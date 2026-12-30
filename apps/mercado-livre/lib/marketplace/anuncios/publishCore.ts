@@ -54,6 +54,12 @@ import {
   resolveMarcaAnuncio,
 } from '@delfrance/schemas';
 
+import {
+  type VariacaoPublicada,
+  alinharVariacaoNova,
+  mesmaCombinacao,
+  problemaDeTamanhoVivo,
+} from './combinacoesVivas';
 import { isFamilyId } from '../core/linkRefs';
 import type { ResolvedSizeChart } from '../size-charts/sizeChart';
 
@@ -145,6 +151,13 @@ export interface PublishVariationChild {
    * VOLTAGE/FLAVOR/MODEL a Flutter user configured survives a republish.
    */
   storedCombinations?: MlAttribute[];
+  /**
+   * The combination this variation carries on ML right NOW. Present exactly when
+   * a legacy listing being republished already has it (`vincularVariacoesVivas`),
+   * and then it WINS over everything the ERP would build: ML refuses to change
+   * the combination of a variation that sold.
+   */
+  combinacoesVivas?: MlAttribute[];
   /**
    * User Products only (#2358): this member is a kit computed from its OWN
    * components, so it ships its own `WEIGHT` + `SELLER_PACKAGE_*` (from
@@ -1268,9 +1281,20 @@ export function assemblePublishInput(args: AssemblePublishArgs): BuildItemPayloa
   // republish hands ML variations with divergent combination sets.
   const mergeable = mergeableStoredKeys(args.variations);
 
+  /** The variations ML already has, for aligning the ones being added. */
+  const publicadas: VariacaoPublicada[] = [];
+
   const variations: ItemVariationInput[] = args.variations.map((child) => {
+    const vivas = child.combinacoesVivas ?? null;
     const combos = mergeStoredCombinations(
-      combinationsFromVariacoes(child.variacoesUid, args.grupos, child.produto.nome, issues),
+      combinationsFromVariacoes(
+        child.variacoesUid,
+        args.grupos,
+        child.produto.nome,
+        // A published variation does not send the ERP's combination, so a fault
+        // in it is no reason to refuse the publish.
+        vivas ? [] : issues,
+      ),
       child.storedCombinations,
       mergeable,
     );
@@ -1281,7 +1305,11 @@ export function assemblePublishInput(args: AssemblePublishArgs): BuildItemPayloa
     // `attribute_combinations` yields `combos: []`), and publish has to produce
     // the same one. With TWO OR MORE members it stays a blocking issue: ML cannot
     // tell siblings apart without a combination, so they would collapse together.
-    if (combos.length === 0 && !(args.isUserProductSeller && args.variations.length === 1)) {
+    if (
+      vivas == null &&
+      combos.length === 0 &&
+      !(args.isUserProductSeller && args.variations.length === 1)
+    ) {
       issues.push(`variação "${child.produto.nome}" sem atributos de combinação`);
     }
     const attrs: MlAttribute[] = [];
@@ -1309,8 +1337,11 @@ export function assemblePublishInput(args: AssemblePublishArgs): BuildItemPayloa
           ...(rowSize.value_id != null ? { value_id: rowSize.value_id } : {}),
           ...(rowSize.value_name != null ? { value_name: rowSize.value_name } : {}),
         });
+        const divergente = vivas && problemaDeTamanhoVivo(child.produto.nome, vivas, rowSize);
+        if (divergente) issues.push(divergente);
       }
     }
+    if (vivas) publicadas.push({ nome: child.produto.nome, doErp: finalCombos, vivas });
     return {
       mlVariationId: child.mlVariationId,
       produtoId: child.produto.id,
@@ -1328,16 +1359,49 @@ export function assemblePublishInput(args: AssemblePublishArgs): BuildItemPayloa
           )
         : null,
       pictureIds: child.pictureIds,
-      attributeCombinations: finalCombos,
+      attributeCombinations: vivas ?? finalCombos,
       attributes: attrs,
     };
   });
 
+  // A variation being ADDED to a published listing combines what the live ones
+  // combine, spelled as ML spells it — see `alinharVariacaoNova`.
+  const semAlinhamento = new Set<number>();
+  if (publicadas.length > 0) {
+    const ocupadas = publicadas.map((p) => ({ nome: p.nome, combos: p.vivas }));
+    args.variations.forEach((child, i) => {
+      if (child.combinacoesVivas) return;
+      const nome = child.produto.nome;
+      const combos = alinharVariacaoNova(
+        { nome, combos: variations[i]!.attributeCombinations },
+        publicadas,
+        issues,
+      );
+      if (combos == null) {
+        semAlinhamento.add(i);
+        return;
+      }
+      const repetida = ocupadas.find((o) => mesmaCombinacao(combos, o.combos));
+      if (repetida) {
+        issues.push(
+          `a nova variação "${nome}" ficaria igual à variação "${repetida.nome}" no Mercado ` +
+            `Livre (${combos.map((c) => c.value_name ?? c.value_id).join(', ')}), e ele não ` +
+            `aceita duas variações iguais no mesmo anúncio`,
+        );
+      }
+      ocupadas.push({ nome, combos });
+      variations[i] = { ...variations[i]!, attributeCombinations: combos };
+    });
+  }
+
+  // On what ML will actually hold: live combinations for the published ones. A
+  // variation `alinharVariacaoNova` refused already has its own, clearer issue.
   validateCombinationsAcrossChildren(
-    variations.map((v, i) => ({
-      nome: args.variations[i]!.produto.nome,
-      combos: [...v.attributeCombinations],
-    })),
+    variations.flatMap((v, i) =>
+      semAlinhamento.has(i)
+        ? []
+        : [{ nome: args.variations[i]!.produto.nome, combos: [...v.attributeCombinations] }],
+    ),
     issues,
   );
 

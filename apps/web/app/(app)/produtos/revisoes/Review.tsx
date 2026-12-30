@@ -27,6 +27,7 @@ import { Preview, ProductMedia, ProposalFootnotes } from './Preview';
 import { EditProposal } from './EditProposal';
 import { completePreview, EDIT_TOOL, EditDetails, EditSummary, MergedFrom } from './EditSummary';
 import { ChartCoverage, proposalSizeChart } from './ChartCoverage';
+import { LISTING_TOOL, ListingProposal } from './ListingProposal';
 import { ProductProposalEditor } from './ProductProposalEditor';
 import { otherInputKeys, productProposal } from './productProposal';
 
@@ -205,6 +206,8 @@ export function Review({
             />
             <ProposalFootnotes proposal={p} />
           </>
+        ) : p.tool === LISTING_TOOL && object(p.preview.depois) ? (
+          <ListingProposal proposal={p} />
         ) : (
           <Preview proposal={p} />
         )}

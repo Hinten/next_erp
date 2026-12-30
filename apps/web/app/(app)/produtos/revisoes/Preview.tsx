@@ -4,8 +4,6 @@ import {
   Accordion,
   Alert,
   Anchor,
-  Badge,
-  Group,
   Paper,
   SimpleGrid,
   Stack,
@@ -13,12 +11,14 @@ import {
   Text,
   Title,
 } from '@mantine/core';
-import { mlSizeChartSchema, type MlSizeChart } from '@delfrance/schemas';
+import { mlSizeChartSchema } from '@delfrance/schemas';
 import type { Proposal } from '@/lib/erp-mcp/console';
 import { object, price, productEditHref, shown } from './presentation';
 import { PhotoOrder, photoOrderSchema, Photos } from './Photos';
 import { ChartCoverage, proposalSizeChart } from './ChartCoverage';
+import { GuideGrids, sizeList } from './GuideGrids';
 import { KitRecipes } from './KitRecipes';
+import { MediaChanges } from './MediaChanges';
 import { hasOptions, namedValue, useGrupos } from './variationNames';
 
 export const fields: Record<string, string> = {
@@ -57,6 +57,7 @@ export const fields: Record<string, string> = {
   tabMediId: 'Tabela de medidas',
   tabelaDeMedidasModaUid: 'Tabela de medidas',
   guias: 'Guias de tamanhos',
+  variantes: 'Tamanhos do grupo',
   integracaoId: 'Conta do Mercado Livre',
   chartIndex: 'Índice da guia',
   anuncioId: 'Anúncio',
@@ -86,10 +87,7 @@ export const fields: Record<string, string> = {
   metaDescricao: 'Metadescrição',
   keyWords: 'Palavras-chave',
   tipo: 'Tipo',
-  itens: 'Itens',
-  removidos: 'Itens removidos',
   removidas: 'Fotos removidas',
-  novos: 'Arquivos novos',
   ordemAntes: 'Ordem atual',
   ordemDepois: 'Ordem proposta',
   dimensoesDoKit: 'Peso e medidas pelos componentes',
@@ -100,14 +98,6 @@ export const fields: Record<string, string> = {
   itensNoKit: 'Itens no kit',
   categoriaId: 'Categoria',
 };
-
-export function mediaLabels(list: unknown) {
-  return Array.isArray(list)
-    ? list
-        .filter(object)
-        .map((item, i) => i + 1 + '. ' + shown(item.nome ?? item.arquivoId ?? item.uploadId))
-    : [];
-}
 
 function populated(v: unknown) {
   return v != null && (!Array.isArray(v) || v.length > 0);
@@ -157,60 +147,6 @@ export function Diff({ before, after }: { before: unknown; after: unknown }) {
         </Table.Tbody>
       </Table>
     </Table.ScrollContainer>
-  );
-}
-
-function Grid({ chart }: { chart: MlSizeChart }) {
-  const rows = chart.rows ?? [];
-  const columns = Array.from(
-    new Set(rows.flatMap((row) => (row.attributes ?? []).map((a) => a.id))),
-  );
-  return (
-    <Stack gap={6}>
-      <Group gap="sm">
-        <Text fw={600}>{chart.nome}</Text>
-        <Badge variant="outline">{chart.domain_id}</Badge>
-        <Text c="dimmed" size="xs">
-          {chart.tipo}
-        </Text>
-      </Group>
-      {chart.attributes?.length ? value(chart.attributes) : null}
-      <Table.ScrollContainer minWidth={360}>
-        <Table striped withTableBorder withColumnBorders>
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>Variação</Table.Th>
-              {columns.map((id) => (
-                <Table.Th key={id}>{id}</Table.Th>
-              ))}
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
-            {rows.map((row, i) => (
-              <Table.Tr key={i}>
-                <Table.Td>
-                  {i + 1}. {row.varianteUid || row.id || '—'}
-                </Table.Td>
-                {columns.map((id) => {
-                  const cell = row.attributes?.find((a) => a.id === id);
-                  return (
-                    <Table.Td key={id}>
-                      {cell ? (
-                        <>
-                          {shown(cell.value_name ?? cell.valueList ?? cell.value_id)} {cell.unit_id}
-                        </>
-                      ) : (
-                        '—'
-                      )}
-                    </Table.Td>
-                  );
-                })}
-              </Table.Tr>
-            ))}
-          </Table.Tbody>
-        </Table>
-      </Table.ScrollContainer>
-    </Stack>
   );
 }
 
@@ -295,6 +231,16 @@ function withoutRecipe(side: unknown) {
   return rest;
 }
 
+/** The videos and attachments a new product is created with. */
+function NewMedia({ proposal: p }: { proposal: Proposal }) {
+  return (['videos', 'anexos'] as const).map((kind) => {
+    const novos = p.preview[kind];
+    return Array.isArray(novos) && novos.length > 0 ? (
+      <MediaChanges key={kind} kind={kind} media={{ novos }} status={p.status} />
+    ) : null;
+  });
+}
+
 export function Preview({ proposal: p }: { proposal: Proposal }) {
   const { antes, depois, variacoes, alteracoes } = p.preview;
   const chart =
@@ -314,10 +260,6 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
       : newProduct
         ? photoOrderSchema.safeParse(p.preview.fotos).data
         : null;
-  const pending =
-    p.tool === 'propor_anuncio' && Array.isArray(p.preview.pendencias)
-      ? p.preview.pendencias
-      : null;
   const sizeChart = proposalSizeChart(p);
   const details = Object.fromEntries(
     Object.entries(p.preview).filter(
@@ -338,7 +280,10 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
           ...(photos
             ? ['before', 'after', 'fotosNovas', 'removidas', 'arquivadas', 'restauradas', 'fotos']
             : []),
-          ...(pending ? ['pendencias'] : []),
+          ...(newProduct ? ['videos', 'anexos'] : []),
+          // Said in words by `MediaChanges`. `removidos` holds positions, so a bare "0"
+          // under "Itens removidos" read as "none" when it meant "the first one".
+          ...(media ? ['nome', 'id', 'tipo', 'removidos', 'novos'] : []),
           ...(sizeChart ? ['tabelaMedidas', 'guias'] : []),
         ].includes(k),
     ),
@@ -357,8 +302,8 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
                   ? v === 'product'
                     ? 'Produto'
                     : 'Tabela de medidas'
-                  : newProduct && (key === 'videos' || key === 'anexos')
-                    ? mediaLabels(v).join('\n')
+                  : chart && key === 'variantes'
+                    ? sizeList(v)
                     : v,
               )}
             </Paper>
@@ -370,19 +315,16 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
       ) : (
         p.tool !== 'organizar_fotos' && ids.length > 0 && <Photos ids={ids} />
       )}
+      {newProduct && <NewMedia proposal={p} />}
       {chart ? (
-        <>
-          {previous && (
-            <>
-              <Title order={5}>Guia atual</Title>
-              <Grid chart={previous} />
-            </>
-          )}
-          <Title order={5}>Guia proposta</Title>
-          <Grid chart={chart} />
-        </>
+        <GuideGrids proposal={p} chart={chart} previous={previous ?? null} />
       ) : media ? (
-        <Diff before={{ itens: mediaLabels(antes) }} after={{ itens: mediaLabels(depois) }} />
+        <MediaChanges
+          kind={p.preview.tipo === 'video' ? 'videos' : 'anexos'}
+          media={p.preview}
+          order={p.input.order}
+          status={p.status}
+        />
       ) : hasDiff ? (
         <Diff before={plain(antes)} after={plain(depois)} />
       ) : null}
@@ -394,21 +336,6 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
       )}
       {sizeChart && <ChartCoverage guides={sizeChart.guides} table={sizeChart.table} />}
       {prices && <Prices rows={alteracoes.filter(object)} />}
-      {pending && (
-        <Alert
-          color={pending.length ? 'yellow' : 'teal'}
-          title={pending.length ? 'Pendências no anúncio' : 'Sem pendências nos campos verificados'}
-        >
-          {pending.map((message, i) => (
-            <Text size="sm" key={i}>
-              {shown(message)}
-            </Text>
-          ))}
-          <Text size="sm">
-            Confira o anúncio completo no ERP antes de publicar no Mercado Livre.
-          </Text>
-        </Alert>
-      )}
       {Array.isArray(variacoes) && variacoes.length > 0 && (
         <Accordion variant="contained">
           <Accordion.Item value="variants">
@@ -446,27 +373,10 @@ export function Preview({ proposal: p }: { proposal: Proposal }) {
 export function ProductMedia({ proposal: p }: { proposal: Proposal }) {
   const photos = photoOrderSchema.safeParse(p.preview.fotos).data;
   const ids = photos ? [] : photoIds(p);
-  const lists = (
-    [
-      ['videos', mediaLabels(p.preview.videos)],
-      ['anexos', mediaLabels(p.preview.anexos)],
-    ] as const
-  ).filter(([, labels]) => labels.length > 0);
   return (
     <>
       {photos ? <PhotoOrder order={photos} /> : ids.length > 0 && <Photos ids={ids} />}
-      {lists.length > 0 && (
-        <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs">
-          {lists.map(([key, labels]) => (
-            <Paper p="xs" radius="sm" withBorder key={key}>
-              <Text size="xs" fw={600} c="dimmed">
-                {fields[key]}
-              </Text>
-              {value(labels.join('\n'))}
-            </Paper>
-          ))}
-        </SimpleGrid>
-      )}
+      <NewMedia proposal={p} />
     </>
   );
 }

@@ -1,7 +1,7 @@
 'use client';
 
 import { Text } from '@mantine/core';
-import { ACAO_STATUS_ANUNCIO } from '@delfrance/schemas';
+import { ACAO_STATUS_ANUNCIO, INTEGRACAO_TIPO } from '@delfrance/schemas';
 import { useIntegracoes } from '@/lib/data/useIntegracoes';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useMercadoLivreClient } from '@/lib/mercado-livre/client';
@@ -37,6 +37,14 @@ export function PausarAnunciosDialog({ opened, alvos, onClose }: PausarAnunciosD
   // The same shared `['integracoes']` entry `/produtos` already holds — this
   // resolves the selection's conta ids to a tipo at no extra read.
   const { byId, status } = useIntegracoes(getFirebaseFirestore());
+  const pausaNaFilaDaLojaIntegrada =
+    suporteAnuncioStatusDoCanal(INTEGRACAO_TIPO.lojaIntegrada).suportado &&
+    alvos.some((alvo) =>
+      alvo.integracoesComProduto.some((id) => {
+        const conta = byId.get(id);
+        return conta?.tipo === INTEGRACAO_TIPO.lojaIntegrada && conta.ativo !== false;
+      }),
+    );
 
   return (
     <PushProgressDialog<AnuncioStatusRow, null>
@@ -73,6 +81,13 @@ export function PausarAnunciosDialog({ opened, alvos, onClose }: PausarAnunciosD
             republicar não reativa — use Reativar na aba Shopee do produto. Anúncios já pausados ou
             encerrados são ignorados.
           </Text>
+          {/* Only for a run that reaches one: beside the "não implementado" warning,
+              or for an inactive conta, it would promise a pause that the run skips. */}
+          {pausaNaFilaDaLojaIntegrada ? (
+            <Text size="sm" c="dimmed" mt="xs">
+              Na Loja Integrada a pausa entra na fila e leva alguns minutos.
+            </Text>
+          ) : null}
         </>
       }
       // This operation has no per-run choice: the direction is the action.

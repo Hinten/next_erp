@@ -46,6 +46,11 @@
  *    LIVE price (`precoDoAnuncio`), never the ERP's. The legacy app stripped
  *    only the item root, so its `variations[]` kept repricing the listing on
  *    every republish, past every guard of the price flow.
+ *  - ⚠️ **An UPDATE sends no `attribute_combinations` for a variation ML already
+ *    has.** ML refuses to change the combination of a variation that sold
+ *    (`item.variations.attribute_combinations.invalid.has_bids`), and an entry
+ *    `{ id, …fields }` leaves what it does not name alone — the stock send has
+ *    always PUT `{ id, available_quantity }`. Only an ADDED variation carries one.
  *  - **`_order` never reaches ML.** It is an internal sort key: the legacy
  *    builds it, sorts the variation list by it, then deletes it
  *    (`models.dart:1392-1395`). So we sort and omit — previously we leaked the
@@ -169,7 +174,11 @@ export interface ItemVariationInput {
   price?: number | null;
   /** ML picture ids; when empty the parent's pictures are inherited. */
   pictureIds?: ReadonlyArray<string>;
-  /** Combination attributes (SIZE/COLOR…) that define this variation. */
+  /**
+   * Combination attributes (SIZE/COLOR…) that define this variation. On an UPDATE,
+   * for a variation ML already has, pass the LIVE ones: they are never sent, but
+   * they still decide which parent attributes are dropped as an overlap.
+   */
   attributeCombinations: ReadonlyArray<MlAttribute>;
   /** Non-combination variation attributes (SELLER_SKU, SIZE_GRID_ROW_ID…). */
   attributes?: ReadonlyArray<MlAttribute>;
@@ -305,7 +314,10 @@ function buildVariationPayload(
   out.attributes = attributesWithValue(v.attributes ?? []).map(attributeToMercadoLivre);
   const pictureIds = v.pictureIds && v.pictureIds.length > 0 ? v.pictureIds : ctx.parentPictureIds;
   out.picture_ids = [...pictureIds];
-  out.attribute_combinations = v.attributeCombinations.map(attributeToMercadoLivre);
+  // Never on a variation ML already has: see the module docblock.
+  if (!jaPublicada) {
+    out.attribute_combinations = v.attributeCombinations.map(attributeToMercadoLivre);
+  }
   out.available_quantity = v.availableQuantity;
   // An update never reprices: see the module docblock.
   const price = ctx.isUpdate ? (jaPublicada ? null : ctx.precoDoAnuncio) : ctx.price;

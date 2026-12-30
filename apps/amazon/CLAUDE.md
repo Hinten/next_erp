@@ -46,7 +46,7 @@ route is thin. Its steps 10–14 (seller binding, credential, undo, avisos, cach
 `conta:autorizacao-manual` (no OAuth redirect exists for a private app: MD9100;
 `scripts/conta-autorizacao-manual.README.md`). Never write a credential another way. `proxy.ts` allows `GET, POST, OPTIONS`, and on an answer to an allowed origin
 exposes `Content-Disposition` (the label's file name). Each route family's codes are its own
-closed set, never a widening of `CODIGO_ERRO_AMAZON`, unique across all SEVEN, plus the read
+closed set, never a widening of `CODIGO_ERRO_AMAZON`, unique across all EIGHT, plus the read
 switch's reused code: the re-drive's `CODIGO_ERRO_NFE_AMAZON` (`@delfrance/schemas`; `apps/web`
 keeps an exhaustive copy `Record` and a literal pin over it; its caller is the pedido screen's
 button, `apps/web/app/(app)/pedidos/_components/ReenviarNfeAmazonAction.tsx`, whose hold
@@ -59,12 +59,13 @@ action, needs this backend deployed first); the manual stock push's `CODIGO_ERRO
 (`packages/schemas/src/estoqueAmazon.ts`); the price routes' `CODIGO_ERRO_PRECO_AMAZON`
 (`packages/schemas/src/precoAmazon.ts`; one status each, `preco/envioManualPreco.ts`'s
 `STATUS_DO_CODIGO_PRECO_AMAZON`); the link routes' `CODIGO_ERRO_VINCULO_AMAZON`
-(`packages/schemas/src/vinculoAmazon.ts`, whose test pins the seven apart; one status each,
+(`packages/schemas/src/vinculoAmazon.ts`, whose test pins the eight apart; one status each,
 `vinculos/vinculoManual.ts`'s `STATUS_DO_CODIGO`; `motivo` and `produtoId` plain strings, as
-the label route's; callers: `VinculoSkuAmazon`, `VincularItemAmazon`); and the definition
+the label route's; callers: `VinculoSkuAmazon`, `VincularItemAmazon`); the definition
 routes' `CODIGO_ERRO_DEFINICAO_AMAZON` (`packages/schemas/src/definicaoAmazon.ts`; one status
 each, `definicoes/obterDefinicao.ts`'s `STATUS_DO_CODIGO_DEFINICAO_AMAZON`; `motivo` a plain
-string; no web caller yet). The stock and price sets':
+string; no web caller yet); and the editor's live read's `CODIGO_ERRO_ANUNCIOS_AO_VIVO_AMAZON`
+(`packages/schemas/src/anunciosAoVivoAmazon.ts`; its route comes next). The stock and price sets':
 `apps/web/lib/marketplace/{estoque,preco}/providers/amazon.ts` and the price run's
 `AtualizacaoPrecosAmazon`.
 
@@ -379,7 +380,8 @@ releasing the Amazon API and the web action. The existing cutover deploy of
   a binding's own refusal at its point of the order), the per-SKU reader `resolverVinculo.ts`
   (the masks name their flow, and the batch refuses another flow's verdict), the batched reader
   `avaliacaoLoteVinculos.ts`, the walk and page core `varreduraVinculos.ts`, the manual selection
-  `selecaoManual.ts`, the batched live read `leituraLoteListings.ts`, the outcome watermark and
+  `selecaoManual.ts`, the batched live read `leituraLoteListings.ts` (a caller's own map keeps what
+  was read before a failure), the outcome watermark and
   write-back `envioListing.ts` + `envioListingFirestore.ts`, the task rungs `escritaListing.ts` and
   the producer core `produtorListing.ts` — each header holds its rule. `avisos/avisos.ts`'s
   `sincronizarAvisoContaListingsAmazon` holds each flow to its own closed motivo set. Each module
@@ -387,6 +389,9 @@ releasing the Amazon API and the web action. The existing cutover deploy of
   writes Firestore (`ESCRITORES_EM_LISTINGS`); nothing reaches `estoque/`. The fake db models a
   two-segment `FieldPath` mask (logged `[mapa, chave]`), so the `precos.<tabela>` masks run
   offline too.
+- Step 11: `anuncioAoVivo.ts` (pure) is the ONE reading of a live listing for a person: its state,
+  the form's product type, its family, and the link doc's title. Raw attributes and issues. Its
+  reader's word, `anuncios-ao-vivo`, is a third flow of the live read alone, never a write flow.
 - The unit rule (a link's holder, a dono's unit, refusal 4) lives in `packages/schemas`
   (`produto/pureLogic/unidadeVinculoAmazon.ts`), so the web can use it; `vinculoListing.ts`,
   `pedidos/vinculoProdutoAmazon.ts` and `vinculos/decisaoVinculoAmazon.ts` re-export it under

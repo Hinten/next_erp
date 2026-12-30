@@ -265,6 +265,53 @@ export function descreverFalhaCredencialLi(err: unknown): FalhaCredencialLi | nu
   return null;
 }
 
+/**
+ * What a failed request leaves behind. `certo`: the sentence tells the whole truth. `incerto`: the
+ * backend may have done the work, or never got the request, so the page has to look.
+ */
+type FalhaClassificadaLi =
+  | { readonly tipo: 'certo'; readonly mensagem: string }
+  | { readonly tipo: 'incerto' };
+
+/**
+ * One reading of a failed call: the price request, and everything a listing card asks. `null`: not
+ * a failure of the call at all, so the caller rethrows it.
+ *
+ * `codigosCertos`: the codes whose sentence stands although the status is 5xx, or `'todos'` for a
+ * read, where nothing was at stake. Any other 5xx may come after the work was queued.
+ */
+export function classificarFalhaLi(
+  err: unknown,
+  {
+    codigosCertos,
+    backendAntigo,
+  }: {
+    readonly codigosCertos: ReadonlySet<string> | 'todos';
+    /** What a backend without this route (a 404 with no code) reads as. */
+    readonly backendAntigo: string;
+  },
+): FalhaClassificadaLi | null {
+  // ⚠️ BEFORE the HTTP error, its parent: a 2xx nobody could read most likely did the work.
+  if (err instanceof LojaIntegradaClientRespostaInvalidaError) return { tipo: 'incerto' };
+  if (err instanceof LojaIntegradaClientHttpError) {
+    if (err.status >= 500) {
+      const certo = err.code !== null && (codigosCertos === 'todos' || codigosCertos.has(err.code));
+      return certo ? { tipo: 'certo', mensagem: err.message } : { tipo: 'incerto' };
+    }
+    if (err.code === null && err.status === 404) return { tipo: 'certo', mensagem: backendAntigo };
+    if (err.code === null && err.status === 401) {
+      return { tipo: 'certo', mensagem: MENSAGEM_SESSAO_RECUSADA_LI };
+    }
+    return { tipo: 'certo', mensagem: err.message };
+  }
+  // Our own deadline is a subclass.
+  if (err instanceof LojaIntegradaClientNetworkError) return { tipo: 'incerto' };
+  if (err instanceof FirebaseError) {
+    return { tipo: 'certo', mensagem: MENSAGEM_SESSAO_NAO_CONFIRMADA_LI };
+  }
+  return null;
+}
+
 export interface FalhaStatusLi {
   readonly mensagem: string;
   /** Whether offering "Tentar novamente" for the same read could plausibly help. */

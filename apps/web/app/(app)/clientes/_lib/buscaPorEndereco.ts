@@ -4,8 +4,17 @@ import type { Firestore } from 'firebase/firestore';
 // use of `db.pipeline`. It used to be spelled as a bare `import` on its own
 // line followed by this one — the same module either way, since importing a
 // binding evaluates the module, so the two were merged.
-import { execute, or, regexContains } from 'firebase/firestore/pipelines';
+import {
+  documentId,
+  execute,
+  field,
+  notEqual,
+  or,
+  parent,
+  regexContains,
+} from 'firebase/firestore/pipelines';
 import { buildSimilarityPattern, isPipelineSupported } from '@delfrance/data/pipeline-queries';
+import { ENDERECO_SEM_CLIENTE_ID } from '@delfrance/schemas';
 
 /** Address fields scanned by the "find a client by address" search. */
 const ENDERECO_SEARCH_FIELDS = ['logradouro', 'bairro', 'cidade', 'complemento', 'cep'];
@@ -55,6 +64,10 @@ export async function searchClienteIdsByEndereco(db: Firestore, term: string): P
     .pipeline()
     .collectionGroup('enderecos')
     .where(matchExpr)
+    // Addresses of pedidos without a cliente: there is no cliente to return. They
+    // are never deleted, so they must go before the limit, or they would push real
+    // clientes out of it.
+    .where(notEqual(documentId(parent(field('__name__'))), ENDERECO_SEM_CLIENTE_ID))
     .limit(ENDERECO_SCAN_LIMIT);
   const snapshot = await execute(pipeline);
 

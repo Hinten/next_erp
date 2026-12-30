@@ -183,6 +183,48 @@ const perTool: Record<string, string> = {
   'propor_vinculo_tabela:tabMediId': 'ID da tabela de medidas no ERP, de buscar_tabelas_medidas.',
   'propor_vinculo_tabela:chartIndex':
     'Índice da guia dentro das guias da conta. Exige integracaoId. Omita para conferir todas as guias.',
+  'buscar_categorias_ml:integracaoId':
+    'ID da conta do Mercado Livre, de opcoes_catalogo com tipo contas.',
+  'buscar_categorias_ml:termo':
+    'O tipo do produto em poucas palavras, como "vestido infantil". Não use o nome comercial. Não envie junto com categoria.',
+  'buscar_categorias_ml:categoria':
+    'Código de uma categoria do Mercado Livre (MLB...) para abrir: responde com as subcategorias ou, se for final, com os atributos. Não é o categoriaId do ERP.',
+  'consultar_anuncios:integracaoId':
+    'ID da conta do Mercado Livre, de opcoes_catalogo com tipo contas.',
+  'consultar_anuncios:linkDocId':
+    'ID do vínculo de um anúncio no ERP (não é o código MLB). Omita para ver todos os anúncios do produto na conta.',
+  'auditar_anuncios:integracaoId':
+    'ID da conta do Mercado Livre, de opcoes_catalogo com tipo contas.',
+  'auditar_anuncios:linkDocId':
+    'ID do vínculo de um anúncio no ERP (não é o código MLB). Omita para revisar todos os anúncios do produto na conta.',
+  'auditar_anuncios:online':
+    'true (padrão) consulta também o Mercado Livre. false usa só os dados do ERP, sem os atributos da categoria.',
+  'auditar_anuncios:categoria':
+    'Código de outra categoria do Mercado Livre (MLB...) cujos atributos também quer ver. Para escolher uma categoria, use buscar_categorias_ml.',
+  'propor_anuncio:integracaoId':
+    'ID da conta do Mercado Livre, de opcoes_catalogo com tipo contas.',
+  'propor_anuncio:linkDocId':
+    'ID do vínculo do anúncio a corrigir, de consultar_anuncios ou auditar_anuncios. Omita com novo = true.',
+  'propor_anuncio:novo':
+    'true prepara um novo anúncio. Use só quando não há anúncio na conta ou o operador pediu mais um.',
+  'propor_anuncio:motivo': 'Por que o anúncio é criado ou corrigido, em uma ou duas frases.',
+  'propor_anuncio:title':
+    'Título do anúncio, até 60 caracteres. Em um anúncio novo, omita só se o nome do produto tiver até 60 caracteres: ele é usado inteiro, sem corte. Se for maior, envie um título mais curto. Em um anúncio publicado, só muda sem vendas.',
+  'propor_anuncio:descricao':
+    'Descrição só deste anúncio, em texto simples. Omita para usar a descrição do produto. Use somente informações das fontes.',
+  'propor_anuncio:category_id':
+    'Código de uma categoria final do Mercado Livre (MLB...), de buscar_categorias_ml. Não muda em um anúncio publicado.',
+  'propor_anuncio:listing_type_id':
+    'gold_pro (Premium) ou gold_special (Clássico). Omita em um anúncio novo para usar Premium. Não muda em um anúncio publicado.',
+  'propor_anuncio:attributes':
+    'Atributos a preencher ou corrigir, um item por atributo. Os que não forem enviados ficam como estão. Não envie os de preenchidosPeloErp.',
+  'propor_anuncio:attributes[].id': 'ID do atributo, de buscar_categorias_ml ou auditar_anuncios.',
+  'propor_anuncio:attributes[].value_id':
+    'ID da opção escolhida em opcoes. "-1" significa que o atributo não se aplica ao produto, nunca que o valor é desconhecido.',
+  'propor_anuncio:attributes[].value_name':
+    'Valor em texto, ou só o número. Em texto, se for igual a uma opção, o ERP usa a opção. Em numeroComUnidade, envie só o número aqui e a unidade em unit_id, ou o id da opção em value_id.',
+  'propor_anuncio:attributes[].unit_id':
+    'Unidade do número, uma das unidades do atributo. Só em numeroComUnidade.',
   'propor_alteracao_produto:alteracoes':
     'Somente os campos a mudar no produto pai. Campos ausentes ficam como estão.',
   'propor_edicao_produto:produtoId': 'ID do produto pai, de buscar_produtos ou obter_produto.',
@@ -482,6 +524,19 @@ Uma recusa lista todos os problemas encontrados: corrija todos antes de repetir.
 
 ## Publicação
 - publicado controla só a visibilidade no ERP. Não publica, pausa nem altera anúncios nos canais.
+
+## Anúncio no Mercado Livre
+- O produto precisa existir no ERP: se veio de propor_produto, espere a aprovação. A categoria já pode ser pesquisada antes.
+1. Conta: obtenha o integracaoId em opcoes_catalogo (tipo contas). Se houver mais de uma conta do Mercado Livre, pergunte ao operador.
+2. Leia o que já existe com auditar_anuncios. Para corrigir, use o linkDocId do anúncio. Use novo = true só quando não há anúncio na conta ou o operador pediu mais um.
+3. Categoria: busque com buscar_categorias_ml usando o tipo do produto em termo ("vestido infantil"), não o nome comercial. Compare o caminho completo: categorias com o mesmo nome existem em lugares diferentes. Se nenhuma servir, navegue com categoria, nível por nível. Só uma categoria final (final = true) serve. Na dúvida entre duas, pergunte. Ela não é a categoria do ERP (categoriaId).
+4. Atributos: chame buscar_categorias_ml com a categoria escolhida. Preencha os obrigatórios e os que as fontes confirmam. Nunca invente: sem fonte, deixe de fora e avise o operador.
+5. Em lista, envie o id da opção em value_id. Em texto, envie value_name: o ERP reconhece uma opção igual, mesmo fora das opções mostradas (totalOpcoes diz quantas existem). Em numeroComUnidade, envie só o número em value_name e a unidade em unit_id, ou o id da opção em value_id. value_id "-1" significa "não se aplica": use só quando isso é verdade, nunca para "não sei".
+6. Não envie os atributos de preenchidosPeloErp (cor, tamanho, GTIN, SKU, peso, embalagem, marca, tabela de medidas): corrija-os no produto. Se usaGuia = true, o produto precisa de uma tabela de medidas (propor_vinculo_tabela).
+7. Título: se o nome do produto passar de 60 caracteres, envie um title mais curto. Sem title, o anúncio novo usa o nome inteiro e não pode ser publicado.
+8. Proponha tudo de uma vez com propor_anuncio e confira pendencias na resposta. Para corrigir, envie outra proposta completa com substitui.
+- Em um anúncio já publicado, categoria e tipo não mudam, e o título só muda sem vendas.
+- É uma proposta separada: não entra em propor_edicao_produto nem em juntar_propostas. A aprovação só salva no ERP. Quem publica é o operador, na tela do produto.
 
 ## Fora do MCP
 Estoque, impostos, reduções de preço, kit virtual, exclusão de variações e anúncios dos canais (exceto as ferramentas de anúncio do Mercado Livre).`;

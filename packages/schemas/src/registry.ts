@@ -38,6 +38,7 @@ import { grupoDeVariacoes } from './grupoDeVariacoes';
 import { tabelaDeMedidas } from './tabelaDeMedidas';
 import { listaDePrecos } from './listaDePrecos';
 import { operacao } from './operacao';
+import { historicoModificacaoOperacao } from './operacaoHistoricoModificacoes';
 import { motivoIncidente } from './motivoIncidente';
 import { filial } from './filial';
 import { bandeiraCartao } from './bandeiraCartao';
@@ -100,6 +101,7 @@ export const ALL_DOMAINS: ReadonlyArray<DomainSchema<z.ZodTypeAny>> = [
   tabelaDeMedidas,
   listaDePrecos,
   operacao,
+  historicoModificacaoOperacao,
   motivoIncidente,
   filial,
   bandeiraCartao,

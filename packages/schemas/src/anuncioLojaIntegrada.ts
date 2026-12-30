@@ -414,6 +414,7 @@ export const anuncioLojaIntegradaSchema = z.object({
   fotos: registroFotosLiSchema.nullable().default(null),
 
   // What the card shows.
+  /** Written only as `null`: how far a run is stands in `membros`. */
   progresso: z.object({ feitos: contagemSchema, total: contagemSchema }).nullable().default(null),
   codigo: z.string().nullable().default(null),
   /** The action that wrote `codigo`: a later Pausar leaves an open Enviar error in place. */
@@ -447,7 +448,10 @@ export const anuncioLojaIntegradaSchema = z.object({
     )
     .max(20)
     .default([]),
+  /** The main product's public address, as the store answered it. */
   url: z.string().nullable().default(null),
+  /** The store id `url` is of: it counts only beside a link naming this one. */
+  urlDe: idLiSchema.nullable().default(null),
   iniciadoEm: millisSinceEpoch().nullable().default(null),
   atualizadoEm: millisSinceEpoch().nullable().default(null),
 });

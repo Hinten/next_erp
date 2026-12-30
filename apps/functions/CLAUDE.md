@@ -351,9 +351,15 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   **Retention is a Firestore TTL policy** (#651) on a SEPARATE field, `expiraEm`
   — a real `Timestamp` (`ttlExpiry()` in `@delfrance/schemas`), because the
   policy ignores the int `timestamp`. `recordModification` stamps it from each
-  root's REQUIRED `retencao` (`historyRoots.ts`): produto 365 days, pedido six
-  years; `delete` rows and produto `precos`/`custo` rows get NO stamp and live
+  root's REQUIRED `retencao` (`historyRoots.ts`): produto 365 days, pedido and
+  operação six years; `delete` rows and produto `precos`/`custo` rows get NO stamp and live
   forever. The policy itself sits in `firestore.indexes.json` (`TTL_POLICIES`).
+- **`onOperacaoChanged`** / **`onRegraImpostoChanged`** (both from
+  `makeModificationHistoryTrigger`, #650) — `operacao/{id}/historicoDeModificacoes`,
+  regras tagged `subcolecao: 'regras'`. `requireParentExists` is **ON** for both,
+  as in produto: `onOperacaoDeleted` sweeps the subtree, so an operação delete
+  records nothing. ⚠️ `clientes` has NO history on purpose: the rows would copy
+  CPF, phone and address (LGPD). Decide the fields and the retention first.
 - ⚠️ **The whole modification-history family uses
   `onDocumentWrittenWithAuthContext`**, including the three produto triggers,
   which were plain `onDocumentWritten` before. `resolveUsuarioOuterRef`

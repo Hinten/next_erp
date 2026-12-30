@@ -44,12 +44,17 @@
  * Every code, category, attribute, severity and store id is compared as an
  * EXACT string; only an issue's OWN fields are read.
  *
+ * The severity, the store and the two categories are read by
+ * `packages/schemas/src/issueAmazon.ts`, shared with the listing editor.
+ *
  * PURE: no Firestore, no clock, no network.
  */
 import { MARKETPLACE_ID_BR } from '@delfrance/integrations-amazon-sp-api';
-
-/** The categories that make an issue a price issue. */
-export const CATEGORIAS_ISSUE_PRECO_AMAZON: readonly string[] = ['INVALID_PRICE', 'MISSING_PRICE'];
+import {
+  CATEGORIAS_ISSUE_PRECO_AMAZON,
+  issueDeOutraLojaAmazon,
+  nivelDaIssueAmazon,
+} from '@delfrance/schemas';
 
 /** The attributes that make an issue a price issue: the offer, and its three prices. */
 export const ATRIBUTOS_ISSUE_PRECO_AMAZON: readonly string[] = [
@@ -64,9 +69,6 @@ export const CODIGOS_ISSUE_PRECO_AMAZON: readonly string[] = ['19037', '19038', 
 
 /** The code a person must confirm: never sent again automatically. */
 export const CODIGO_ISSUE_PRECO_REQUER_PESSOA_AMAZON = '18701';
-
-/** The severities that block nothing; any other (or none) blocks. */
-const SEVERIDADES_SEM_BLOQUEIO: readonly string[] = ['WARNING', 'INFO'];
 
 /** An issue code a task payload may carry. */
 export const CODIGO_ISSUE_AMAZON_REGEX = /^[A-Za-z0-9_.-]{1,32}$/;
@@ -97,8 +99,7 @@ function textos(valor: unknown): string[] {
 
 /** The issue names the stores it applies to, and the BR store is not one of them. */
 function deOutraLoja(issue: unknown): boolean {
-  const lojas = textos(campo(issue, 'marketplaceIds'));
-  return lojas.length > 0 && !lojas.includes(MARKETPLACE_ID_BR);
+  return issueDeOutraLojaAmazon(campo(issue, 'marketplaceIds'), MARKETPLACE_ID_BR);
 }
 
 /** The issue is about the price (module header), store aside. */
@@ -120,10 +121,8 @@ export function classeDaIssuePrecoAmazon(issue: unknown): ClasseIssuePrecoAmazon
   if (campo(issue, 'code') === CODIGO_ISSUE_PRECO_REQUER_PESSOA_AMAZON) {
     return CLASSE_ISSUE_PRECO_AMAZON.requerPessoa;
   }
-  const severidade = campo(issue, 'severity');
-  return typeof severidade === 'string' && SEVERIDADES_SEM_BLOQUEIO.includes(severidade)
-    ? CLASSE_ISSUE_PRECO_AMAZON.aviso
-    : CLASSE_ISSUE_PRECO_AMAZON.erro;
+  // `erro` or `aviso`, the two other classes.
+  return nivelDaIssueAmazon(campo(issue, 'severity'));
 }
 
 /** An issue's own `code`, when it is a string; else `null`. */

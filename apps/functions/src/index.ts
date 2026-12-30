@@ -34,6 +34,9 @@ export { onProdutoImpostoChanged } from './produtos/onProdutoImpostoChanged';
 export { onEstoqueDeleted } from './estoques/onEstoqueDeleted';
 export { onBalancoDeleted } from './estoques/onBalancoDeleted';
 export { onOperacaoDeleted } from './operacoes/onOperacaoDeleted';
+// Operação modification history: the document itself and its `regras`.
+export { onOperacaoChanged } from './operacoes/onOperacaoChanged';
+export { onRegraImpostoChanged } from './operacoes/onRegraImpostoChanged';
 export { onCategoriaDeleted } from './categorias/onCategoriaDeleted';
 // Same cascade, four collections, one factory — see cascadeCaroGenerico.ts.
 // `onConversaDeleted` is the budgeted one: a conversa's `mensagem` subcollection

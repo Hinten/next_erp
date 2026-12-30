@@ -9,7 +9,7 @@ import {
   precisaConsultarModeracao,
 } from '@delfrance/schemas';
 
-import { mlbProductUrl } from '@/lib/mercado-livre/listingLinks';
+import { mlbProductUrl, mlStatusLabel } from '@/lib/mercado-livre/listingLinks';
 import {
   corDaModeracao,
   moderacoesDoLink,
@@ -23,14 +23,6 @@ const STATUS_COLORS: Record<string, string> = {
   paused: 'yellow',
   under_review: 'orange',
   closed: 'gray',
-};
-
-/** Raw ML status → what an operator reads. Unknown values fall back to the raw. */
-const STATUS_LABELS: Record<string, string> = {
-  active: 'Ativo',
-  paused: 'Pausado',
-  under_review: 'Em revisão',
-  closed: 'Encerrado',
 };
 
 export interface VariacoesAnuncioTableProps {
@@ -192,7 +184,7 @@ function StatusCell({
         </Tooltip>
       ) : (
         <Badge color={STATUS_COLORS[status] ?? 'blue'} variant="light">
-          {STATUS_LABELS[status] ?? status}
+          {mlStatusLabel(status)}
         </Badge>
       )}
       {subStatus.map((s) => (

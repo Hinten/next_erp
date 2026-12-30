@@ -100,6 +100,7 @@ export const PEDIDO_ROW_LINK_COLUMN = 'numero';
  */
 export function pedidoVirtualColumns(
   integracoes: IntegracaoLookup,
+  direcao: Direcao,
 ): ReadonlyArray<VirtualColumn<Pedido>> {
   return [
     {
@@ -148,7 +149,7 @@ export function pedidoVirtualColumns(
       key: 'cliente',
       label: 'Cliente',
       dependsOn: ['clientePedidoOuterRef'],
-      renderCell: (r) => <ClienteCell pedido={r.data} />,
+      renderCell: (r) => <ClienteCell pedido={r.data} direcao={direcao} />,
       filter: {
         field: 'clientePedidoOuterRef',
         label: 'Cliente',
@@ -299,12 +300,15 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
   } = useIntegracoes(getFirebaseFirestore());
   const virtualColumns = useMemo(
     () =>
-      pedidoVirtualColumns({
-        rows: integracaoRows,
-        byId: integracaoById,
-        status: integracaoStatus,
-      }),
-    [integracaoRows, integracaoById, integracaoStatus],
+      pedidoVirtualColumns(
+        {
+          rows: integracaoRows,
+          byId: integracaoById,
+          status: integracaoStatus,
+        },
+        direcao,
+      ),
+    [integracaoRows, integracaoById, integracaoStatus, direcao],
   );
   const vendedor = useVendedorPreset();
   const presetFilters = useMemo(
