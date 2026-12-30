@@ -95,7 +95,7 @@ inbound message → existing pipeline → control doc → queue processarTurnoIa
 **What we take from the MCP** (`apps/functions/src/mcp/`). Its tools cannot be called as they are: they run only for superusers, live in an app that `apps/whatsapp` cannot import, and `obter_produto` returns cost and supplier code. So the shared parts move to `packages/data/src/admin/catalogo`, and both sides use the same code:
 - identifier search (`catalogSearch.ts`): SKU, GTIN, name prefix, marketplace id. Its name search is case-sensitive and prefix-only, so "tem camiseta preta?" needs the text search added on top;
 - product family, size-chart and photo readers;
-- the `Tool` format (description, Zod schema, kind, `run`) and its JSON Schema conversion from `http.ts`;
+- not its `Tool` format: that one runs inside a transaction and carries permissions. The attendant's tools use `ferramentaIa` (`packages/ai/src/admin/agente.ts`, step 3), which has the same description + Zod schema and builds the JSON Schema the same way;
 - the distributed limiter `consumeBudget` (`auth.ts`), for the per-customer limits;
 - the review rules in `review.ts` (compare with what the person saw, re-check at approval, conflict), for the pedido.
 
@@ -249,6 +249,7 @@ The repository is public: real chats, playbooks and prompts stay in Firestore or
 | 13 | Metrics and weekly review | `apps/web` | |
 
 **Technical traps**
+- The maximum answer size covers what the model **thinks** as well as what it writes, and an answer cut there is never used (the turn goes to a person). Models that think by default need more room or a lower thinking level: step 5a offers both, step 7 measures them.
 - Text search needs `@google-cloud/firestore` external in `apps/whatsapp/functions/build.mjs`, in both manifests, plus `pnpm functions:lock`. If bundled, queries are misread or the codebase stops loading.
 - The `melhor-envio` routes accept only user tokens. The internal route copies the Google service-token pattern in `apps/mercado-livre/app/api/internal/mcp/preflight/route.ts`.
 - Step 2 must be in production before step 6, or the function can start without its indexes.
