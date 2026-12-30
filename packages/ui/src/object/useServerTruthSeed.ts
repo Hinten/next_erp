@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 
 export interface ServerTruthSeedArgs {
   /** Record id of the current snapshot; `undefined` while nothing is loaded. */
@@ -64,7 +64,13 @@ export function useServerTruthSeed({ id, fromCache, isDirty, onSeed }: ServerTru
   /** Last id corrected from server truth — so the correction happens once. */
   const serverSeededId = useRef<string | undefined>(undefined);
 
-  useEffect(() => {
+  // ⚠️ A LAYOUT effect, because `isDirty` is the value this render captured. A
+  // passive effect runs some time after the commit, and an edit made in between
+  // is already in the form while this closure still says `isDirty: false` — so
+  // `onSeed` reset the form and silently dropped it. That is how the pedido
+  // editor answered "Nenhuma alteração para salvar" to an operator who had just
+  // picked a new estado. Inside the commit no event can run in between.
+  useLayoutEffect(() => {
     if (id === undefined) return;
     const serverTruth = fromCache === false;
     const firstPaint = seededId.current !== id;

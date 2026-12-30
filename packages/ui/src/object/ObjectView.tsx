@@ -1360,8 +1360,8 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
    * so on a dirty form `server` coexists with the operator's own unsaved value. That
    * is correct, and it is why this must not be read as "converged".
    *
-   * ⚠️ It also leads the inputs by one paint: this flips during render, while
-   * `form.reset` runs in the effect that follows. A reader must therefore poll for
+   * ⚠️ It also leads the inputs by one render: this flips during render, while
+   * `form.reset` runs in the layout effect that follows. A reader must therefore poll for
    * the value it expects, never take one synchronous reading the moment it turns
    * `server`.
    */

@@ -1,5 +1,7 @@
+import { useLayoutEffect } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { render } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
+import { useForm } from 'react-hook-form';
 import { useServerTruthSeed, type ServerTruthSeedArgs } from './useServerTruthSeed';
 
 /**
@@ -129,5 +131,37 @@ describe('useServerTruthSeed', () => {
     // The form goes dirty WITHOUT a new snapshot — no re-seed may fire.
     rerender(<Harness id="p1" fromCache={true} isDirty={true} onSeed={onSeed} />);
     expect(onSeed).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * A real RHF form whose operator edits the field at the first instant they
+ * possibly could: after the server snapshot commits, before React runs that
+ * render's passive effects. The layout effect stands in for the click event —
+ * it occupies exactly that slot, without depending on timing.
+ */
+function EdicaoNoCommitDoServidor({ fromCache }: { fromCache: boolean }) {
+  const form = useForm({ defaultValues: { estado: 'finalizado' } });
+  useServerTruthSeed({
+    id: 'p1',
+    fromCache,
+    isDirty: form.formState.isDirty,
+    onSeed: () => form.reset({ estado: 'finalizado' }),
+  });
+  useLayoutEffect(() => {
+    if (!fromCache) form.setValue('estado', 'cancelado', { shouldDirty: true });
+  }, [fromCache, form]);
+  return <output>{`${form.watch('estado')} dirty=${String(form.formState.isDirty)}`}</output>;
+}
+
+describe('useServerTruthSeed — edit racing the server snapshot', () => {
+  it('keeps an edit made right after the server snapshot commits', () => {
+    // The pedido editor lost an operator's "Cancelado" this way: the correction
+    // ran from a passive effect still holding the pre-click `isDirty: false`, so
+    // `form.reset` wiped the edit and the save said "Nenhuma alteração".
+    const { rerender } = render(<EdicaoNoCommitDoServidor fromCache />);
+    expect(screen.getByRole('status').textContent).toBe('finalizado dirty=false');
+    rerender(<EdicaoNoCommitDoServidor fromCache={false} />);
+    expect(screen.getByRole('status').textContent).toBe('cancelado dirty=true');
   });
 });
