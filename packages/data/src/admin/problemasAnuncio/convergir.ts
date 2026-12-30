@@ -47,11 +47,12 @@ export function linksAVerificar(
   if (de && para && de.anuncioId === para.anuncioId && de.conta === para.conta) {
     return valuesEqual(de.leitura, para.leitura) ? [] : [para];
   }
-  // Linked, unlinked or re-pointed: only a problem opens a row, and a listing
-  // that was healthy has none to close.
+  // Linked, unlinked or re-pointed. The new side asks even when healthy: another
+  // link may have opened the row of the listing this one now speaks for. The old
+  // side does not, because a listing that was healthy has no row to close.
   const alvos: LinkAVerificar[] = [];
   if (de && de.leitura.tipo !== 'saudavel') alvos.push(de);
-  if (para?.leitura.tipo === 'problema') alvos.push(para);
+  if (para && para.leitura.tipo !== 'nao-lido') alvos.push(para);
   return alvos;
 }
 
