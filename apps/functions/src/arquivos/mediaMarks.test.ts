@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { collectMediaArquivoIds } from './mediaMarks';
 
 // Pure unit suite — the arquivo-id collection the trigger diffs. The mark/unmark
-// I/O lives in onProdutoMediaChanged.storage.test.ts (emulator).
+// I/O lives in mediaMarks.storage.test.ts (emulator).
 describe('collectMediaArquivoIds', () => {
   it('collects the arquivo ids of fotos + videos + anexos arquivoOuterRefs', () => {
     const ids = collectMediaArquivoIds({

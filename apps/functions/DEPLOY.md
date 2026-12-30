@@ -466,3 +466,52 @@ in this codebase ships. Delete the function by hand **BEFORE the push to
   gcloud tasks queues delete recalcularDimensoesKit \
     --location <FUNCTIONS_REGION> --project <project-id>
   ```
+
+- **`onProdutoMediaChanged`** (2026-12). The trigger that marked a product's
+  removed photos, videos and attachments for deletion. `onProdutoChanged` now runs
+  the same step (`reconcileProdutoMediaMarks`), so a product save starts one
+  function less. On 2026-12-29 a bulk price recalculation started the old
+  function 102,216 times, and none of those runs had anything to do.
+
+  ⚠️ **Ordering prerequisite: the step inside `onProdutoChanged` must be live
+  first.** It shipped in its own change, before this removal. Check it in
+  production before the delete: remove one photo from a test product and save.
+  Its `arquivos` document gets `markedForDeletionAt`, and the
+  `onProdutoChanged` log (not the old function's) shows a `reconcileMediaMarks:`
+  line ending in `(removed 1, added 0)`. Its count may be `0 marked`: both
+  functions are live here, and the old one may have marked first. Add the photo
+  back and save: the mark clears, and the log shows `(removed 0, added 1)`.
+
+  In this order:
+
+  1. Merge the removal. **Do not push it to `production` yet.**
+  2. Delete the old function, with no CI deploy of this codebase running:
+
+     ```bash
+     firebase functions:delete onProdutoMediaChanged \
+       --region <FUNCTIONS_REGION> --project <project-id> --force
+     ```
+
+     `<FUNCTIONS_REGION>` is the region `firebase functions:list` shows for it.
+
+  3. Check it is gone. This prints no rows:
+
+     ```bash
+     gcloud functions list --project <project-id> \
+       --filter="name~onProdutoMediaChanged"
+     ```
+
+  4. Push to `production`. The deploy of this codebase passes.
+
+  If a step is skipped:
+
+  | Mistake                                                             | What happens                                                                                                                                                   | Fix                                                                   |
+  | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+  | Push without the delete                                             | The deploy of this codebase fails and nothing in it ships; a `functions-deploy-red` issue opens. Photo marking keeps working, because both functions are live. | Run the delete, then "Re-run failed jobs" on that run, or push again. |
+  | Delete before the step in `onProdutoChanged` is live                | Nothing marks removed photos until that deploy. No file is lost: the 48-hour unreferenced sweep collects them later.                                           | Deploy the commit that carries the step.                              |
+  | Delete, then a deploy from a commit that still exports the function | The deploy creates it again.                                                                                                                                   | Delete again, right before the push of the removal.                   |
+  | The push also carries an urgent change to this codebase             | That change does not ship either until the delete is done.                                                                                                     | Keep the removal in a push of its own.                                |
+
+  Staging hand deploys pass `--force` and delete it themselves. To roll back,
+  revert the removal and push: the deploy creates the function again, and both
+  run and agree (the second one finds the mark already there and writes nothing).

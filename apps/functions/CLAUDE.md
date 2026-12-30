@@ -49,12 +49,12 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   metadata. ⚠️ Like every Firestore access here, the trigger targets the **named
   `default`** database (`database: FIREBASE_DATABASE_ID ?? 'default'`) — see
   gotcha #8; a trigger that omits `database` binds to `(default)` and never fires.
-- **`onProdutoMediaChanged`** (`onDocumentUpdated('produtos/{id}')`) — the eager
-  produto-**edit** reaper (sibling of the planned produto-**delete** #136). ⚠️ **Being
-  retired:** `onProdutoChanged` now runs the same step (`reconcileProdutoMediaMarks`,
-  which decides from the STORED produto because that trigger retries), so a produto
-  save starts one function less; this one goes once that is checked in production, and
-  removing it needs a manual `functions:delete` before the push. Diffs the
+- **The media step of `onProdutoChanged`** (`reconcileProdutoMediaMarks`, update events
+  only) — the eager produto-**edit** reaper (sibling of the planned produto-**delete**
+  #136). It was a function of its own, `onProdutoMediaChanged`, until a produto save
+  was made to start one function less (2026-12; `DEPLOY.md`, "Removed functions").
+  The event says WHICH arquivos a write touched; the STORED produto decides what to do
+  with each, because that trigger retries and an event can arrive late. Diffs the
   edit's `before`/`after` `fotos` + `videos` + `anexos` arrays by **arquivo id**
   (`arquivoIdDaRefDeMidia`, so `arquivos/<id>` ≡ `documents/arquivos/<id>`); a ref
   that disappeared → stamp `markedForDeletionAt: now` on that `arquivos` doc; a re-added ref
@@ -81,7 +81,7 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   window **in the query**. **Marked sweep** (`sweepMarkedForDeletion`, runs first —
   cheapest): `arquivos where markedForDeletionAt<cutoff orderBy markedForDeletionAt asc`
   (single-field index `arquivos(markedForDeletionAt)`, short grace
-  `ARQUIVO_MARKED_GRACE_HOURS` default 1h) — deletes what `onProdutoMediaChanged`
+  `ARQUIVO_MARKED_GRACE_HOURS` default 1h) — deletes what `onProdutoChanged`'s media step
   flagged, re-verifying owner refs with `resolveReferencedArquivoIds` and mensagem refs
   with indexed canonical-mensagem and pending-contact collection-group queries (a live
   ref clears the mark instead). Plain

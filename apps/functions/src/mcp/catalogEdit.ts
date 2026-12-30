@@ -401,7 +401,7 @@ async function editar(ctx: ToolContext, input: Input): Promise<ToolResult> {
         (r) => r.confirmations,
         (area, r) => (area === 'precos' ? lista(r) : ''),
       ),
-      // `onProdutoMediaChanged` deletes the file of a video or attachment that leaves the
+      // `onProdutoChanged`'s media step marks for deletion the file of a video or attachment that leaves the
       // product. Photos are archived instead.
       ...removidos.map(
         (area) =>
