@@ -29,12 +29,35 @@ import { consoleApi, errorMessage } from '@/lib/erp-mcp/console';
 import { AdminClientHttpError, AdminClientNetworkError } from '@/lib/firebase/callable';
 import { optionName, useGrupos } from './variationNames';
 
+/** One per instance of `erpMcpConsole`, which decodes one photo at a time (`mcp/http.ts`). */
+const MAX_PHOTO_CALLS = 3;
+let running = 0;
+const waiting: (() => void)[] = [];
+/**
+ * Runs `call` when one of the slots is free. A proposal may show 60 photos, and asking
+ * for all of them at once makes the server refuse the ones it cannot start in time. A photo
+ * nobody waits for any more (`signal`) is never asked for.
+ */
+async function inTurn<T>(call: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  if (running < MAX_PHOTO_CALLS) running++;
+  else await new Promise<void>((resolve) => waiting.push(resolve));
+  try {
+    signal.throwIfAborted();
+    return await call();
+  } finally {
+    // The slot passes straight to the next in line.
+    const next = waiting.shift();
+    if (next) next();
+    else running--;
+  }
+}
+
 /** A staged photo's bytes, shared by its thumbnail and the viewer. `null` reads nothing. */
 function usePrivatePhoto(id: string | null) {
   const { user } = useAuth();
   const { data, isError } = useQuery({
     queryKey: ['erpMcp', user?.uid, 'photo', id],
-    queryFn: () => consoleApi.photo(id!),
+    queryFn: ({ signal }) => inTurn(() => consoleApi.photo(id!), signal),
     enabled: Boolean(user) && id !== null,
     retry: false,
     // The bytes behind an uploadId never change: zooming must not fetch them again.

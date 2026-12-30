@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
 import { medidasPadraoOmitidas, type McpEdicaoArea } from '@delfrance/schemas';
+import { PHOTOS_PER_CALL } from './photos';
 import type { Tool } from './types';
 
 /**
@@ -488,7 +489,8 @@ Uma recusa lista todos os problemas encontrados: corrija todos antes de repetir.
 - Envie somente os campos que mudam.
 
 ## Fotos, vídeos e anexos
-- Para enviar arquivos do seu computador, chame preparar_envios com todos eles e rode o comando curl devolvido, uma vez por arquivo, um de cada vez. Cada ticket serve para um arquivo e vale 10 minutos. Não passe fotos em base64.
+- Para enviar arquivos do seu computador, chame preparar_envios com todos eles e rode o comando curl devolvido, uma vez por arquivo, um de cada vez. Cada ticket serve para um arquivo e vale 10 minutos. Com mais de 30 arquivos, chame de novo para os próximos. Não passe fotos em base64.
+- Uma proposta aceita até ${PHOTOS_PER_CALL} fotos novas. Envie as fotos de todas as cores na mesma proposta, cada uma com a sua variação: não faça uma proposta por cor.
 - Sem acesso à rede ou ao terminal? Peça ao operador a permissão de rede ou que envie as fotos no ERP, em Revisões de produtos > Enviar fotos, e cole os códigos. No ChatGPT, use enviar_foto e enviar_arquivo com o arquivo anexado.
 - Antes de enviar, não há como ligar uma foto a uma variação: guarde qual uploadId é de qual opção e informe em variacao.
 - Produto novo: envie primeiro todas as fotos, vídeos e anexos. Depois faça um único propor_produto com tudo: dados, variações, fotos, videos e anexos. Uma aprovação cria o produto com a mídia.
