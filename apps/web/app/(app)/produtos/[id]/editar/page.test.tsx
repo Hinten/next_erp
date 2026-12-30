@@ -938,6 +938,16 @@ describe('produtos/[id]/editar — text typed in the Loja Integrada tab and not 
     await expect(terminarSalvar()).resolves.toBeUndefined();
   });
 
+  it('a stopped save leaves the page as it was, the assistant’s marks included', async () => {
+    renderAba('lojaIntegrada');
+    reportar(true);
+    const antes = capturado();
+    await act(async () => {
+      await terminarSalvar().catch(() => undefined);
+    });
+    expect(capturado()).toBe(antes);
+  });
+
   it('the stop comes after every write of the save', async () => {
     let terminarMl: () => void = () => undefined;
     const flushMl = vi.fn(() => new Promise<void>((pronto) => (terminarMl = pronto)));

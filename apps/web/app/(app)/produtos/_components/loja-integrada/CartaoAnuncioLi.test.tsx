@@ -14,6 +14,7 @@ import {
   ESTADO_ANUNCIO_LI,
   type FichaAnuncioLi,
   type LinhaAnuncioStatusLi,
+  MAX_DESCRICAO_FICHA_LI,
   mensagemAnuncioLi,
   MENSAGEM_INICIO_ANUNCIO_LI,
   MODO_LI,
@@ -1479,6 +1480,24 @@ describe('the ficha', () => {
     expect(within(ficha()).queryByText(/fica como está na loja/)).toBeNull();
   });
 
+  it('a link with a problem: a product is there, so no field speaks of a new one', async () => {
+    await abrir({ vinculos: [vinculoComProblemaLi(PAI_LI)], primeiraTerminada: false });
+    expect(within(ficha()).getAllByText('Vazio: fica como está na loja.')).toHaveLength(2);
+    expect(within(ficha()).getAllByText('Sem resposta: fica como está na loja.')).toHaveLength(2);
+    expect(within(ficha()).queryByText('O produto é usado?')).toBeNull();
+  });
+
+  it('a new product, «Produto em destaque» with no answer: the first click marks it', async () => {
+    await abrir(NOVO);
+    fireEvent.click(caixa(DESTAQUE));
+    expect([caixa(DESTAQUE).checked, caixa(DESTAQUE).indeterminate]).toEqual([true, false]);
+  });
+
+  it('no longer text than the contract takes can be typed', async () => {
+    await abrir(SALVA);
+    expect(descricao().maxLength).toBe(MAX_DESCRICAO_FICHA_LI);
+  });
+
   it.each([DESTAQUE, USADO])('«%s» with no answer: the first click marks it', async (nome) => {
     await abrir();
     fireEvent.click(caixa(nome));
@@ -1512,6 +1531,14 @@ describe('the ficha', () => {
     [
       'never saved here, with values',
       { ficha: { ...FICHA, categorias: null }, fichaEm: null },
+      'Ficha nesta lojaEstes valores vieram da loja ou do cadastro do ERP. Confira antes de enviar.',
+    ],
+    [
+      'never saved here, and its one value is a "no"',
+      {
+        ficha: { categorias: null, marca: null, destaque: null, usado: false, descricao: null },
+        fichaEm: null,
+      },
       'Ficha nesta lojaEstes valores vieram da loja ou do cadastro do ERP. Confira antes de enviar.',
     ],
     ['never saved, and empty', {}, 'Ficha nesta loja'],
@@ -1554,6 +1581,44 @@ describe('the ficha', () => {
       destaque: true,
       usado: true,
     });
+  });
+
+  it('two changes in one frame are both kept', async () => {
+    await abrir(SALVA);
+    // No paint between them: the second one must start from the first.
+    act(() => {
+      caixa(DESTAQUE).click();
+      caixa(USADO).click();
+    });
+    expect([DESTAQUE, USADO].map((nome) => caixa(nome).checked)).toEqual([true, true]);
+  });
+
+  it('a pause that started leaves the typed text and the choice for the next Enviar', async () => {
+    await abrir({ ...SALVA, primeiraTerminada: false });
+    digitar('Outro texto.');
+    fireEvent.click(caixa(MOSTRAR));
+    mudarStatusAnuncio.mockResolvedValue(linha());
+    fireEvent.click((await pedirPausa()).confirmar);
+    await waitFor(() => expect(desligado('Atualizar')).toBe(false));
+    expect(mudarStatusAnuncio).toHaveBeenCalledTimes(1);
+    expect(descricao().value).toBe('Outro texto.');
+    expect(temBotao(DESFAZER)).toBe(true);
+    expect(caixa(MOSTRAR).checked).toBe(false);
+  });
+
+  it('an unlink that worked leaves the typed text', async () => {
+    h.bits = new Set([PERM.integracao.write, PERM.produto.delete]);
+    await abrir(SALVA);
+    digitar('Outro texto.');
+    fireEvent.click(botao('Desvincular produto'));
+    const dialogo = await screen.findByRole('dialog', { name: 'Desvincular da Loja Integrada?' });
+    anuncio.mockResolvedValue(cartao({ ...SALVA, ...NOVO }));
+    desvincularAnuncio.mockResolvedValue({ apagados: 2 });
+    fireEvent.click(within(dialogo).getByRole('button', { name: 'Desvincular produto' }));
+    await waitFor(() => expect(resultado().textContent).toContain('Produto desvinculado.'));
+    await waitFor(() => expect(desligado('Atualizar')).toBe(false));
+    expect(descricao().value).toBe('Outro texto.');
+    expect(temBotao(DESFAZER)).toBe(true);
   });
 
   it('which description goes follows what is typed', async () => {
@@ -1719,6 +1784,12 @@ describe('beside the Enviar', () => {
       'only a variation is linked: it has a price to protect',
       { vinculos: [semVinculoLi(PAI_LI), vinculadoLi(FILHO_LI, 501)] },
       { [BAIXAR]: false },
+    ],
+    ['paused, and the first send showed it once', { pausado: true }, { [BAIXAR]: false }],
+    [
+      'the one link has a problem: no price of ours is known to be there',
+      { vinculos: [vinculoComProblemaLi(PAI_LI)], primeiraTerminada: false },
+      { [MOSTRAR]: true },
     ],
     // A 202 sets them back, so a box still on screen would deny what was just asked for.
     ['a job runs', { ...rodando(enviar), primeiraTerminada: false }, {}],
@@ -1912,6 +1983,40 @@ describe('Enviar', () => {
     expect(corpoEnviado()?.opcoes).toEqual({ mostrar: false, baixarPreco: false });
   });
 
+  it('«Mostrar» as a person left it stays, whether or not the ERP paused the product', async () => {
+    const naoMostrado = { ...SALVA, primeiraTerminada: false };
+    await abrir({ ...naoMostrado, pausado: true });
+    fireEvent.click(caixa(MOSTRAR));
+    expect(caixa(MOSTRAR).checked).toBe(true);
+    await clicarEnviar(recusa());
+    expect(corpoEnviado()?.opcoes.mostrar).toBe(true);
+
+    await atualizar(cartao(naoMostrado));
+    fireEvent.click(caixa(MOSTRAR));
+    fireEvent.click(caixa(MOSTRAR));
+    await atualizar(cartao({ ...naoMostrado, pausado: true }));
+    expect(caixa(MOSTRAR).checked).toBe(true);
+  });
+
+  it('«Permitir baixar preços» stays through a read, and goes with its box', async () => {
+    await abrir(SALVA);
+    fireEvent.click(caixa(BAIXAR));
+    await atualizar(cartao(SALVA));
+    expect(caixa(BAIXAR).checked).toBe(true);
+    await atualizar(cartao({ ...SALVA, ...NOVO }));
+    expect(temCaixa(BAIXAR)).toBe(false);
+    await clicarEnviar(recusa());
+    expect(corpoEnviado()?.opcoes.baixarPreco).toBe(false);
+  });
+
+  it('a started send whose read fails says when it started', async () => {
+    await abrir(SALVA);
+    cairLeitura();
+    // 2024-03-14T13:42Z: 10:42 in São Paulo.
+    await clicarEnviar(iniciado(Date.UTC(2024, 2, 14, 13, 42)));
+    expect(screen.getByText('Última atualização: 14/03 10:42')).toBeDefined();
+  });
+
   it('waits for the produto’s own form, and only for it: the pause does not', async () => {
     await abrir();
     const nome = screen.getByRole('textbox', { name: 'Nome do produto' });
@@ -1958,6 +2063,33 @@ describe('the end of an Enviar', () => {
     await clicarEnviar(recusa());
     expect(corpoEnviado()?.fichaVistaEm).toBe(1_500);
     expect(corpoEnviado()?.opcoes.mostrar).toBe(false);
+  });
+
+  it('the card’s only sentence is the one of the click: no empty box over it', async () => {
+    await abrir(SALVA);
+    const fim = { codigo: 'c', codigoDe: enviar, mensagem: 'Frase da recusa.' };
+    anuncio.mockResolvedValue(
+      cartao({
+        ...SALVA,
+        ...fim,
+        estado: erro,
+        acao: enviar,
+        problemas: [{ produtoId: null, codigo: 'c', mensagem: 'Frase da recusa.' }],
+      }),
+    );
+    await clicarEnviar(recusa({ fichaEm: 1_000 }, CODIGO_ERRO_LI.anuncioNaoIniciado, 503));
+    expect(screen.getAllByRole('alert').map((a) => a.textContent)).toEqual(['Frase da recusa.']);
+  });
+
+  it.each<[string, Error]>([
+    ['refused and saved', recusa({ fichaEm: 1_500 })],
+    ['refused before the save', recusa()],
+    ['the stored card had changed', fichaVelha()],
+  ])('nothing was created, so the word about a SKU still holds: %s', async (_caso, falha) => {
+    await abrir({ ...NOVO, ...SALVA, skuIncerto: 'SKU-A' });
+    fireEvent.click(caixa(PROCUREI));
+    await clicarEnviar(falha);
+    expect(caixa(PROCUREI).checked).toBe(true);
   });
 
   it('refused for two reasons: both are listed', async () => {
@@ -2213,6 +2345,25 @@ describe('the stored card changed under what was typed', () => {
     expect(descricao().value).toBe('Texto de outra pessoa.');
     expect(temBotao(DESFAZER)).toBe(false);
     expect(desligado('Enviar')).toBe(false);
+  });
+
+  it('the two values nobody types here are the stored ones, also under a conflict', async () => {
+    await abrir(SALVA);
+    digitar('Outro texto.');
+    await atualizar(cartao({ ...MUDOU, ficha: { ...DELES, categorias: [3, 4] } }));
+    expect(quadro()).not.toBeNull();
+    expect(within(ficha()).getByText('Categoria guardada: 3 > 4')).toBeDefined();
+    expect(within(ficha()).getByText('Marca guardada: 7')).toBeDefined();
+  });
+
+  it.each([FICAR, USAR])('while a job runs the choice can be made: %s', async (nome) => {
+    await abrir(SALVA);
+    digitar('Outro texto.');
+    await atualizar(cartao({ ...MUDOU, ...rodando(pausar) }));
+    expect(quadro()).not.toBeNull();
+    expect(desligado(nome)).toBe(false);
+    fireEvent.click(botao(nome));
+    expect(quadro()).toBeNull();
   });
 
   it('nothing typed: the card on screen is theirs, and the person looks at it first', async () => {

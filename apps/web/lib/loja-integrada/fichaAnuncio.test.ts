@@ -12,6 +12,7 @@ import {
   semVinculoLi as semLink,
   PAI_LI as PAI,
   vinculadoLi as ligado,
+  vinculoComProblemaLi as quebrado,
 } from '@/lib/testing/respostaAnuncioLiFalsa';
 
 import {
@@ -409,6 +410,12 @@ describe('resumoDaDescricaoLi', () => {
       { vinculos: NOVO, tabela: SEM_TABELA },
       null,
       'Sem texto no ERP e nesta ficha: o produto vai sem descrição.',
+    ],
+    [
+      'no text, and a link with a problem: a product is there, and keeps its own',
+      { vinculos: [quebrado(PAI)], tabela: SEM_TABELA },
+      null,
+      'Sem texto no ERP e nesta ficha: a loja mantém a descrição que tem.',
     ],
     [
       'the chart cannot be read, linked, whatever text there is',

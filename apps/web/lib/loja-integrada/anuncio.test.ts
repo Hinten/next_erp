@@ -483,6 +483,13 @@ describe('situacaoDoCartaoLi', () => {
     ['linked by the import, never sent', {}, 'Vinculado', 'gray', EXISTE],
     ['only the card was saved', { estado: rascunho, acao: enviar }, 'Vinculado', 'gray', EXISTE],
     [
+      'linked by the import, in test: a send can be prepared there too',
+      { modo: MODO_LI.dryRun },
+      'Vinculado',
+      'gray',
+      EXISTE,
+    ],
+    [
       'linked by the import with the valve closed: no send to prepare',
       { modo: MODO_LI.off },
       'Vinculado',
@@ -672,6 +679,18 @@ describe('the buttons', () => {
       null,
     ],
     ['new, and it is used', { vinculos: NENHUM }, { usado: true }, null],
+    [
+      'only a variation is linked, and nobody said whether it is used: the product would be new',
+      { vinculos: [semLink(PAI), ligado(FILHO, 501)] },
+      { usado: null },
+      RESPONDA,
+    ],
+    [
+      'a link with a problem, and nobody said whether it is used: there is a product already',
+      { vinculos: [quebrado(PAI)] },
+      { usado: null },
+      null,
+    ],
     [
       'a link with a problem is the backend’s to judge, item by item',
       { vinculos: [quebrado(PAI)] },
