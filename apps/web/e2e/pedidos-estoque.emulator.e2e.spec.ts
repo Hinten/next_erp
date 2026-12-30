@@ -20,7 +20,9 @@ import { warmRoutes } from './helpers/warmup';
  * Emulator-only (`e2e-emulator.yml`): the trigger is served locally from
  * `firebase.e2e.json`'s functions codebase. NOTE: in the emulator, Admin SDK
  * seed writes ALSO fire the trigger — the fixture pedido is seeded at
- * `iniciado` (a no-effect estado), which doubles as the function warm-up.
+ * `iniciado`, a no-effect estado. That seed does NOT warm the function in time:
+ * the emulator delivers events one by one, so `global-setup.ts` starts every
+ * trigger beforehand (`_helpers/warm-firestore-triggers.ts`).
  */
 
 const prefix = e2ePrefix('ped-estoque');

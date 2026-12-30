@@ -2209,7 +2209,7 @@ export async function seedPedidoFixtures(
  *
  * The pedido is seeded at `estado: 'iniciado'` ON PURPOSE: in the emulator,
  * Admin SDK writes ALSO fire `onPedidoEstoqueSync`, and `iniciado` has no stock
- * effect — the seed write just warms the function. `operacaoPedidoOuterRef`
+ * effect. `operacaoPedidoOuterRef`
  * stays null so the sync exercises the integração-default resolution path. The
  * item carries every field the pedido editor's Zod converter requires
  * (`precoDeVenda` has no default), since the spec opens the real editor.
