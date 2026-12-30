@@ -122,6 +122,20 @@ describe('a proposal that replaces an attachment', () => {
       'https://arquivos.example.test/novo',
     );
   });
+  it('opens a file of a new product only until it is applied: the staged copy expires', () => {
+    const created: Proposal = {
+      ...replace,
+      tool: 'propor_produto',
+      input: { nome: 'Camiseta Juvenil', anexos: [{ uploadId }] },
+      preview: { produtoId: product, antes: null, depois: {}, anexos: replace.preview.novos },
+    };
+    const { unmount } = mount({ ...created, status: 'review' });
+    expect(screen.getByRole('button', { name: 'Abrir ' + name })).toBeTruthy();
+    unmount();
+    mount({ ...created, status: 'applied' });
+    expect(screen.getByText(name)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Abrir ' + name })).toBeNull();
+  });
   it('does not link to an address that is not http', () => {
     mocks.arquivos = { [old]: { url: 'javascript:alert(1)' } };
     mount(replace);

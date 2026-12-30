@@ -180,10 +180,14 @@ function StagedViewer({ uploadId, name }: { uploadId: string; name: string }) {
   );
 }
 
-/** A file the proposal adds. Until approval only its owner can read it, through the console. */
+/**
+ * A file the proposal adds. Until approval only its owner can read it, through the console. A new
+ * product's preview never learns the file's catalogue id, so its applied row stays here without
+ * "Abrir": the staged copy expires in 7 days, and the file itself is in the product.
+ */
 function StagedFile({ row, kind, applied }: RowProps) {
   const [opened, setOpened] = useState(false);
-  const { uploadId } = row;
+  const uploadId = applied ? null : row.uploadId;
   const name = row.nome ?? ONE[kind] + ' novo sem nome';
   return (
     <FileRow row={row} applied={applied} name={name} detail={fileDetail(row.tipo, row.tamanho)}>
