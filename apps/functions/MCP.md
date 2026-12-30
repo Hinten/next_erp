@@ -203,6 +203,8 @@ one review and approves once.
 - Everything is read before anything is written, and all writes go in the approval's
   one transaction. A refused part refuses the call and names the part. A blocked part
   blocks the whole proposal until the operator takes it out on the review screen.
+- A variation created in the same proposal has no id yet, so `kit.variacoes` names it by
+  its options (`opcoes`). A simple product can become a kit with sizes in one approval.
 - Files are copied before the transaction, under the same lock as `organizar_fotos`.
 - The permissions are those of the parts sent (`Tool.inputPermissions`).
 - Removing a video or an attachment needs its own confirmation, because the file is

@@ -612,7 +612,7 @@ export const proporKit = catalogTool(
           // `propor_variacoes` refuses a produto that is already a kit.
           f.parent.data.ehKit
             ? 'Para um kit com variações, peça ao operador para criá-las no ERP e depois envie uma composição por variação.'
-            : 'Crie primeiro as variações com propor_variacoes e, depois da aprovação, envie uma composição por variação.',
+            : 'Crie as variações e envie uma composição por variação na mesma proposta: use propor_edicao_produto com novasVariacoes e kit.',
         )
       : null;
     const planned: {

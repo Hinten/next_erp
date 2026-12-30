@@ -182,7 +182,15 @@ const perTool: Record<string, string> = {
   'propor_edicao_produto:novasVariacoes':
     'Combinações a criar, como em propor_variacoes: liste também todas as opções já existentes. As novas nascem com o nome, o peso e as medidas que esta mesma proposta deixa no pai. Não vale para um produto que já é kit.',
   'propor_edicao_produto:kit':
-    'Composição completa do kit, como em propor_kit, com uma receita por variação.',
+    'Composição completa do kit, como em propor_kit, com uma receita por variação, inclusive as criadas em novasVariacoes.',
+  'propor_edicao_produto:kit.variacoes[].produtoId':
+    'ID de uma variação que já existe. Para uma variação criada em novasVariacoes, use opcoes.',
+  'propor_edicao_produto:kit.variacoes[].opcoes':
+    'A variação criada em novasVariacoes nesta mesma proposta, pelas opções que a formam: uma de cada grupo.',
+  'propor_edicao_produto:kit.variacoes[].opcoes[].grupoId':
+    'ID do grupo da opção, como em novasVariacoes.',
+  'propor_edicao_produto:kit.variacoes[].opcoes[].varianteId':
+    'ID da opção dentro do grupo, como em novasVariacoes.',
   'propor_edicao_produto:tabelaMedidas':
     'Tabela de medidas a associar, como em propor_vinculo_tabela. Precisa cobrir também as variações criadas em novasVariacoes.',
   'propor_edicao_produto:fotos':
@@ -377,6 +385,7 @@ Uma recusa lista todos os problemas encontrados: corrija todos antes de repetir.
 - Não crie uma proposta para cada parte: cada aprovação muda o cadastro, e as outras propostas do mesmo produto passam a conflict.
 - Cada parte aceita os mesmos campos da ferramenta que faz só aquilo (propor_alteracao_produto, propor_alteracao_variacoes, propor_variacoes, propor_kit, propor_vinculo_tabela, organizar_fotos, organizar_midia, propor_precos). Use essas ferramentas quando o pedido é só uma parte.
 - As partes são aplicadas em ordem fixa e cada uma considera as anteriores: um preço recalculado usa o custo novo, uma foto pode citar uma opção criada em novasVariacoes, e um kit criado aqui não aceita custo, peso nem medidas em alteracoes.
+- Para transformar um produto em kit com variações, envie novasVariacoes e kit juntos: em kit.variacoes, cite as variações novas pelas opções (opcoes) e as existentes pelo produtoId.
 - Para corrigir uma edição, envie a edição completa de novo, com substitui.
 - Já criou várias propostas para o mesmo produto? Una-as com juntar_propostas (2 a 10, com id e revision). Os dados vêm das propostas guardadas e campos diferentes são unidos sozinhos.
 - Se a resposta for criada: false, nada mudou. Para cada item de conflitos, compare as opções (proposta null é o valor atual do cadastro), decida pelo pedido do operador e pelas fontes, e repita a chamada com o valor em ajustes ou o campo em descartar. Só pergunte ao operador quando as fontes não resolverem.
