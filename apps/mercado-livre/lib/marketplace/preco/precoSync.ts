@@ -1126,6 +1126,16 @@ export async function processPriceSyncJob(
       // final-attempt stamp (which reads the stored doc) sees them un-attempted.
       // (`failJob` and `pausePath` checkpoint on their own way out, which zeroes
       // the counter, so this never writes twice.)
+      //
+      // ⚠️ That holds only while this commit LANDS. `checkpoint()` zeroes the
+      // counter before it writes and a failed one is not tried again, so when
+      // the commit itself fails the stored doc still has the whole dispatch in
+      // `fila`. A retry replays those drafts as PRECO_ANTIGO_IGUAL. On the FINAL
+      // attempt nothing replays: `stampFalhaTerminal` reads that stored doc and
+      // the job ends `failed` with up to `precoItemsPerDispatch()` drafts whose
+      // price DID reach Mercado Livre reported as not attempted (before the
+      // per-dispatch checkpoint: at most one). Prices are right, and a new job
+      // reads them as already equal.
       if (itensPorGravar > 0) await checkpoint();
     }
 

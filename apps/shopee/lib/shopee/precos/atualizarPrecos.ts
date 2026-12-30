@@ -1427,6 +1427,16 @@ export async function processarEnvioPrecoShopee(
         // reads the stored document) sees them un-attempted. (A pause, a park
         // and `falharJob` checkpoint on their own way out, which zeroes the
         // counter, so this never writes twice.)
+        //
+        // ⚠️ That holds only while this commit LANDS. `checkpoint()` zeroes the
+        // counter before it writes and a failed one is not tried again, so when
+        // the commit itself fails the stored document still has the whole lote
+        // in `fila`. A retry replays those listings as `preco-igual`. On the
+        // FINAL attempt nothing replays: `carimbarFalha` reads that stored
+        // document, and the job ends `failed` with up to one lote of listings
+        // whose price DID reach Shopee reported as not attempted (before the
+        // per-lote checkpoint: at most one). Prices are right, and a new job
+        // reads them as already equal.
         if (itensPorGravar > 0) await checkpoint();
       }
     }

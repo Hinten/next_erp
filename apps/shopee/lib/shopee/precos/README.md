@@ -807,7 +807,11 @@ batch rewrites two that grow, so one per listing cost ~230 write units each
 timeout, out of memory) therefore replays AT MOST ONE LOTE: each landed send is
 read back by the sender's skip-if-equal as `pulado preco-igual`, so the price is
 right and the report under-reports up to one lote's row sets per crash
-(register 147); a skip replays onto the same row keys. It is a batch and not a transaction, and it never writes
+(register 147); a skip replays onto the same row keys. ⚠️ A replay needs another
+attempt: when the lote's own commit fails on the FINAL attempt, the terminal
+stamp reads the stored document, whose `fila` still holds the lote, and the job
+ends `failed` with up to one lote of landed sends reported as not attempted (a
+new job reads them as `preco-igual`). It is a batch and not a transaction, and it never writes
 `status`, so it cannot clobber a terminal stamp. Its two report counters are
 TIER 0 (root `CLAUDE.md` rule 7): `relatorioLinhas` is
 `FieldValue.increment(<rows it adds>)` and `relatorioShards` is
