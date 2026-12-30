@@ -92,7 +92,11 @@ const FILHOS_DE_X = 6;
  * the subcollections the deployed triggers wrote.
  */
 const APAGAR_EM_PARALELO = 9;
-/** The cleanup hook's own limit, above the config's 120 s. */
+/**
+ * The cleanup hook's own limit, above the config's 120 s. ⚠️ It counts in the
+ * CI job's time budget (`timeout-minutes` of `ML staging Enterprise queries`,
+ * derived in vitest.staging.config.ts): raise it, or add a case, and re-check.
+ */
 const LIMITE_DA_LIMPEZA_MS = 240_000;
 
 const id = (i: number) => `${RUN}-${String(i).padStart(3, '0')}`;

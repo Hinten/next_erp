@@ -44,10 +44,13 @@ export default defineConfig({
     // dozen round trips per suite. Generous so "slow" never reads as "broken" —
     // and ⚠️ BOUNDED BY THE CI JOB: `ML staging Enterprise queries`
     // (ci-mercado-livre.yml) sets `timeout-minutes` to cover the SUM of these
-    // (2 cases × 60s + beforeAll 120s + afterAll 120s = 6 min) plus install, so
-    // a hung staging call times out HERE and `afterAll`'s cleanup still runs. A
-    // runner kill skips it, leaving rows on staging and a `cancelled` gate.
-    // Raise one of these, or add a case, and re-check that job's budget.
+    // plus install, so a hung staging call times out HERE and `afterAll`'s
+    // cleanup still runs. Two files today: the link audit (2 cases × 60s +
+    // beforeAll 120s + afterAll 120s = 6 min) and the price plan (3 cases × 60s
+    // + beforeAll 120s + its own afterAll limit of 240s = 9 min), 15 min in all.
+    // A runner kill skips the cleanup, leaving rows on staging and a
+    // `cancelled` gate. Raise one of these, add a case or a file, or give a
+    // hook its own limit, and re-check that job's budget.
     testTimeout: 60_000,
     hookTimeout: 120_000,
     // Suites share one staging project; serialise FILES so two of them never

@@ -620,17 +620,20 @@ jobs:
           (github.event_name != 'pull_request' ||
            github.event.pull_request.head.repo.fork == false) }}
     runs-on: ubuntu-latest
-    # ⚠️ No run of this job has been observed yet, so this is not an observed
-    # maximum — it is DERIVED from the suite's own worst case, which is a hard
-    # ceiling rather than a guess: vitest.staging.config.ts bounds every case at
-    # 60s and each hook at 120s, so the two plan cases and the two suite hooks
-    # have a combined ceiling of 6 minutes. A hung staging call must hit the VITEST
-    # timeout first, so `afterAll` still deletes the run's rows; a runner kill
-    # skips it, leaves documents on staging until a later run's 2h stale sweep,
-    # and turns the gate red as `cancelled`. Once a few runs exist, lower this to
-    # the observed maximum plus margin — never below that vitest sum. Adding a
-    # case or raising either vitest bound means re-checking this number.
-    timeout-minutes: 15
+    # ⚠️ DERIVED from the suites' own worst case, which is a hard ceiling rather
+    # than a guess: vitest.staging.config.ts bounds every case at 60s and each
+    # hook at 120s, and a suite may raise a hook's own limit. Two files today:
+    #   - auditoriaNaoEnumerados: 2 cases + 2 hooks              =  6 min
+    #   - precoPlan: 3 cases + beforeAll 120s + afterAll 240s    =  9 min
+    # A combined ceiling of 15 minutes, plus under a minute of checkout and
+    # install. A hung staging call must hit the VITEST timeout first, so
+    # `afterAll` still deletes the run's rows; a runner kill skips it, leaves
+    # documents on staging until a later run's 2h stale sweep, and turns the gate
+    # red as `cancelled`. Observed: about 2 minutes for the whole job (run
+    # 52800487950, 2026-12-30). Never lower this below the vitest sum plus
+    # setup. Adding a case, a file, or raising a vitest bound means re-checking
+    # this number.
+    timeout-minutes: 20
     permissions:
       contents: read
     env:
