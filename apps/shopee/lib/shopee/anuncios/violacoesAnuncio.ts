@@ -130,9 +130,8 @@ const linhaDeDetalheSchema = z.object({
  *
  * ⚠️ **The fold, and its scope.** A string that is EMPTY after trimming is an
  * ABSENCE — `''`, `'   '` and a missing key are the same fact, and they must be,
- * because `avisoAnuncio.ts` reads the first `violation_type` through `??` and a
- * `''` would render an empty phrase into the operator inbox where the module's
- * own fallback phrase belongs.
+ * because `problemaDoLinkShopee` reads `violation_type` through `??` and a `''`
+ * would become the row's code where our own fallback belongs.
  *
  * ⚠️ **Where it STOPS.** Any other string is copied VERBATIM and is never
  * trimmed: `'-'`, `'0'` and `' Spam '` are values. This is deliberately NOT
@@ -159,7 +158,7 @@ type KindViolacao = NonNullable<ShopeeViolacao['kind']>;
  * ⚠️ An object we can read NOTHING out of is **not** a discard: it is a row
  * Shopee sent, and it becomes a violação with every field `null`. That case is
  * reachable by construction (every member of `shopeeViolacaoSchema` is nullable)
- * and `avisoAnuncio.ts` carries a phrase for exactly it. Counting it as
+ * and `problemaDoLinkShopee` has a code for exactly it. Counting it as
  * "unreadable" would hide a real violation behind a diagnostic number.
  */
 function violacaoDeDetalhe(bruto: unknown, kind: KindViolacao): ShopeeViolacao | null {

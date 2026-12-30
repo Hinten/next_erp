@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { deleteApp, initializeApp } from 'firebase/app';
 import { initializeFirestore } from 'firebase/firestore';
 import {

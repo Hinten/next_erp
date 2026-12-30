@@ -36,16 +36,21 @@ export async function verifiedAccount(ctx: ToolContext, integracaoId: string, hi
 }
 
 const tooLarge = 'Família grande demais para uma revisão completa. Use a tela do produto.';
-/** A parent product and its variations, with nothing about any channel account. */
-export async function parentAndChildren(ctx: ToolContext, produtoId: string) {
-  const { tx, db } = ctx;
-  const parent = await tx.get(produtoCollection.docRef(db, {}, produtoId));
+/** A parent product alone: every channel's listing belongs to it, never to a variation. */
+export async function parentProduct(ctx: ToolContext, produtoId: string) {
+  const parent = await ctx.tx.get(produtoCollection.docRef(ctx.db, {}, produtoId));
   if (!parent.exists) throw new McpError(PRODUTO_INEXISTENTE);
   if (parent.get('paiId')) throw new McpError('Selecione o produto pai.');
   const produto = produtoCollection.parseRead(
     projetar(ctx, produtoId, parent.data()!),
     parent.ref.path,
   );
+  return { parent, produto };
+}
+/** A parent product and its variations, with nothing about any channel account. */
+export async function parentAndChildren(ctx: ToolContext, produtoId: string) {
+  const { tx, db } = ctx;
+  const { parent, produto } = await parentProduct(ctx, produtoId);
   const childDocs = await tx.get(
     produtoCollection.ref(db, {}).where('paiId', '==', produtoId).limit(101),
   );

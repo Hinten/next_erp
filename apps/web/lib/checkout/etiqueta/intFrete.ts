@@ -8,6 +8,7 @@ import {
 } from '@delfrance/schemas';
 
 import { dereferenceOuterRef } from '@/lib/data/dereferenceOuterRef';
+import { exigirAusencia } from '@/lib/data/lerDocConferido';
 
 import type { IntFreteResolvido } from './types';
 
@@ -99,7 +100,10 @@ export function decidirIntFrete(
 /**
  * Read the pedido's `int_frete` document (when its ref names one) and apply
  * {@link decidirIntFrete}. ONE `getDoc` at most, and none when the ref is
- * absent — so a caller's deadline around it bounds the same I/O it did before.
+ * absent — plus one server check when the document is not found and the block alone cannot answer,
+ * because `null` makes every caller say that the freight has no integration.
+ *
+ * @throws RegistroNaoConferidoError the server did not confirm that the document is gone
  */
 export async function resolverIntFrete(
   db: Firestore,
@@ -118,6 +122,7 @@ export async function resolverIntFrete(
     // A generic ref reads untyped data; `IntFrete` is the collection's shape,
     // cast exactly as the per-screen copies this replaces did.
     if (snap.exists()) doc = { id: snap.id, data: snap.data() as IntFrete };
+    else if (!ehTipoDeMarketplace(frete.externalOptionIntegracao)) await exigirAusencia(ref);
   }
   return decidirIntFrete(doc, frete.externalOptionIntegracao);
 }

@@ -3280,10 +3280,23 @@ describe('rascunho.ts decide com o módulo do @delfrance/schemas, nunca com uma 
     // (the base's parse and the projection fix the key order), so a hand-rolled
     // serialising compare would pass every behavioural test here — and drift the
     // day either side changes. Only the raw text can say it is not there.
-    const fonte = readFileSync(fileURLToPath(new URL('./rascunho.ts', import.meta.url)), 'utf8');
+    // The edit's half is `decidirEdicaoShopee`, shared with the ERP's MCP server.
+    const rota = readFileSync(fileURLToPath(new URL('./rascunho.ts', import.meta.url)), 'utf8');
+    const decisao = readFileSync(
+      fileURLToPath(
+        new URL(
+          '../../../../../packages/schemas/src/produto/collection/shopeeEdicaoRascunho.ts',
+          import.meta.url,
+        ),
+      ),
+      'utf8',
+    );
+    const fonte = `${rota}\n${decisao}`;
 
     // ÂNCORA: the file read is the module, and it calls THE pair.
-    expect(fonte).toContain('export async function atualizarRascunhoShopee(');
+    expect(rota).toContain('export async function atualizarRascunhoShopee(');
+    expect(rota).toContain('decidirEdicaoShopee(');
+    expect(rota).toContain('decidirCriacaoShopee(');
     expect(fonte).toContain('mesmoValorDoRascunhoShopee');
     expect(fonte).toContain('mesmoValorGravadoDoRascunhoShopee(');
     expect(fonte).toContain('camposDoRascunhoShopee(');

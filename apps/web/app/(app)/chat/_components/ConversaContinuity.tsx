@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Button, Loader, Stack, Textarea } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
+import { RecordAbsenceAlert } from '@delfrance/ui';
 import { useWhatsappClient } from '@/lib/whatsapp/client';
 import { getDraft, preserveAliasedDraft } from '@/lib/chat/draft';
 import { WHATSAPP_VINCULOS_QUERY } from '../_hooks/useWhatsappVinculos';
@@ -37,11 +38,13 @@ export function ConversaAliasRedirect({ conversaId }: { conversaId: string }) {
         <Loader size="xs" /> Localizando a conversa…
       </Alert>
     );
-  return (
-    <Alert color={query.error ? 'red' : 'yellow'} m="md">
-      {query.error?.message ?? 'Conversa não encontrada.'}
-    </Alert>
-  );
+  if (query.error)
+    return (
+      <Alert color="red" m="md">
+        {query.error.message}
+      </Alert>
+    );
+  return <RecordAbsenceAlert presence="missing" missing="Conversa não encontrada." />;
 }
 
 /** Recover retained inbound messages and local drafts without overwriting either. */

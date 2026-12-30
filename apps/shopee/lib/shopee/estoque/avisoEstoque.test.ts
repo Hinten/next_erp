@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 // ⚠️ The REAL `escreverAviso` / `resolverAviso` over the shared fake Firestore,
 // never a mock of them: the property under test is the PLANO this producer hands
 // over — which fields it states, which it deliberately OMITS — and a mocked
-// writer cannot show that. Same argument as `anuncios/avisoAnuncio.test.ts`.
+// writer cannot show that.
 import { FakeDb, asDb, increment } from '../testing/fakeDb';
 import {
   RESOLUCAO_ESTOQUE_DENTRO_DO_DISPONIVEL,

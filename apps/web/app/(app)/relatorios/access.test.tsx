@@ -17,6 +17,9 @@ const auth = vi.hoisted(() => ({
   recentOrders: vi.fn(),
 }));
 
+vi.mock('@/lib/problemasAnuncio/useContagemProblemas', () => ({
+  useContagemProblemas: () => null,
+}));
 vi.mock('next/navigation', () => ({
   usePathname: () => auth.pathname,
   useRouter: () => ({ replace: auth.replace }),

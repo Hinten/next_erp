@@ -5,6 +5,8 @@ import type { EtiquetaProviderUi } from './etiqueta/types';
 // Hoisted mocks (vi.mock factories can't close over normal consts).
 const h = vi.hoisted(() => ({
   getDoc: vi.fn(),
+  /** Whether the SERVER holds the document, asked directly when it looks missing. */
+  existe: false,
   docRef: vi.fn((_db: unknown, _ctx: unknown, id: string) => ({ __pedidoRef: id })),
   dereferenceOuterRef: vi.fn(),
   emitirOuImprimirEtiqueta: vi.fn(),
@@ -12,7 +14,12 @@ const h = vi.hoisted(() => ({
   printDanfeForCheckout: vi.fn(),
 }));
 
-vi.mock('firebase/firestore', () => ({ getDoc: h.getDoc }));
+vi.mock('firebase/firestore', () => ({
+  getDoc: h.getDoc,
+  waitForPendingWrites: () => Promise.resolve(),
+  runTransaction: (_db: unknown, fn: (tx: unknown) => Promise<unknown>) =>
+    fn({ get: () => Promise.resolve({ exists: () => h.existe }) }),
+}));
 vi.mock('../data/pedidoCollection', () => ({ pedidoCollection: { docRef: h.docRef } }));
 vi.mock('../data/dereferenceOuterRef', () => ({ dereferenceOuterRef: h.dereferenceOuterRef }));
 vi.mock('./etiqueta/registry', () => ({ emitirOuImprimirEtiqueta: h.emitirOuImprimirEtiqueta }));
@@ -35,6 +42,7 @@ const ui: EtiquetaProviderUi = {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  h.existe = false;
   h.docRef.mockImplementation((_db: unknown, _ctx: unknown, id: string) => ({ __pedidoRef: id }));
 });
 
@@ -108,6 +116,41 @@ describe('reprintCheckoutEtiqueta — targets the row.pedidoId, its OWN live fre
       ui,
     });
     expect(res).toEqual({ status: 'no-pedido' });
+    expect(h.emitirOuImprimirEtiqueta).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['pedido', []],
+    [
+      'int_frete',
+      [
+        {
+          exists: () => true,
+          data: () => ({ freteInicial: { integracaoFreteOuterRef: 'x', modalidade: '0' } }),
+        },
+      ],
+    ],
+  ])('a live %s hidden by a damaged cache is an error, never "não existe"', async (_doc, lidos) => {
+    h.existe = true;
+    h.dereferenceOuterRef.mockReturnValue({ __intRef: 'INT1' });
+    for (const snap of lidos) h.getDoc.mockResolvedValueOnce(snap);
+    h.getDoc.mockResolvedValueOnce({ exists: () => false });
+    const res = await reprintCheckoutEtiqueta({
+      db,
+      pedidoId: 'P',
+      freightClient: {} as never,
+      nfeClient: null,
+      mercadoLivreClient: null,
+      shopeeClient: null,
+      lojaIntegradaClient: null,
+      amazonClient: null,
+      formato: 'pdf',
+      ui,
+    });
+    expect(res).toMatchObject({
+      status: 'error',
+      message: expect.stringContaining('O registro existe'),
+    });
     expect(h.emitirOuImprimirEtiqueta).not.toHaveBeenCalled();
   });
 

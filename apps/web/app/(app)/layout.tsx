@@ -9,6 +9,7 @@ import { useRequireAuth } from '@/lib/auth';
 import { SavedDeletionProvider } from '@/lib/auth/SavedDeletionProvider';
 import { SidebarNav } from './_components/SidebarNav';
 import { ClearCacheButton } from './_components/ClearCacheButton';
+import { RecordRecoveryProvider } from './_components/RecordRecoveryProvider';
 import { DebugBadge } from './_components/DebugBadge';
 import { TenantBadge } from './_components/TenantBadge';
 import { ColorSchemeToggle } from './_components/ColorSchemeToggle';
@@ -76,7 +77,9 @@ function AuthenticatedShell({ children }: { children: ReactNode }) {
         </AppShell.Section>
       </AppShell.Navbar>
       <AppShell.Main>
-        <SavedDeletionProvider key={user.uid}>{children}</SavedDeletionProvider>
+        <SavedDeletionProvider key={user.uid}>
+          <RecordRecoveryProvider>{children}</RecordRecoveryProvider>
+        </SavedDeletionProvider>
       </AppShell.Main>
     </AppShell>
   );

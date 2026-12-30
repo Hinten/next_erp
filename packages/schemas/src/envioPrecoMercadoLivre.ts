@@ -157,6 +157,29 @@ export const envioPrecoMercadoLivreSchema = z.object({
    */
   planejamentoConcluido: z.boolean().default(false),
   /**
+   * The plan's page boundaries still ahead of `afterAnchorId`: the id of the
+   * last anchor of each page, in key order, read ONCE when the job plans its
+   * first page (`precoPlan.lerMarcosDoPlano`). A plan page is then the CLOSED
+   * id range `(afterAnchorId, marcosDoPlano[0]]`, and the job drops the first
+   * boundary when that range is drained — so the list only shrinks.
+   *
+   * Why it exists: the anchors query has no plan that stops at its limit. A
+   * page bounded only by its cursor fetches the DOCUMENT of every produto after
+   * the cursor and sorts them (measured on staging, 2026-12-30), so a job of N
+   * anchors fetched about N² / (2 × page) documents. A closed range fetches the
+   * range.
+   *
+   * `null` = not read: a job that has not planned yet, or one checkpointed
+   * before this field existed — that one keeps paging by its cursor alone.
+   * `[]` = no boundary left: what remains after the cursor is the tail.
+   *
+   * ⚠️ Like `reconciliacaoForma` below, it must stay in this schema AND in the
+   * job's checkpoint patch: the schema is a bare `z.object`, so an undeclared
+   * key is stripped on every parse and the list would be read again on every
+   * dispatch.
+   */
+  marcosDoPlano: z.array(z.string()).nullable().default(null),
+  /**
    * The RECONCILIATION phase's keyset cursor (#1072) — the FULL document path
    * of the last link read in the form `reconciliacaoForma` names, `null` before
    * that form's first page.

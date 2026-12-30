@@ -16,7 +16,12 @@ import { showErrorNotification } from '@/lib/notifications/showErrorNotification
 import { lojaIntegradaClientFalso } from '@/lib/testing/lojaIntegradaClientFalso';
 
 import type { EtiquetaProviderUi } from '@/lib/checkout/etiqueta/types';
-import type { CheckoutData, FindPedidoResult } from '@/lib/checkout/loadPedidoCheckout';
+import {
+  CheckoutPedidoNotFoundError,
+  type CheckoutData,
+  type FindPedidoResult,
+} from '@/lib/checkout/loadPedidoCheckout';
+import { RegistroNaoConferidoError } from '@/lib/data/lerDocConferido';
 import type { PostSaveResult } from '@/lib/checkout/postSave';
 
 /**
@@ -45,6 +50,8 @@ const h = vi.hoisted(() => ({
   evaluatePreSave: vi.fn(),
   salvar: vi.fn(),
   prever: vi.fn(),
+  /** Whether the SERVER holds the pedido, asked directly when it looks missing. */
+  existe: false,
 }));
 
 vi.mock('next/navigation', () => ({
@@ -77,7 +84,13 @@ vi.mock('@/lib/data/pedidoCollection', () => ({
 }));
 vi.mock('firebase/firestore', async () => {
   const actual = await vi.importActual<typeof import('firebase/firestore')>('firebase/firestore');
-  return { ...actual, getDoc: (ref: unknown) => h.getDoc(ref) };
+  return {
+    ...actual,
+    getDoc: (ref: unknown) => h.getDoc(ref),
+    waitForPendingWrites: () => Promise.resolve(),
+    runTransaction: (_db: unknown, fn: (tx: unknown) => Promise<unknown>) =>
+      fn({ get: () => Promise.resolve({ exists: () => h.existe }) }),
+  };
 });
 vi.mock('@/lib/checkout/saveCheckout', () => ({
   CheckoutSaveError: class CheckoutSaveError extends Error {},
@@ -137,6 +150,7 @@ beforeEach(() => {
   h.salvar.mockResolvedValue(undefined);
   h.prever.mockResolvedValue({ tipo: 'ja-roteado', tipoAlvo: 'motoboy' });
   h.getDoc.mockResolvedValue({ exists: () => false, data: () => null });
+  h.existe = false;
   h.runCheckoutPostSave.mockResolvedValue({
     nfe: { ok: true },
     danfe: null,
@@ -729,6 +743,60 @@ describe('CheckoutScreen — the Loja Integrada paid re-check before the save', 
     expect(conferir).toHaveBeenCalledTimes(1);
     expect(h.prever.mock.invocationCallOrder[0]!).toBeLessThan(
       conferir.mock.invocationCallOrder[0]!,
+    );
+  });
+});
+
+describe('CheckoutScreen — is the pedido really missing?', () => {
+  const naoConferido = new RegistroNaoConferidoError('cache-danificado');
+
+  it('load: only a confirmed absence is "não encontrado"', async () => {
+    const { unmount } = renderTela({
+      ...staticFixture(DADOS),
+      load: () => Promise.reject(new CheckoutPedidoNotFoundError('PED-1')),
+    });
+    expect(await screen.findByText('Pedido PED-1 não encontrado.')).toBeTruthy();
+    unmount();
+
+    renderTela({ ...staticFixture(DADOS), load: () => Promise.reject(naoConferido) });
+    expect(
+      await screen.findByText(/^Não foi possível abrir o pedido PED-1\. O registro existe/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/não encontrado/)).toBeNull();
+  });
+
+  it('search: an unconfirmed miss is not "Pedido não encontrado"', async () => {
+    renderTela({ ...staticFixture(DADOS), find: () => Promise.reject(naoConferido) });
+    await waitFor(() =>
+      expect(showErrorNotification).toHaveBeenCalledExactlyOnceWith({
+        title: 'Não foi possível conferir o pedido',
+        message: naoConferido.message,
+      }),
+    );
+  });
+
+  it('save: a pedido hidden by a damaged cache stops before the "foi excluído" gate', async () => {
+    h.existe = true;
+    renderTela();
+    await salvar();
+    await waitFor(() =>
+      expect(showErrorNotification).toHaveBeenCalledExactlyOnceWith({
+        title: 'Não foi possível salvar',
+        message: naoConferido.message,
+      }),
+    );
+    expect(h.evaluatePreSave).not.toHaveBeenCalled();
+    expect(h.salvar).not.toHaveBeenCalled();
+    // The screen stays usable: the same click can be repeated.
+    await salvar();
+    await waitFor(() => expect(showErrorNotification).toHaveBeenCalledTimes(2));
+  });
+
+  it('save: a pedido the server confirms as gone still reaches that gate', async () => {
+    renderTela();
+    await salvar();
+    await waitFor(() =>
+      expect(h.evaluatePreSave).toHaveBeenCalledWith(expect.objectContaining({ fresh: null })),
     );
   });
 });

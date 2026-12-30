@@ -4,8 +4,8 @@
  * catalogue, a search that may omit or truncate, a single read whose own 404
  * is "not listed") and REFUSES anything unscripted. The pacing runs on a fake
  * clock: the read's sleep advances it, so every gap between two calls is
- * measured exactly. Both flows' datasets are driven: the stock binding's and
- * the price read's `INCLUIR_LEITURA_PRECO`.
+ * measured exactly. Every reader's datasets are driven: the stock binding's, the
+ * price read's `INCLUIR_LEITURA_PRECO` and the editor's live read's.
  *
  * After EVERY test: no network call left the scripted `fetch`, no LWA exchange
  * ran (the credential is fresh), and nothing was written.
@@ -42,7 +42,10 @@ import {
   tokenDeAcesso,
 } from '../testing/fixtures';
 import { FLUXO_LISTING_AMAZON, type FluxoListingAmazon } from './fluxoListing';
+import { DADOS_ANUNCIO_AO_VIVO_AMAZON } from './anuncioAoVivo';
 import {
+  FLUXO_ANUNCIOS_AO_VIVO_AMAZON,
+  type FluxoLeituraLoteListingsAmazon,
   INTERVALO_BUSCAS_LISTINGS_AMAZON_MS,
   INTERVALO_GETS_LISTINGS_AMAZON_MS,
   type LeituraLoteListingsAmazon,
@@ -287,6 +290,11 @@ describe('★ includedData exactly as asked, a search and a GET alike', () => {
       'summaries,fulfillmentAvailability,relationships',
     ],
     ['the price datasets', INCLUIR_LEITURA_PRECO, 'summaries,attributes,relationships,issues'],
+    [
+      'the live read’s datasets',
+      DADOS_ANUNCIO_AO_VIVO_AMAZON,
+      'summaries,attributes,relationships,issues,productTypes',
+    ],
   ])('%s', async (_c, incluir, esperado) => {
     const c = cenario();
     const skus = varios(c, 3);
@@ -425,7 +433,11 @@ describe('★ a truncated page, a miss confirmed by ONE GET, and the GET cap', (
 });
 
 describe('the search lines, the flow, a 429', () => {
-  it.each<[FluxoListingAmazon]>([[FLUXO_LISTING_AMAZON.estoque], [FLUXO_LISTING_AMAZON.preco]])(
+  it.each<[FluxoLeituraLoteListingsAmazon]>([
+    [FLUXO_LISTING_AMAZON.estoque],
+    [FLUXO_LISTING_AMAZON.preco],
+    [FLUXO_ANUNCIOS_AO_VIVO_AMAZON],
+  ])(
     '★ ONE line per search under the %s flow’s own event: counts, flags and the rate, never a SKU',
     async (fluxo) => {
       const c = cenario();
@@ -498,6 +510,10 @@ describe('the deadline and the options', () => {
     ['a negative deadline', { prazoMs: -1 }],
     ['a negative GET cap', { maxGets: -1 }],
     ['a fractional GET cap', { maxGets: 0.5 }],
+    [
+      'a caller’s map that is not empty',
+      { decididos: new Map([['OUTRO', { tipo: 'nao-confirmado' }]]) },
+    ],
   ])('%s ⇒ RangeError, nothing called', async (_c, opcoes) => {
     const c = cenario();
     const skus = varios(c, 1);
@@ -513,6 +529,70 @@ describe('the deadline and the options', () => {
     expect(gets(c)).toEqual([]);
     expect(doSku(r, skus[0] as string)).toEqual({ tipo: 'nao-confirmado' });
     expect(doSku(r, skus[1] as string)).toMatchObject({ tipo: 'lido' });
+  });
+});
+
+describe('★ the caller’s own map (`decididos`): what was read before a failure', () => {
+  const mapa = () => new Map<string, LeituraSkuListingsAmazon>();
+
+  it('a whole read answers that very map, with the same entries as without one', async () => {
+    const c = cenario();
+    const skus = varios(c, 3);
+    c.omitidos.add(skus[1] as string);
+    const decididos = mapa();
+    const r = completa(await c.ler(skus, { decididos }));
+    expect(r.porSku).toBe(decididos);
+    const d = cenario();
+    d.omitidos.add(varios(d, 3)[1] as string);
+    expect([...decididos]).toEqual([...completa(await d.ler(skus)).porSku]);
+    expect(decididos.size).toBe(3);
+  });
+
+  it('★ a GET refused in the middle: the map holds what came before it, and not the SKU that failed nor the ones after', async () => {
+    const c = cenario();
+    const [a, b, d, e] = varios(c, 4) as [string, string, string, string];
+    for (const sku of [b, d, e]) c.omitidos.add(sku);
+    c.falhas.set(d, 429);
+    const decididos = mapa();
+    await expect(c.ler([a, b, d, e], { decididos })).rejects.toBeInstanceOf(AmazonThrottleError);
+    expect([...decididos.keys()]).toEqual([a, b]);
+    expect(decididos.get(b)).toMatchObject({ tipo: 'lido', confirmadoPorGet: true });
+  });
+
+  it('NEAR-MISS: a refused search decides nothing of its own SKUs; the search before it stays', async () => {
+    const c = cenario();
+    const skus = varios(c, 21);
+    c.busca = (pedidos) => {
+      c.falhas.set('*', 429);
+      return { items: pedidos.map((s) => c.amazon.get(s)), numberOfResults: pedidos.length };
+    };
+    const decididos = mapa();
+    await expect(c.ler(skus, { decididos })).rejects.toBeInstanceOf(AmazonThrottleError);
+    expect([...decididos.keys()]).toEqual(skus.slice(0, 20));
+  });
+
+  it('★ a failure leaves out even a SKU no call can carry; NEAR-MISS: a whole read decides it', async () => {
+    const semChamada = 'Z,/9';
+    const c = cenario();
+    const [a] = varios(c, 1) as [string];
+    c.omitidos.add(a);
+    c.falhas.set(a, 429);
+    const decididos = mapa();
+    await expect(c.ler([a, semChamada], { decididos })).rejects.toBeInstanceOf(AmazonThrottleError);
+    expect(decididos.size).toBe(0);
+    c.falhas.clear();
+    expect(doSku(completa(await c.ler([a, semChamada])), semChamada)).toEqual({
+      tipo: 'sem-caminho',
+    });
+  });
+
+  it('a read cut by its deadline answers that very map too', async () => {
+    const c = cenario();
+    const decididos = mapa();
+    const r = await c.ler(varios(c, 1), { prazoMs: AGORA_MS, decididos });
+    expect(r.tipo).toBe('prazo');
+    expect(r.porSku).toBe(decididos);
+    expect(decididos.size).toBe(0);
   });
 });
 

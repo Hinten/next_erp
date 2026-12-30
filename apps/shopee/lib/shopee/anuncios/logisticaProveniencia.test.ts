@@ -52,7 +52,10 @@
  * ## The universe
  *
  * Every `.ts` / `.tsx` under `apps/shopee/{lib,app,functions/src,scripts}`,
- * minus `*.test.ts` — a superset of `lib/**`: a route, a script or the
+ * minus `*.test.ts` — plus the ONE file of `@delfrance/schemas` that writes
+ * the stamp ({@link RASCUNHO}: the draft/listing edit's decision, which the ERP's
+ * MCP server shares with this app; schemas is a dependency, so turbo hashes it) —
+ * a superset of `lib/**`: a route, a script or the
  * functions codebase (the mass import's) would otherwise sit outside. The
  * fixtures and the in-memory doubles are non-test files and stay IN.
  * `apps/web` is outside on purpose: a cross-workspace read here would be
@@ -85,12 +88,13 @@ const PLANO_ITEM = 'lib/shopee/anuncios/planoPublicacao.ts';
 const PLANO_KIT = 'lib/shopee/kits/planoKit.ts';
 const MAPEAMENTO = 'lib/shopee/produtos/mapeamento.ts';
 const VINCULOS_KIT = 'lib/shopee/kits/vinculosKit.ts';
-const RASCUNHO = 'lib/shopee/anuncios/rascunho.ts';
+/** Outside the app: read from `packages/schemas`, keyed by its path in the repo. */
+const RASCUNHO = 'packages/schemas/src/produto/collection/shopeeEdicaoRascunho.ts';
 
 /**
  * The writers, by file, and how many writes each holds — write-back #1 and #2
  * in `publicarAnuncio.ts`, the import builder, the kit create, and the draft
- * edit (`atualizarRascunhoShopee`'s `escritaDoCampo`, #1911 P15: the list the
+ * edit (`decidirEdicaoShopee`'s `escritaDoCampo` in schemas, #1911 P15: the list the
  * operator chose, or `null`, stamped in the same literal). A change here is a
  * review decision: the stamp must keep meaning "a list this app produced,
  * Shopee answered, or the operator chose on a draft".
@@ -121,17 +125,32 @@ function fontesDoApp(): Map<string, string> {
     }
   };
   for (const raiz of RAIZES) ler(new URL(raiz, RAIZ_DO_APP), raiz);
+  fontes.set(RASCUNHO, readFileSync(new URL(`../../${RASCUNHO}`, RAIZ_DO_APP), 'utf8'));
   return fontes;
 }
 
+// A mutant edits ONE file, so every other (file, text) pair repeats across the
+// analyses: each is parsed once. The trees are only ever read.
+const ARVORES = new Map<string, Map<string, ts.SourceFile>>();
+
 function analisarFonte(arquivo: string, texto: string): ts.SourceFile {
-  return ts.createSourceFile(
-    arquivo,
-    texto,
-    ts.ScriptTarget.Latest,
-    true,
-    arquivo.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-  );
+  let doArquivo = ARVORES.get(arquivo);
+  if (doArquivo === undefined) {
+    doArquivo = new Map();
+    ARVORES.set(arquivo, doArquivo);
+  }
+  let fonte = doArquivo.get(texto);
+  if (fonte === undefined) {
+    fonte = ts.createSourceFile(
+      arquivo,
+      texto,
+      ts.ScriptTarget.Latest,
+      true,
+      arquivo.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+    );
+    doArquivo.set(texto, fonte);
+  }
+  return fonte;
 }
 
 /** `(x)` → `x`, any depth. */
@@ -405,6 +424,7 @@ describe('o universo: o app inteiro, lido do disco', () => {
       'lib/shopee/anuncios/logisticaPublicacao.ts',
       'lib/shopee/anuncios/reservaRascunho.ts',
       'lib/shopee/anuncios/rascunho.ts',
+      RASCUNHO,
       'lib/shopee/produtos/planoImportacao.ts',
       'functions/src/processMassImport.ts',
     ]) {
@@ -658,12 +678,12 @@ describe('o pin MORDE — sobre uma CÓPIA do universo, nada muda no disco', () 
   );
 
   it(
-    'o pin MORDE: o carimbo da edição do rascunho sai do literal da lista e vai para o spread do parseMerge',
+    'o pin MORDE: o carimbo da edição do rascunho sai do literal da lista e vai para o spread da decisão',
     { timeout: 30_000 },
     () => {
       // #1911 P15: the draft edit's ONE literal (`escritaDoCampo`'s logistics
       // arm) split in two — the list stays in the arm, the stamp moves into the
-      // caller's `parseMerge({ ...escrita, … })`, which holds no list of its own.
+      // caller's `{ ...escrita, … }`, which holds no list of its own.
       const real = fonteReal(RASCUNHO);
       const doBraco = `\n        ${CAMPO}: nowMs,\n      };`;
       const doSpread = '      ...escrita,\n';
@@ -676,14 +696,14 @@ describe('o pin MORDE — sobre uma CÓPIA do universo, nada muda no disco', () 
           RASCUNHO,
           real
             .replace(doBraco, '\n      };')
-            .replace(doSpread, `      ...escrita,\n      ${CAMPO}: deps.nowMs,\n`),
+            .replace(doSpread, `      ...escrita,\n      ${CAMPO}: nowMs,\n`),
         ],
       ]);
       const a = analisar(mutante);
       // Same count — the move is caught by the sibling check alone…
       expect(a.escritas).toEqual(ESCRITORES);
       expect(a.escritasSemALista).toHaveLength(1);
-      expect(a.escritasSemALista[0]).toMatch(/^lib\/shopee\/anuncios\/rascunho\.ts:\d+$/);
+      expect(a.escritasSemALista[0]).toMatch(/shopeeEdicaoRascunho\.ts:\d+$/);
       // …and, from the other direction, the arm's list now rides with no stamp.
       expect(listasSemCarimbo(mutante)).toEqual({ ...LISTAS_SEM_CARIMBO, [RASCUNHO]: 1 });
     },

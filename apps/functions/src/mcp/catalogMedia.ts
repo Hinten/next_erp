@@ -12,9 +12,8 @@ const staged = z.strictObject({ uploadId: z.uuid() });
 
 /**
  * The media of a new product, sent inside `propor_produto` so one approval
- * creates the product with its gallery. Order is position. Limits: videos and
- * attachments as `organizar_midia`; photos above `organizar_fotos`, because one
- * proposal carries the gallery of the whole family.
+ * creates the product with its gallery. Order is position. The limits are those of
+ * `organizar_midia` and `organizar_fotos`.
  */
 export const newProductMedia = {
   fotos: z
@@ -23,7 +22,7 @@ export const newProductMedia = {
         variacao: z.strictObject({ grupoId: catalogId, varianteId: catalogId }).optional(),
       }),
     )
-    .max(20)
+    .max(PHOTOS_PER_CALL)
     .optional(),
   videos: z.array(staged).max(5).optional(),
   anexos: z.array(staged).max(5).optional(),
@@ -141,14 +140,7 @@ export async function promoteNewProduct(
   key: string,
 ) {
   const { fotos, videos, anexos } = newProductUploads(input);
-  // `fotos` takes more uploads than one promote call; promote is per upload
-  // and skips one already copied, so slices are independent and resumable.
-  for (let i = 0; i < fotos.length; i += PHOTOS_PER_CALL)
-    await promote(db, actor, {
-      owner: 'product',
-      id: key,
-      uploadIds: fotos.slice(i, i + PHOTOS_PER_CALL),
-    });
+  if (fotos.length) await promote(db, actor, { owner: 'product', id: key, uploadIds: fotos });
   if (videos.length) await promoteMedia(db, actor, { id: key, tipo: 'video', uploadIds: videos });
   if (anexos.length) await promoteMedia(db, actor, { id: key, tipo: 'anexo', uploadIds: anexos });
 }

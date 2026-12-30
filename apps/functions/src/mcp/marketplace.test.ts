@@ -757,6 +757,84 @@ describe('ML listing audit and edits', () => {
       call('propor_anuncio', { produtoId: 'p', linkDocId: 'a', motivo: 'Correção', title: 'Nova' }),
     ).rejects.toThrow(/título/);
   });
+  describe('attributes that define a published family', () => {
+    const text = (id: string, name: string) => ({
+      ...categoria.atributos[0]!,
+      id,
+      name,
+      valueType: 'string',
+      values: [],
+      required: false,
+    });
+    const held = [{ id: 'MODEL', value_id: null, value_name: 'Conjunto Escolar' }];
+    function family(id: string | null, agrupamento?: typeof held | null) {
+      const f = fixture();
+      f.docs['produtos/p/produtoMercadoLivre/a'] = {
+        ...link,
+        id,
+        isUserProductModel: true,
+        attributes: [...link.attributes!, { id: 'MODEL', value_name: 'Kit de 10 peças' }],
+      };
+      f.ctx.remote = {
+        ...remote,
+        categorias: [
+          {
+            ...categoria,
+            atributos: [
+              ...categoria.atributos,
+              text('MODEL', 'Modelo'),
+              text('MATERIAL', 'Material'),
+            ],
+          },
+        ],
+        anuncios: [{ linkDocId: 'a', id, pendencias: [], itens: [], agrupamento }],
+      };
+      const propose = (...attributes: { id: string; value_name: string }[]) =>
+        f.call('propor_anuncio', {
+          produtoId: 'p',
+          linkDocId: 'a',
+          motivo: 'Correção',
+          attributes,
+        });
+      return { ...f, propose };
+    }
+    it('refuses a value Mercado Livre would not take, naming the one it holds', async () => {
+      const { propose } = family('99', held);
+      await expect(propose({ id: 'MODEL', value_name: 'Conjunto-Escolar' })).rejects.toThrow(
+        /Modelo \(MODEL\).*"Conjunto Escolar"/,
+      );
+      await expect(
+        family('99', [{ ...held[0]!, value_name: null as unknown as string }]).propose({
+          id: 'MODEL',
+          value_name: 'Novo',
+        }),
+      ).rejects.toThrow(/nenhum valor/);
+    });
+    it("takes ML's own value back, and any other attribute while the ERP still differs", async () => {
+      expect(
+        (await family('99', held).propose({ id: 'MODEL', value_name: 'Conjunto Escolar' })).preview,
+      ).toMatchObject({
+        depois: {
+          attributes: expect.arrayContaining([
+            expect.objectContaining({ id: 'MODEL', value_name: 'Conjunto Escolar' }),
+          ]),
+        },
+      });
+      await expect(
+        family('99', held).propose({ id: 'MATERIAL', value_name: 'Algodão' }),
+      ).resolves.toBeDefined();
+    });
+    it('does not restrict a draft, nor a backend that does not send the list yet', async () => {
+      const novo = { id: 'MODEL', value_name: 'Outro' };
+      await expect(family(null, held).propose(novo)).resolves.toBeDefined();
+      await expect(family('99').propose(novo)).resolves.toBeDefined();
+    });
+    it('shows the list in the audit', async () => {
+      expect(
+        (await family('99', held).call('auditar_anuncios', { produtoId: 'p' })).preview,
+      ).toMatchObject({ anuncios: [{ agrupamento: held }] });
+    });
+  });
 });
 
 describe('ML category research', () => {

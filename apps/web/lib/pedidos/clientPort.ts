@@ -13,6 +13,7 @@ import type { PedidoDevolucaoDataPort, PedidoDocData, PedidoWriteOp } from '@del
 import { ESTADO_NFE, TIPO_NFE, type EstadoPedido } from '@delfrance/schemas';
 import { getFirebaseFunctions } from '@/lib/firebase/client';
 import { retryReconcile } from '@/lib/pedidos/reconcileRetry';
+import { lerDocConferido } from '@/lib/data/lerDocConferido';
 import { pedidoCollection } from '@/lib/data/pedidoCollection';
 import { counterCollection } from '@/lib/data/counterCollection';
 import { incidenteCollection } from '@/lib/data/incidenteCollection';
@@ -109,8 +110,15 @@ export function callReconciliarPagamentoPedido(
  * logic lives in the framework-agnostic use-cases; this only bridges them to the
  * Firebase JS SDK through the converter-bound collection handles. Mirrors
  * `lib/produtos/clientPort.ts`.
+ *
+ * `conferirAusencia` is for a page that tells the operator that a pedido does not exist: its
+ * `getPedido` answers `null` only when the server confirmed that, and otherwise rejects with a
+ * `RegistroNaoConferidoError` the page must show.
  */
-export function createClientPedidoPort(db: Firestore): PedidoDevolucaoDataPort {
+export function createClientPedidoPort(
+  db: Firestore,
+  { conferirAusencia = false }: { conferirAusencia?: boolean } = {},
+): PedidoDevolucaoDataPort {
   return {
     // datetime fields (`ultimaModificacao`, history `data`) are µs epoch.
     now: () => nowMicros(),
@@ -168,7 +176,9 @@ export function createClientPedidoPort(db: Firestore): PedidoDevolucaoDataPort {
     },
 
     async getPedido(pedidoId) {
-      const snap = await getDoc(pedidoCollection.docRef(db, {}, pedidoId));
+      const ref = pedidoCollection.docRef(db, {}, pedidoId);
+      if (conferirAusencia) return (await lerDocConferido(ref)) as PedidoDocData;
+      const snap = await getDoc(ref);
       return snap.exists() ? (snap.data() as Record<string, unknown>) : null;
     },
 

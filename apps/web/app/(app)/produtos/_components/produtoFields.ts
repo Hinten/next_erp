@@ -67,6 +67,9 @@ export const SECTION_CONTEXT = 'Contexto MCP';
  */
 export const SECTION_AMAZON = 'Amazon';
 
+/** The edit-only Loja Integrada tab (step 11): a listing needs a saved produto too. */
+export const SECTION_LOJA_INTEGRADA = 'Loja Integrada';
+
 /** Tab order for product editing, with history after all channels. */
 export const PRODUTO_SECTIONS_EDITAR: string[] = [
   'Dados gerais',
@@ -81,6 +84,7 @@ export const PRODUTO_SECTIONS_EDITAR: string[] = [
   'Vídeos',
   'Anexos',
   SECTION_AMAZON,
+  SECTION_LOJA_INTEGRADA,
   SECTION_SHOPEE,
   SECTION_MERCADO_LIVRE,
   ...(ERP_MCP_ENABLED ? [SECTION_CONTEXT] : []),
@@ -156,7 +160,10 @@ export const produtoObjectViewSchema = produtoPageBaseSchema.extend({
  * armed while another tab shows. Persisting it would keep its listeners alive
  * with no registration to guard.
  *
- * Amazon is absent too: it registers no flush and holds no unsaved work.
+ * **Loja Integrada** is absent for the same reasons: no flush, and what was typed
+ * there and not sent is kept by the tab's body and told to the page through
+ * `onDirtyChange`, with no effect cleanup. Amazon is absent too: it registers no
+ * flush and holds no unsaved work.
  */
 export const PRODUTO_PERSISTENT_SECTIONS: string[] = [
   SECTION_MERCADO_LIVRE,

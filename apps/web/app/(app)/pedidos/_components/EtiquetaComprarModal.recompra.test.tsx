@@ -69,8 +69,9 @@ const leitura = (
 function abrir({ recompra = true, needsPostedConfirm = true } = {}) {
   const onClose = vi.fn();
   render(
+    // `retryDelay` too: the modal's reads carry their own `retry` predicate.
     <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      client={new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })}
     >
       <MantineTestProvider>
         <EtiquetaComprarModal
@@ -170,11 +171,7 @@ describe('EtiquetaComprarModal — buying over a dead label', () => {
   ])('NEAR-MISS: unreadable (%s) offers no buy, and can be asked again', async (_r, erro) => {
     h.situacaoEtiqueta.mockRejectedValueOnce(erro).mockRejectedValueOnce(erro);
     abrir();
-    const denovo = await screen.findByRole(
-      'button',
-      { name: 'Consultar de novo' },
-      { timeout: 3000 },
-    );
+    const denovo = await screen.findByRole('button', { name: 'Consultar de novo' });
     semBotaoDeCompra();
     fireEvent.click(denovo);
     expect(await screen.findByLabelText(CONFIRMO)).toBeDefined();

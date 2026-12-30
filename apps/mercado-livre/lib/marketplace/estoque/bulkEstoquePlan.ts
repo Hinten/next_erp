@@ -146,6 +146,10 @@
  *    The staging gate (spike (b), #705) proved `arrayContains` rides an ASC
  *    field; a CONTAINS twin was declared alongside it only so the gate could
  *    adjudicate which form the planner seeks; ASC won, CONTAINS was dropped.
+ *    ⚠️ The twin is DECLARED AGAIN since 2026-12-30, for the price jobs' anchors
+ *    page — a CLASSIC query, which the planner does serve from it, bounded on
+ *    the conta (`preco/precoPlan.ts`). Which form THIS pipeline rides with both
+ *    READY was not measured again: `scripts/check-stock-indexes.mjs` prints it.
  *    ⚠️ The `integracoesComProduto` TERM is PERMANENT — do not let a future
  *    index audit read it as legacy-migration debt. The A/B spike (#890, staging
  *    2026-08-07) measured the alternative: dropping the array and gating the
@@ -214,7 +218,8 @@
  * Spike (b) —
  * "does `arrayContains` on `integracoesComProduto` seek CONTAINS or
  * ASCENDING?" — is RETIRED: staging gate printed ASC; the CONTAINS twin was
- * dropped (#705). Spike (c) — "does `define` accept a correlated-subquery
+ * dropped (#705) and declared again on 2026-12-30 for the price jobs (index
+ * ledger above). Spike (c) — "does `define` accept a correlated-subquery
  * expression?" — is RETIRED: proven live on staging 2026-07-28 (a
  * subquery-valued `define` executes fine), then made moot the same day when
  * the per-anchor sales probe (the `childIds` variable's only consumer) moved
