@@ -433,7 +433,7 @@ describe('CODIGO_ERRO_LI', () => {
     expect(CODIGO_ERRO_LI.precoDrenando).not.toBe(CODIGO_ERRO_LI.reconcileEmAndamento);
   });
 
-  it('the listing route’s codes are pinned to their wire strings (step 11), each its own cause', () => {
+  it('the listing routes’ codes are pinned to their wire strings (step 11), each its own cause', () => {
     expect({
       anuncioDesligado: CODIGO_ERRO_LI.anuncioDesligado,
       anuncioEmAndamento: CODIGO_ERRO_LI.anuncioEmAndamento,
@@ -442,6 +442,7 @@ describe('CODIGO_ERRO_LI', () => {
       anuncioNaoIniciado: CODIGO_ERRO_LI.anuncioNaoIniciado,
       anuncioEmConflito: CODIGO_ERRO_LI.anuncioEmConflito,
       anuncioIlegivel: CODIGO_ERRO_LI.anuncioIlegivel,
+      produtoNaoEncontrado: CODIGO_ERRO_LI.produtoNaoEncontrado,
     }).toEqual({
       anuncioDesligado: 'LI_ANUNCIO_DESLIGADO',
       anuncioEmAndamento: 'LI_ANUNCIO_EM_ANDAMENTO',
@@ -450,6 +451,7 @@ describe('CODIGO_ERRO_LI', () => {
       anuncioNaoIniciado: 'LI_ANUNCIO_NAO_INICIADO',
       anuncioEmConflito: 'LI_ANUNCIO_EM_CONFLITO',
       anuncioIlegivel: 'LI_ANUNCIO_ILEGIVEL',
+      produtoNaoEncontrado: 'LI_PRODUTO_NAO_ENCONTRADO',
     });
   });
 

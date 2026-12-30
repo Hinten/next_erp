@@ -5,9 +5,11 @@
 # validity renewal, removal and status). Later steps added the catalogue reads
 # (step 10), the product import's routes (step 9), label routing and the paid
 # re-check (step 15), the two operator stock routes (step 12, PR 12-h), the two
-# operator price routes (step 13, PR 13-g) and the route that sends a listing
-# (step 11, `POST …/publicar`). The order poller and the queues run in the nested
-# functions codebase, not here; the inbound webhook (step 4) is still to come.
+# operator price routes (step 13, PR 13-g) and the listing routes (step 11: one
+# product's send, `POST …/publicar`, the pause and resume of many, `POST
+# …/anuncio-status`, and what one product's listing card shows, `GET
+# …/conta/[id]/anuncio/[produtoId]`). The order poller and the queues run in the
+# nested functions codebase, not here; the inbound webhook (step 4) is still to come.
 runConfig:
   cpu: 1
   memoryMiB: 512
@@ -80,9 +82,12 @@ runConfig:
 #                                          and price push (POST …/enviar-precos, step 13)
 #                                          refuse with it off too, before any read: every
 #                                          send run they would enqueue needs its deciding
-#                                          GET. So does the listing send (POST …/publicar,
-#                                          step 11): its job reads the store before it
-#                                          decides. The label routing route and the import's
+#                                          GET. So do the two listing routes that start a
+#                                          job (POST …/publicar and POST …/anuncio-status,
+#                                          step 11): their jobs read the store before they
+#                                          decide. The label routing route, the listing
+#                                          card's (GET …/conta/[id]/anuncio/[produtoId])
+#                                          and the import's
 #                                          status, cancel and report routes
 #                                          (…/importacoes/[jobId], …/cancelar, …/itens)
 #                                          read no switch: they call nothing; the stock
@@ -104,12 +109,15 @@ runConfig:
 #                                          LOJA_INTEGRADA_CANARIO_PRECO. Since step 11
 #                                          this backend reads
 #                                          LOJA_INTEGRADA_MODO_ANUNCIO as well:
-#                                          POST …/publicar answers 503
+#                                          POST …/publicar and POST …/anuncio-status
+#                                          answer 503
 #                                          LI_ANUNCIO_DESLIGADO with it `off` or unset,
-#                                          before any read. Unset before the window, then
-#                                          set ALIKE on both surfaces: `on` here with the
-#                                          functions' copy `off` queues jobs that end in
-#                                          error. LOJA_INTEGRADA_MODO_WEBHOOK_REGISTRO
+#                                          before any read; the listing card's GET shows
+#                                          it and never refuses for it. Unset before the
+#                                          window, then set ALIKE on both surfaces: `on`
+#                                          here with the functions' copy `off` queues jobs
+#                                          that end in error.
+#                                          LOJA_INTEGRADA_MODO_WEBHOOK_REGISTRO
 #                                          has no reader anywhere yet, and is listed so
 #                                          the step that reads it declares it here.
 #   LOJA_INTEGRADA_CANARIO_ESTOQUE         Canary lists: unset = no target, exactly
@@ -118,11 +126,13 @@ runConfig:
 #                                          the root `.env.example`). This backend's
 #                                          stock and price routes parse their lists with
 #                                          the valves and never apply them (below). The
-#                                          listing send reads all three, to say whether a
-#                                          click is a simulation and to refuse a new
-#                                          variation whose price or stock could not
-#                                          follow; what a job really writes, the functions
-#                                          codebase's own copies decide.
+#                                          listing routes read the listing's, to say whether
+#                                          a click is a simulation (the card's GET also shows
+#                                          the family's entry for it), and the listing send the
+#                                          other two as well, to refuse a new variation
+#                                          whose price or stock could not follow; what a job
+#                                          really writes, the functions codebase's own
+#                                          copies decide.
 #
 #   LOJA_INTEGRADA_MODO_RASTREIO           ⚠️ The RASTREIO pair (the status write-back,
 #   LOJA_INTEGRADA_CANARIO_RASTREIO        step 7) is the exception to "set alike": it
@@ -152,7 +162,8 @@ runConfig:
 #
 # This backend's Cloud Tasks producers, through `lib/firebase/filasLi.ts`: the two
 # stock routes (step 12, PR 12-h), the two price routes (step 13, PR 13-g), the
-# manual order import and the listing send (step 11), onto four queues. Console
+# manual order import and the two listing routes that start a job (step 11), onto
+# four queues; the listing card's GET queues nothing. Console
 # values of THIS backend only, never an `env:` row — a value here would reach EVERY
 # project's backend, and unset is the safe state (every enqueue throws
 # MissingRegionError and these routes answer 500 before any read). The functions

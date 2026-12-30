@@ -10,7 +10,6 @@ import {
   type ContaDoPreflightLi,
   type MembroDoPreflightLi,
   depositoDaConta,
-  idDocumentoEstoqueLiSchema,
   paiDoProdutoErp,
   rotuloDoProdutoErpLi,
   vinculoPublicadoLi,
@@ -18,6 +17,7 @@ import {
 
 import { lerContaLojaIntegrada } from '../core/leituraDaConta';
 import { vinculoDoProdutoLi } from '../pedidos/vinculoProdutoLi';
+import { paiParaLerPrecoLi } from '../preco/leituraPrecoErp';
 import { tabelasDaContaLi } from '../preco/tabelasLi';
 
 type DadosDoProdutoLi = Readonly<Record<string, unknown>>;
@@ -60,6 +60,17 @@ export async function lerContaDoPreflightLi(
   };
 }
 
+/** The main product a clicked produto stands for: the parent to read it names, or itself. */
+export function raizDoCliqueLi(produtoId: string, dados: DadosDoProdutoLi): string {
+  return paiParaLerPrecoLi({ id: produtoId, dados }) ?? produtoId;
+}
+
+/** A produto's own name, as stored; `null` when it has none or only blanks. */
+export function nomeDoProdutoLi(dados: DadosDoProdutoLi | null | undefined): string | null {
+  const nome = dados?.nome;
+  return typeof nome === 'string' && nome.trim() !== '' ? nome : null;
+}
+
 /**
  * The clicked produto, or the parent it names. `dados: null` = no such produto. A `paiId` that is no
  * ERP document id is never read: the clicked produto comes back with its own data, which names a
@@ -71,11 +82,8 @@ export async function lerRaizDoStatusLi(
 ): Promise<{ readonly raizId: string; readonly dados: DadosDoProdutoLi | null }> {
   const dados = await lerProdutoBrutoLi(db, produtoId);
   if (dados === null) return { raizId: produtoId, dados: null };
-  const pai = paiDoProdutoErp(dados, produtoId);
-  if (pai === null || !idDocumentoEstoqueLiSchema.safeParse(pai).success) {
-    return { raizId: produtoId, dados };
-  }
-  return { raizId: pai, dados: await lerProdutoBrutoLi(db, pai) };
+  const raizId = raizDoCliqueLi(produtoId, dados);
+  return { raizId, dados: raizId === produtoId ? dados : await lerProdutoBrutoLi(db, raizId) };
 }
 
 /**
@@ -117,6 +125,5 @@ export async function outroDonoLi(
   const ids = donos.tipo === 'um' ? [donos.donoId] : donos.tipo === 'ambiguo' ? donos.donoIds : [];
   const outro = ids.find((id) => id !== produtoId);
   if (outro === undefined) return null;
-  const nome = (await lerProdutoBrutoLi(db, outro))?.nome;
-  return { id: outro, nome: typeof nome === 'string' && nome.trim() !== '' ? nome : null };
+  return { id: outro, nome: nomeDoProdutoLi(await lerProdutoBrutoLi(db, outro)) };
 }

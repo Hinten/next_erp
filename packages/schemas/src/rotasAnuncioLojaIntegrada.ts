@@ -56,7 +56,11 @@ export const corpoAnuncioStatusLiSchema = z.strictObject({
 });
 export type CorpoAnuncioStatusLi = z.infer<typeof corpoAnuncioStatusLiSchema>;
 
-/** Its answer: the manual price push's rows, without the key of a price send's result. */
+/**
+ * Its answer: one row per MAIN product, in the manual price push's shape without the key of a price
+ * send's result. `produtoId` and `produtoNome` are the main product's, `solicitadoId` the first
+ * selected produto that led to it; `idLi` is `null`.
+ */
 export const respostaAnuncioStatusLiSchema = z.object({
   contaId: z.string(),
   acao: z.string(),
@@ -65,6 +69,7 @@ export const respostaAnuncioStatusLiSchema = z.object({
   produtosSemEnvio: z.array(produtoSemEnvioPrecoLiSchema),
 });
 export type RespostaAnuncioStatusLi = z.infer<typeof respostaAnuncioStatusLiSchema>;
+export type LinhaAnuncioStatusLi = RespostaAnuncioStatusLi['listings'][number];
 
 /** `POST …/desvincular`: forget the store ids of the whole family, or of some of its members. */
 export const corpoDesvincularLiSchema = z.strictObject({
@@ -79,13 +84,15 @@ export type RespostaDesvincularLi = z.infer<typeof respostaDesvincularLiSchema>;
 
 /**
  * `GET …/conta/[id]/anuncio/[produtoId]`: what the card shows. A projection of the state document:
- * hashes and reservations stay in the backend. The route parses only the fields it shows (a
- * `.pick`), never the whole document, for the reason in `cabecalhoAnuncioLiSchema`: the Pausar
- * button lives on this card.
+ * hashes and reservations stay in the backend. Each stored field is read on its own, so one that does
+ * not read never hides the others: the Pausar button lives on this card.
  */
 export const respostaAnuncioLiSchema = z.object({
   modo: z.string(),
-  /** This family's key in the test list, while the sends are in test. */
+  /**
+   * This family's entry for the test list, whether it is listed or not; `null` while the valve is
+   * `off`, or `on` for every product. Whether its sends are in test is `modo`.
+   */
   chaveCanario: z.string().nullable(),
   emAndamento: z.boolean(),
   estado: z.string().nullable(),

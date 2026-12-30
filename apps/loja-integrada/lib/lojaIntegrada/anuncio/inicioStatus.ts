@@ -25,6 +25,7 @@ import { crencasDoAnuncioLi } from './decidirPasso';
 import { lerContaDoPreflightLi, lerRaizDoStatusLi, membroDoStatusLi } from './entradaStatus';
 import {
   type InicioDeStatusLi,
+  cabecalhoDoInicioLi,
   emAndamentoAnuncioLi,
   gravarInicioAnuncioLi,
   lerAnuncioLi,
@@ -32,7 +33,6 @@ import {
 import {
   type DepsInicioAnuncioLi,
   MAX_TENTATIVAS_INICIO_LI,
-  cabecalhoDoInicioLi,
   enfileirarInicioLi,
 } from './inicioAnuncio';
 

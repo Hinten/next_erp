@@ -154,25 +154,22 @@ export type ErroDoFimLi = {
   [C in CodigoAnuncioLi]: { readonly codigo: C; readonly params: ParamsAnuncioLi[C] };
 }[CodigoAnuncioLi];
 
-export type FimAnuncioLi =
-  | {
-      readonly estado: typeof ESTADO_ANUNCIO_LI.concluido;
-      readonly fatos: readonly FatoAnuncioLi[];
-      /** Set only by an end that says so (a Pausar, a Reativar). */
-      readonly pausado?: boolean;
-      readonly notas: readonly NotaAnuncioLi[];
-    }
-  | {
-      readonly estado: typeof ESTADO_ANUNCIO_LI.simulado;
-      readonly fatos: readonly FatoAnuncioLi[];
-      readonly notas: readonly NotaAnuncioLi[];
-    }
+export type FimAnuncioLi = {
+  readonly fatos: readonly FatoAnuncioLi[];
+  readonly notas: readonly NotaAnuncioLi[];
+  /**
+   * Set only by an end that says so: a Pausar's, a Reativar's, and an Enviar's that showed the main
+   * product, whatever that end is. Absent, the stored one stays.
+   */
+  readonly pausado?: boolean;
+} & (
+  | { readonly estado: typeof ESTADO_ANUNCIO_LI.concluido }
+  | { readonly estado: typeof ESTADO_ANUNCIO_LI.simulado }
   | ({
       readonly estado: typeof ESTADO_ANUNCIO_LI.erro;
-      readonly fatos: readonly FatoAnuncioLi[];
       readonly problemas: readonly ProblemaAnuncioLi[];
-      readonly notas: readonly NotaAnuncioLi[];
-    } & ErroDoFimLi);
+    } & ErroDoFimLi)
+);
 
 /** A reservation that lost: `pausa` (same run and step) sends nothing and waits; `parar` stops. */
 export class LiReservaPerdidaError extends Error {
@@ -228,6 +225,22 @@ export async function lerAnuncioLi(
     ficha: ficha.success ? ficha.data : null,
     fichaEm: fichaEm.success ? fichaEm.data : null,
   };
+}
+
+/** What a start decides on: `null` with no document, `'ilegivel'` when not even its header reads. */
+export function cabecalhoDoInicioLi(l: LeituraAnuncioLi) {
+  if (l.kind === 'ausente') return null;
+  return (l.kind === 'lido' ? l.doc : l.cabecalho) ?? 'ilegivel';
+}
+
+/** The stored card and its stamp as the listing read shows them; `null` when absent or unreadable. */
+export function fichaGuardadaLi(l: LeituraAnuncioLi): {
+  readonly guardada: FichaAnuncioLi | null;
+  readonly guardadaEm: number | null;
+} {
+  if (l.kind === 'lido') return { guardada: l.doc.ficha, guardadaEm: l.doc.fichaEm };
+  if (l.kind === 'ilegivel') return { guardada: l.ficha, guardadaEm: l.fichaEm };
+  return { guardada: null, guardadaEm: null };
 }
 
 /** The stored decision stamp. */
@@ -358,9 +371,7 @@ export function decisoesDoFimLi(
   const status = acao !== ACAO_ANUNCIO_LI.enviar;
   const preservar = status && preservaCartaoDoEnviarLi(bruto);
   const patch: Record<string, unknown> = { estado: fim.estado, progresso: null };
-  if (fim.estado === ESTADO_ANUNCIO_LI.concluido && fim.pausado !== undefined) {
-    patch.pausado = fim.pausado;
-  }
+  if (fim.pausado !== undefined) patch.pausado = fim.pausado;
   const notas: NotaAnuncioLi[] = [...fim.notas];
   if (fim.estado === ESTADO_ANUNCIO_LI.erro) {
     const mensagem = mensagemDoErroLi(acao, fim);
