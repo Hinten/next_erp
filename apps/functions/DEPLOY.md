@@ -477,8 +477,10 @@ in this codebase ships. Delete the function by hand **BEFORE the push to
   first.** It shipped in its own change, before this removal. Check it in
   production before the delete: remove one photo from a test product and save.
   Its `arquivos` document gets `markedForDeletionAt`, and the
-  `onProdutoChanged` log shows `reconcileMediaMarks: 1 marked`. Add the photo
-  back and save: the mark clears.
+  `onProdutoChanged` log (not the old function's) shows a `reconcileMediaMarks:`
+  line ending in `(removed 1, added 0)`. Its count may be `0 marked`: both
+  functions are live here, and the old one may have marked first. Add the photo
+  back and save: the mark clears, and the log shows `(removed 0, added 1)`.
 
   In this order:
 

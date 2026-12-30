@@ -125,7 +125,8 @@ phase the work so the debris-producing deletes are covered first.
   2026-12: this step now runs inside `onProdutoChanged`
   (`reconcileProdutoMediaMarks`) and the separate function was removed, so a produto
   save starts one function less. The step decides from the STORED produto, because
-  that trigger retries; the rest of this paragraph still describes it._ When an edit
+  that trigger retries, and it covers `anexos` too; the rest of this paragraph still
+  describes it._ When an edit
   removes a photo/video, the `fotos`/`videos` array is rewritten without the entry
   but the arquivo is left behind. Rather than wait for Phase 2 to *rediscover* this
   via the paged candidate scan + owner lookup, the trigger diffs `before`/`after` media
@@ -137,7 +138,8 @@ phase the work so the debris-producing deletes are covered first.
   Writes touch only `arquivos` (never `produtos`) → no self-retrigger; one batched
   `getAll` + `WriteBatch` per edit, zero work when the edit doesn't touch media.
   Plain admin writes (no pipeline) → fully emulator-testable. Scoped to `fotos` +
-  `videos` (anexos stay on the Phase 2 backstop). Targets the named `default` database.
+  `videos` + `anexos` (`MEDIA_FIELDS` in `mediaMarks.ts`). Targets the named `default`
+  database.
 
 ### Phase 2 — scheduled orphan reconciliation (`reconcileArquivoOrphans`)
 
