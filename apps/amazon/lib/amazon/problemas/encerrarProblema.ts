@@ -7,9 +7,14 @@
  * flow folder: only the schemas and the data layer are imported here.
  */
 import type { Firestore } from 'firebase-admin/firestore';
-import { problemaAnuncioCollection } from '@delfrance/data/admin/collections';
-import { gravarProblemaAnuncio } from '@delfrance/data/admin/problemas-anuncio';
 import {
+  problemaAnuncioCollection,
+  produtoAmazonLinkCollection,
+} from '@delfrance/data/admin/collections';
+import { gravarProblemaAnuncio } from '@delfrance/data/admin/problemas-anuncio';
+import { contaRefForms } from '@delfrance/data/admin/produtos';
+import {
+  CAMPOS_INDICE_VINCULO_AMAZON,
   CANAL_PROBLEMA_ANUNCIO,
   contaDoLinkAmazon,
   idProblemaAnuncio,
@@ -35,31 +40,58 @@ function anuncioSolto(antes: Link | null, depois: Link | null): AlvoProblemaAnun
 }
 
 /**
- * Close the row of a SKU this link no longer names. Free (no handle opened) for
- * every write that keeps the SKU and the conta.
+ * Close the listing's row when NO link names its SKU any more, and leave it when
+ * one does: one keys-only read on the declared `(contaAmazonOuterRef, sku)` index.
  *
- * ⚠️ Only the link the row came from closes it: a duplicate link going away says
- * nothing. If the SKU is still linked elsewhere, the next daily read opens the
- * row again.
+ * ⚠️ It asks the links, never compares identities: two produtos linked to one SKU
+ * hold links with the SAME id (`idVinculoAmazon`), so the twin that went away
+ * looks exactly like the link the row came from.
+ *
+ * Races (root `CLAUDE.md` rule 7): both writers of a row call this AFTER the state
+ * they answer for is stored (the trigger after the link is gone, the daily read
+ * after the row is written), so whichever runs last sees both. A SKU linked again
+ * between this read and the write gets its row back at the next daily read.
+ */
+export async function encerrarSeSemVinculoAmazon(
+  db: Firestore,
+  alvo: AlvoProblemaAnuncio,
+  agoraMs: number,
+): Promise<void> {
+  const linha = await problemaAnuncioCollection.docRef(db, {}, idProblemaAnuncio(alvo)).get();
+  const { produtoId, linkDocId }: Link = linha.data() ?? {};
+  if (typeof produtoId !== 'string') return;
+  const [campoConta, campoSku] = CAMPOS_INDICE_VINCULO_AMAZON;
+  const vinculos = await produtoAmazonLinkCollection
+    .groupQuery(db)
+    .where(campoConta, 'in', contaRefForms(alvo.contaId))
+    .where(campoSku, '==', alvo.anuncioId)
+    .limit(1)
+    .select()
+    .get();
+  if (vinculos.docs.length > 0) return;
+  await gravarProblemaAnuncio(
+    db,
+    alvo,
+    {
+      produtoId,
+      sku: alvo.anuncioId,
+      linkDocId: typeof linkDocId === 'string' ? linkDocId : null,
+    },
+    { tipo: 'desvinculado' },
+    agoraMs,
+  );
+}
+
+/**
+ * The trigger's arm: a SKU this link stopped naming. Free (no handle opened) for
+ * every write that keeps the SKU and the conta.
  */
 export async function encerrarProblemaDoLinkAmazon(
   obterDb: () => Firestore,
-  linkDocId: string,
   antes: Link | null,
   depois: Link | null,
   agoraMs: number,
 ): Promise<void> {
   const alvo = anuncioSolto(antes, depois);
-  if (alvo === null) return;
-  const db = obterDb();
-  const linha = await problemaAnuncioCollection.docRef(db, {}, idProblemaAnuncio(alvo)).get();
-  const produtoId: unknown = linha.data()?.produtoId;
-  if (typeof produtoId !== 'string') return;
-  await gravarProblemaAnuncio(
-    db,
-    alvo,
-    { produtoId, sku: alvo.anuncioId, linkDocId },
-    { tipo: 'desvinculado' },
-    agoraMs,
-  );
+  if (alvo !== null) await encerrarSeSemVinculoAmazon(obterDb(), alvo, agoraMs);
 }
