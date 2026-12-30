@@ -10,7 +10,7 @@ import { MCP_EDICAO_AREAS, SUPERUSER_MASK } from '@delfrance/schemas';
 import { descriptors, protocol } from './http';
 import { recent, requireSuperLogin, scopes, type Principal } from './auth';
 import { revise } from './context';
-import { photoBytes, orderPhotos } from './photos';
+import { photoBytes, orderPhotos, PHOTOS_PER_CALL } from './photos';
 import { sniffMedia } from './media';
 import { GUIA_CADASTRO } from './docs';
 import { registeredCallback, settings } from './oauth';
@@ -97,9 +97,15 @@ describe('MCP protocol', () => {
           'simular_precos',
           'propor_precos',
           'consultar_anuncios',
+          'listar_problemas_anuncios',
           'auditar_anuncios',
           'propor_anuncio',
           'buscar_categorias_ml',
+          'consultar_anuncios_shopee',
+          'auditar_anuncios_shopee',
+          'propor_anuncio_shopee',
+          'buscar_categorias_shopee',
+          'buscar_marcas_shopee',
           'avaliar_migracao_uptin',
           'preparar_migracao_uptin',
           'consultar_migracao_uptin',
@@ -272,6 +278,7 @@ describe('MCP documentation', () => {
     'obter_produto',
     'opcoes_catalogo',
     'listar_mais_vendidos',
+    'listar_problemas_anuncios',
     'propor_produto',
     'propor_alteracao_produto',
     'propor_edicao_produto',
@@ -298,6 +305,11 @@ describe('MCP documentation', () => {
     'auditar_anuncios',
     'propor_anuncio',
     'buscar_categorias_ml',
+    'consultar_anuncios_shopee',
+    'auditar_anuncios_shopee',
+    'propor_anuncio_shopee',
+    'buscar_categorias_shopee',
+    'buscar_marcas_shopee',
   ];
   it('describes every input field of the catalog tools', () => {
     const missing: string[] = [];
@@ -344,6 +356,7 @@ describe('MCP documentation', () => {
       ['produtoId', 'requestId', 'substitui', ...MCP_EDICAO_AREAS].sort(),
     );
     for (const area of MCP_EDICAO_AREAS) expect(GUIA_CADASTRO).toContain(area);
+    expect(GUIA_CADASTRO).toContain(`até ${PHOTOS_PER_CALL} fotos novas`);
   });
   it('lets the agent merge its proposals, naming each one it takes the place of', () => {
     const tool = descriptors(user).find((t) => t.name === 'juntar_propostas');
@@ -383,6 +396,30 @@ describe('MCP documentation', () => {
     const tool = checkTool('buscar_categorias_ml');
     expect(tool.kind).toBe('read');
     expect(tool.permissions).toBe(PERM.produto.read | PERM.integracao.read);
+  });
+  it('walks the agent from the account to one Shopee listing proposal', () => {
+    const section = GUIA_CADASTRO.split('\n## ').find((s) => s.startsWith('Anúncio na Shopee'))!;
+    const order = [
+      'opcoes_catalogo',
+      'auditar_anuncios_shopee',
+      'buscar_categorias_shopee pelo nome',
+      'buscar_marcas_shopee',
+      'buscar_categorias_shopee com a categoria escolhida',
+      'value_id',
+      'apaga os atributos',
+      'tamanhoDoTitulo',
+      'propor_anuncio_shopee e confira pendencias',
+      'substitui',
+      'Quem publica ou republica é o operador',
+    ].map((step) => section.indexOf(step));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    for (const name of ['buscar_categorias_shopee', 'buscar_marcas_shopee']) {
+      const tool = checkTool(name);
+      expect(tool.kind).toBe('read');
+      expect(tool.permissions).toBe(PERM.produto.read | PERM.integracao.read);
+    }
+    expect(checkTool('propor_anuncio_shopee').kind).toBe('proposal');
   });
   it('asks a complete edit only for the permissions of the parts it carries', () => {
     const extra = (input: Record<string, unknown>) =>

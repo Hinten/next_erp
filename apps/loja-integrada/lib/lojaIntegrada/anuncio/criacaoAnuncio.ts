@@ -226,13 +226,23 @@ async function lerNovoLi(
   if (produtoId === raiz) {
     if (ficha.categorias === null) throw new TypeError('anuncio: produto novo sem categorias');
     const filhos = membros.map((m) => m.produtoId).filter((id) => id !== raiz);
-    const lido = await lerErpDoPaiLi(e.db, { contaId, produtoId: raiz, ficha, filhos });
+    const lido = await lerErpDoPaiLi(e.db, {
+      contaId,
+      produtoId: raiz,
+      ficha,
+      filhos,
+      primeira: true,
+    });
     if (lido === null) return ausenteNoErp(e, raiz);
     const { rotulo, sku, erp, grades } = lido;
     if (grades === null || grades.length === 0) return semOpcoes(e, raiz, rotulo);
     const medidas = medidasDoNovo(e, raiz, rotulo, erp.medidas);
     if ('kind' in medidas) return medidas;
     const composta = erp.descricao;
+    if (composta.tipo === 'tabela-nao-encontrada') {
+      const codigo = CODIGO_RECUSA_ANUNCIO_LI.tabelaMedidasAusente;
+      return recusaNoErp(e, raiz, { codigo, mensagem: mensagemRecusaAnuncioLi(codigo, {}) });
+    }
     const novo: ProdutoNovoLi = {
       papel: 'pai',
       produto: {
@@ -591,7 +601,13 @@ async function esperadoDoErpLi(
   if (ficha === null) throw new TypeError('anuncio: envio sem ficha');
   if (produtoId === raiz) {
     const filhos = membros.map((m) => m.produtoId).filter((id) => id !== raiz);
-    const lido = await lerErpDoPaiLi(e.db, { contaId, produtoId: raiz, ficha, filhos });
+    const lido = await lerErpDoPaiLi(e.db, {
+      contaId,
+      produtoId: raiz,
+      ficha,
+      filhos,
+      primeira: true,
+    });
     if (lido === null) return ausenteNoErp(e, raiz);
     if (lido.grades === null) return semOpcoes(e, raiz, lido.rotulo);
     return { pai: true, sku, paiIdLi: null, gradeIds: lido.grades, opcoes: [] };

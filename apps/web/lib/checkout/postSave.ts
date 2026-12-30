@@ -8,6 +8,7 @@ import type { LojaIntegradaClient } from '../loja-integrada/client';
 import type { ConferenciaLiCarregada } from '../loja-integrada/conferenciaPagamento';
 import type { MercadoLivreClient } from '../mercado-livre/client';
 import type { ShopeeClient } from '../shopee/client';
+import { RegistroNaoConferidoError } from '../data/lerDocConferido';
 import { notificationForNFeError, type NotificationShape } from '../nfe/errors';
 import {
   ensureNfeAprovada,
@@ -18,7 +19,7 @@ import {
 import { motivoSemTransportadoraLi } from './conferenciaLojaIntegrada';
 import { resolverIntFrete } from './etiqueta/intFrete';
 import { emitirOuImprimirEtiqueta } from './etiqueta/registry';
-import type { EtiquetaOutcome, EtiquetaProviderUi } from './etiqueta/types';
+import type { EtiquetaOutcome, EtiquetaProviderUi, IntFreteResolvido } from './etiqueta/types';
 import { printJob } from '../print-agent/printJob';
 
 /**
@@ -115,7 +116,13 @@ export async function runCheckoutPostSave(args: {
   const frete = pedido.freteInicial;
   let etiqueta: PostSaveResult['etiqueta'] = null;
   if (frete !== null) {
-    const intFrete = await resolverIntFrete(db, frete);
+    let intFrete: IntFreteResolvido | null;
+    try {
+      intFrete = await resolverIntFrete(db, frete);
+    } catch (err) {
+      if (!(err instanceof RegistroNaoConferidoError)) throw err;
+      return { nfe, danfe, etiqueta: { status: 'error', message: err.message } };
+    }
     if (intFrete === null) {
       // An imported Loja Integrada order says WHY it has no carrier;
       // every other pedido keeps the generic line.

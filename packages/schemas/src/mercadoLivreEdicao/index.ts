@@ -10,3 +10,4 @@ export * from './chartIdentity';
 export * from './chartRow';
 export { chartMatchingAttributes } from '../tabelaDeMedidasMercadoLivre';
 export * from './preflight';
+export * from './valorAtributo';

@@ -29,11 +29,12 @@ import type { ShopeeClient } from '@/lib/shopee/client';
  *
  * ⚠️ `enfileirado` is NOT a kind of `enviado`. It is the answer of a backend
  * that only QUEUES the work (Loja Integrada's and Amazon's stock pushes, step
- * 12, and price pushes, step 13; Amazon's routes say `enviado` and its providers
- * map it here): the route sent nothing, and the channel's own queue decides
- * minutes later, from fresh reads, whether anything is written. Rendering it as
- * "Enviado" would tell the operator the store already shows the number. The
- * channels that send inline (Mercado Livre, Shopee) never answer it.
+ * 12, and price pushes, step 13, and Loja Integrada's pause, step 11; Amazon's
+ * routes say `enviado` and its providers map it here): the route sent nothing,
+ * and the channel's own queue decides minutes later, from fresh reads, whether
+ * anything is written. Rendering it as "Enviado" would tell the operator the
+ * store already shows the change. The channels that send inline (Mercado Livre,
+ * Shopee) never answer it.
  */
 export type PushOutcome = 'enviado' | 'enfileirado' | 'pulado' | 'falha' | 'nao-tentado';
 
@@ -74,8 +75,9 @@ export interface PushAlvo {
    * called. Once called, the channel's backend is authoritative about its own links
    * and reports the produtos it has none for — but a drifted array makes a run skip a
    * conta silently (#804 S7). Each channel's link trigger keeps it: Mercado Livre on
-   * parent and variação links, Shopee on the parent link only, Amazon on the link's
-   * own produto (a family root also lists its children's contas, step 9b).
+   * parent and variação links, Shopee on the parent link only, Loja Integrada on the
+   * link's own produto (main produto and variations alike), Amazon on the link's own
+   * produto (a family root also lists its children's contas, step 9b).
    */
   integracoesComProduto: readonly string[];
 }

@@ -244,7 +244,7 @@ describe('the anchor expansion and its reads', () => {
       indexes: {
         collectionGroup: string;
         queryScope: string;
-        fields: { fieldPath: string; order?: string }[];
+        fields: { fieldPath: string; order?: string; arrayConfig?: string }[];
       }[];
     };
     expect(CAMPOS_INDICE_FILHOS_ENVIO_MANUAL_LI).toEqual(['paiId', 'integracoesComProduto']);
@@ -255,9 +255,21 @@ describe('the anchor expansion and its reads', () => {
         JSON.stringify(i.fields.map((f) => f.fieldPath)) ===
           JSON.stringify([...CAMPOS_INDICE_FILHOS_ENVIO_MANUAL_LI, '__name__']),
     );
-    expect(declarados).toHaveLength(1);
-    // `array-contains` rides the ASC entry on Enterprise (the price sweeps' precedent).
-    expect(declarados[0]?.fields.every((f) => f.order === 'ASCENDING')).toBe(true);
+    // Two entries share these field paths since 2026-12-30: the all-ASC one and
+    // its CONTAINS twin, declared for the price jobs' anchors page. Either serves
+    // this expansion. The pin: the ASC one is there, exactly once, and anything
+    // else on these paths is that twin.
+    const ascendentes = declarados.filter((i) => i.fields.every((f) => f.order === 'ASCENDING'));
+    expect(ascendentes).toHaveLength(1);
+    const outros = declarados.filter((i) => !ascendentes.includes(i));
+    expect(outros.length).toBeLessThanOrEqual(1);
+    for (const gemeo of outros) {
+      expect(gemeo.fields).toEqual([
+        { fieldPath: 'paiId', order: 'ASCENDING' },
+        { fieldPath: 'integracoesComProduto', arrayConfig: 'CONTAINS' },
+        { fieldPath: '__name__', order: 'ASCENDING' },
+      ]);
+    }
   });
 
   it('a selected CHILD is its own target: no expansion, ONE listing, ONE task under its own id', async () => {

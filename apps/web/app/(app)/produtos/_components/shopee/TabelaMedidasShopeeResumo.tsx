@@ -69,6 +69,22 @@ export function TabelaMedidasShopeeResumo({
       </Text>
     );
   }
+  if (tabelaMedidas.estado === 'nao-conferida') {
+    return (
+      <Group gap="xs">
+        <Text size="sm" c="dimmed">
+          Tabela de medidas:{' '}
+          {tabelaMedidas.existe
+            ? 'a tabela deste produto existe, mas este navegador não consegue abri-la.'
+            : 'não foi possível conferir a tabela deste produto no servidor.'}
+        </Text>
+        {/* The tabela's own page says what to do about it. */}
+        <Anchor component={Link} href={`/medidas/${tabelaMedidas.id}`} size="sm">
+          Abrir tabela
+        </Anchor>
+      </Group>
+    );
+  }
 
   const abrir = (
     <Anchor component={Link} href={`/medidas/${tabelaMedidas.id}`} size="sm">

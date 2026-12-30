@@ -103,7 +103,6 @@ function resultadoDouble(over: Partial<ResultadoReverificacao> = {}): ResultadoR
     violacoes: [],
     violacoesLidas: true,
     modelos: { total: 2, atualizados: 1, ausentes: 0, inventadoNaContagem: 9 },
-    avisoResolvido: true,
     avisoReceitaKit: null,
     chamadasShopee: 3,
     inventadoPelaOndaSeguinte: 'NÃO PODE VAZAR',
@@ -232,6 +231,8 @@ describe('(5) o 200', () => {
       'violacoes',
       'violacoesLidas',
     ]);
+    // Constante, para abas do ERP ainda numa versão que EXIGE a chave.
+    expect(corpo.avisoResolvido).toBe(false);
     // ⚠️ Nem a contagem de modelos é espalhada.
     expect(Object.keys(corpo.modelos).sort()).toEqual(['atualizados', 'ausentes', 'total']);
   });

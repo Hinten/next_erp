@@ -38,6 +38,14 @@ import {
   groupingFromFamily,
   isGroupingAttribute,
 } from '@delfrance/integrations-mercado-livre';
+import {
+  type ValorAtributoMl,
+  dobrarNomeDeValorMl,
+  mesmoValorDeAtributoMl,
+  textoDoValorMl,
+} from '@delfrance/schemas/mercado-livre';
+
+import { matchVariante } from '../importacao/taxonomiaCore';
 
 /** One member the fan-out is about to `PUT`, with what it means to send. */
 export interface MembroParaAtualizar {
@@ -133,25 +141,22 @@ export function divergenciasDoMembro(
   atuais: readonly AtributoAtual[],
   grouping: UserProductGrouping,
 ): DivergenciaAgrupamento[] {
-  const eixos = new Set(membro.eixos.flatMap((a) => (a.id != null ? [a.id] : [])));
   const out: DivergenciaAgrupamento[] = [];
   for (const pretendido of membro.pretendidos) {
-    const agrupa =
-      isGroupingAttribute(pretendido, grouping) ||
-      (pretendido.id != null && eixos.has(pretendido.id));
-    if (!agrupa) continue;
-    const enviado = attributeToMercadoLivre(pretendido) as {
-      value_id?: string | null;
-      value_name?: string | null;
-    };
+    // An id-less axis is a custom grupo, known by its name.
+    const eixo = membro.eixos.some((a) =>
+      pretendido.id != null ? a.id === pretendido.id : a.id == null && a.name === pretendido.name,
+    );
+    if (!eixo && !isGroupingAttribute(pretendido, grouping)) continue;
+    const enviado = attributeToMercadoLivre(pretendido) as ValorAtributoMl;
     const atual = atributoAtual(pretendido, atuais);
-    if (mesmoValorDeAtributoMl(enviado, atual)) continue;
+    if ((eixo ? mesmoValorDeEixo : mesmoValorDeAtributoMl)(enviado, atual)) continue;
     out.push({
       produtoId: membro.produtoId,
       itemId: membro.itemId,
       atributo: atual?.name ?? pretendido.name ?? pretendido.id ?? '(sem nome)',
-      valorMl: textoDoValor(atual),
-      valorErp: textoDoValor(enviado),
+      valorMl: textoDoValorMl(atual),
+      valorErp: textoDoValorMl(enviado),
     });
   }
   return out;
@@ -178,69 +183,38 @@ export function atributoAtual<T extends { id?: string | null; name?: string | nu
 }
 
 /**
- * Does ML already hold the value the ERP means to send? The fold that decides
- * whether a grouping attribute is being EDITED — a `false` refuses the republish,
- * a `true` lets the attribute be dropped from the PUT as unchanged.
+ * {@link mesmoValorDeAtributoMl} for a member's own variation AXIS (cor, tamanho,
+ * a custom grupo), where the ERP's value is the NAME of a shared option rather
+ * than something typed for this listing. The importer links those names loosely
+ * and ML respells them ("Azul Marinho" is held as "Azul-marinho"), so the strict
+ * rule refused a republish that changes nothing, with no way out for the operator
+ * short of renaming the option for every produto.
  *
- * - Both sides carry a `value_id` → equal iff the ids are equal. An id is ML's
- *   own canonical value, so two ids are two values even when their names read
- *   alike (the message shows both ids for exactly that case).
- * - Otherwise the `value_name`s, folded by trim, inner-whitespace collapse and
- *   pt-BR lower-casing — ML canonicalises a typed value's capitalisation when it
- *   matches one of its own (`azul` comes back as `Azul`). Names can only PROVE
- *   equality when BOTH sides carry one: an id on one side with no name on the
- *   other (an id-only value, or the editor's N/A — `attributeToMercadoLivre` sends
- *   `{ value_id: '-1', value_name: null }`) has nothing to compare, so it is NOT
- *   equal — folding both missing names to "equal" let an N/A or id-only edit
- *   against an attribute ML lacks through as "unchanged", and the builder then
- *   dropped it from the PUT in silence.
- * - Nothing on either side (no id, no name) is equal; a value on one side only
- *   is not.
+ * Two ids are still two values. Nothing is lost by a `true`: an axis never rides
+ * a member UPDATE, so ML keeps its own spelling.
  *
- * ⚠️ NEAR-MISSES that must stay DISTINCT, pinned in `agrupamentoUp.test.ts`:
- * accents (`Pêssego` ≠ `Pessego`), a longer value (`Azul` ≠ `Azul Marinho`),
- * sizes (`P` ≠ `PP`), decimals (`38` ≠ `38,5`) and leading zeros (`01` ≠ `1`).
- * Folding any of those would let a real edit through as "unchanged" — and the
- * builder would then drop it from the PUT in silence (#1372's failure, here).
+ * ⚠️ Only for axes. On a marca or a modelo a hyphen or a final vowel can be the
+ * edit itself, and `true` there would drop it in silence.
  */
-export function mesmoValorDeAtributoMl(
-  enviado: { value_id?: string | null; value_name?: string | null },
-  atual: { value_id?: string | null; value_name?: string | null } | undefined,
+export function mesmoValorDeEixo(
+  enviado: ValorAtributoMl,
+  atual: ValorAtributoMl | undefined,
 ): boolean {
-  const idEnviado = vazioParaNull(enviado.value_id);
-  const idAtual = vazioParaNull(atual?.value_id);
-  if (idEnviado != null && idAtual != null) return idEnviado === idAtual;
-  const nomeEnviado = dobrarNome(enviado.value_name);
-  const nomeAtual = dobrarNome(atual?.value_name);
-  if (nomeEnviado == null || nomeAtual == null) {
-    // No pair of names to establish equivalence: equal only when NEITHER side
-    // holds anything at all — an id alone on one side is a value, not a blank.
-    return nomeEnviado == null && nomeAtual == null && idEnviado == null && idAtual == null;
-  }
-  return nomeEnviado === nomeAtual;
+  if (mesmoValorDeAtributoMl(enviado, atual)) return true;
+  if (atual == null || (enviado.value_id && atual.value_id)) return false;
+  return importadorVincularia(enviado, atual);
 }
 
-function vazioParaNull(v: string | null | undefined): string | null {
-  if (v == null) return null;
-  const t = v.trim();
-  return t === '' ? null : t;
-}
-
-function dobrarNome(v: string | null | undefined): string | null {
-  const t = vazioParaNull(v);
-  return t == null ? null : t.replace(/\s+/g, ' ').toLocaleLowerCase('pt-BR');
-}
-
-function textoDoValor(
-  v: { value_id?: string | null; value_name?: string | null } | undefined,
-): string | null {
-  if (v == null) return null;
-  const nome = vazioParaNull(v.value_name);
-  const id = vazioParaNull(v.value_id);
-  // ML's "does not apply" — what the editor's N/A sends as an id with no name.
-  if (nome == null && id === '-1') return 'N/A';
-  if (nome != null && id != null) return `${nome} (id ${id})`;
-  return nome ?? (id != null ? `id ${id}` : null);
+/**
+ * Would the importer have linked this live value to this ERP option? Its own
+ * loose spellings (`matchVariante`: space↔hyphen, a final a↔o), case aside,
+ * because ML picks the capitalisation ("Azul-marinho").
+ */
+export function importadorVincularia(doErp: ValorAtributoMl, vivo: ValorAtributoMl): boolean {
+  const nomeErp = dobrarNomeDeValorMl(doErp.value_name);
+  const nomeVivo = dobrarNomeDeValorMl(vivo.value_name);
+  if (nomeErp == null || nomeVivo == null) return false;
+  return matchVariante([{ id: '', nome: nomeErp }], null, nomeVivo) != null;
 }
 
 /** How many item ids one grouped line names before it says "+N". */

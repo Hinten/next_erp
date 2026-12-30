@@ -27,7 +27,7 @@ page is the **map** to verify nothing falls through the cracks.
 | `resizeProductImage` | `onObjectFinalized` | Confirm upload (`uploadState→'finalized'`) + generate image derivatives |
 | `reconcileProductImages` | `onSchedule` (48h) | Backfill derivatives the trigger never finished |
 | `onArquivoDeleted` | `onDocumentDeleted('arquivos/{id}')` | Free the object + cascade derivatives when a doc is deleted |
-| `onProdutoMediaChanged` / `onTabMediMediaChanged` | owner updates | **Eagerly mark** owner media removed from a document (clear on re-add) |
+| `onProdutoChanged` (media step) / `onTabMediMediaChanged` | owner updates | **Eagerly mark** owner media removed from a document (clear on re-add) |
 | `onMensagemDeleted` | `onDocumentDeleted('chat/{conversaId}/mensagem/{mensagemId}')` | Mark governed mensagem media; never delete a possibly shared arquivo directly |
 | `onFotoReferenciaDeleted` | `onDocumentDeleted('produtos/{produtoId}/fotosReferencia/{arquivoId}')` | Mark the file of a deleted reference photo |
 | `reconcileArquivoOrphans` | `onSchedule` (48h) | Reap marked, phantom and globally unreferenced arquivos |
@@ -331,7 +331,7 @@ with the same content-addressed id exists again (a re-upload recreated it).
 | Finalize event missed / lagged | ✅ | `sweepPhantomDocs` self-heals to `finalized` when the object is present |
 | Resize fails / partial derivatives | ✅ | `reconcileProductImages` retries; `processProductOriginal` writes only the missing variants |
 | Resize trigger fires twice (race) | ✅ | idempotent — second run sees the derivatives exist and only stamps `done` |
-| Photo edited out of a produto | ✅ | **eagerly** marked by `onProdutoMediaChanged` → `sweepMarkedForDeletion` deletes after short grace (re-verified); `sweepUnreferencedArquivos` is the 48h backstop |
+| Photo edited out of a produto | ✅ | **eagerly** marked by `onProdutoChanged`'s media step → `sweepMarkedForDeletion` deletes after short grace (re-verified); `sweepUnreferencedArquivos` is the 48h backstop |
 | Photo moved to `fotosReferencia` | ✅ kept | the sweep finds the reference in its delete transaction and clears the mark; the file is freed only after the reference is deleted |
 | Photo removed then re-added before the sweep | ✅ | the re-add clears `markedForDeletionAt`; even if that unmark is missed, the sweep re-verifies the produto reference and clears instead of deleting |
 | Bulk/partial save accidentally drops `fotos` | ✅ guarded | only *marks* (reversible) — the grace window + owner re-verify prevent an instant destructive delete |

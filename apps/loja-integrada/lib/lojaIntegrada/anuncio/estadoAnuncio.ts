@@ -655,7 +655,8 @@ export type InicioDeStatusLi = Exclude<InicioDeAnuncioLi, { acao: typeof ACAO_AN
 /**
  * Pure: the DECISION fields a start writes; every fact stays as stored. A status start over an open
  * Enviar error keeps the card and drops only the status notes; any other start clears the card. An
- * Enviar start also writes its card, its two choices and the absence the operator confirmed.
+ * Enviar start also writes its card, that card's stamp as the last one an Enviar took, its two
+ * choices and the absence the operator confirmed.
  */
 function decisoesDoInicioLi(
   bruto: BrutoAnuncioLi | null,
@@ -684,6 +685,7 @@ function decisoesDoInicioLi(
       ...patch,
       ficha: inicio.ficha,
       fichaEm: inicio.fichaEm,
+      fichaEnviadaEm: inicio.fichaEm,
       opcoes: inicio.opcoes,
       ausenciaConfirmada: inicio.ausenciaConfirmada,
       ...cartaoLimpo,

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ReactElement } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MantineTestProvider } from '@/lib/testing/mantine';
-import { INTEGRACAO_TIPO } from '@delfrance/schemas';
+import { INTEGRACAO_TIPO, type IntegracaoTipo } from '@delfrance/schemas';
 import { INTERVALO_ACOMPANHAMENTO_MS } from '@/lib/marketplace/push/acompanhamento';
 import type { PushAlvo } from '@/lib/marketplace/push/types';
 
@@ -24,6 +24,8 @@ const h = vi.hoisted(() => ({
   estoque: vi.fn(),
   preco: vi.fn(),
   status: vi.fn(),
+  /** Loja Integrada's pause, as its registry would clear it once the channel is implemented. */
+  pausaLiLiberada: false,
 }));
 
 vi.mock('@/lib/auth/useAuth', () => ({ useAuth: () => ({ user: null }) }));
@@ -62,6 +64,16 @@ vi.mock('@/lib/marketplace/anuncioStatus/pausarAnunciosRun', async (importOrigin
   ...(await importOriginal<typeof import('@/lib/marketplace/anuncioStatus/pausarAnunciosRun')>()),
   definirStatusParaMarketplaces: h.status,
 }));
+vi.mock('@/lib/marketplace/anuncioStatus/registry', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/lib/marketplace/anuncioStatus/registry')>();
+  return {
+    ...real,
+    suporteAnuncioStatusDoCanal: (tipo: IntegracaoTipo) =>
+      h.pausaLiLiberada && tipo === INTEGRACAO_TIPO.lojaIntegrada
+        ? { suportado: true }
+        : real.suporteAnuncioStatusDoCanal(tipo),
+  };
+});
 
 const { EnviarEstoqueDialog } = await import('./EnviarEstoqueDialog');
 const { EnviarPrecoDialog } = await import('./EnviarPrecoDialog');
@@ -279,5 +291,47 @@ describe('"Enviar preços" on /produtos: the options the dialog opens with', () 
     primeira.unmount();
     abrir();
     expect(baixar().checked).toBe(false);
+  });
+});
+
+describe('"Pausar anúncios" on /produtos: the sentence about the Loja Integrada queue', () => {
+  const FRASE = 'Na Loja Integrada a pausa entra na fila e leva alguns minutos.';
+
+  /** The dialog over one produto per entry, each with the contas it names. */
+  const mostra = (liberada: boolean, contas: readonly string[][]): boolean => {
+    h.pausaLiLiberada = liberada;
+    h.byId.clear();
+    h.byId.set('conta-li', { tipo: INTEGRACAO_TIPO.lojaIntegrada });
+    h.byId.set('conta-li-inativa', { tipo: INTEGRACAO_TIPO.lojaIntegrada, ativo: false });
+    h.byId.set('conta-shopee', { tipo: INTEGRACAO_TIPO.shopee });
+    const alvos = contas.map((integracoesComProduto, i) => ({
+      produtoId: `prod-${String(i)}`,
+      produtoNome: 'Camisa Exemplo',
+      integracoesComProduto,
+    }));
+    render(
+      <MantineTestProvider>
+        <PausarAnunciosDialog opened alvos={alvos} onClose={() => undefined} />
+      </MantineTestProvider>,
+    );
+    // The dialog is really there, so a missing sentence is not an empty screen.
+    expect(screen.getByRole('button', { name: 'Pausar anúncios' })).toBeDefined();
+    return screen.queryByText(FRASE) !== null;
+  };
+
+  it.each<[string, boolean, string[][], boolean]>([
+    ['the channel not implemented, with one of its contas selected', false, [['conta-li']], false],
+    ['implemented, with one of its contas selected', true, [['conta-li']], true],
+    [
+      'implemented, and only the second produto names it',
+      true,
+      [['conta-shopee'], ['conta-shopee', 'conta-li']],
+      true,
+    ],
+    ['implemented, and no selected produto names one', true, [['conta-shopee']], false],
+    ['implemented, and the only one it names is inactive', true, [['conta-li-inativa']], false],
+    ['implemented, and the conta it names is unknown', true, [['conta-apagada']], false],
+  ])('%s', (_caso, liberada, contas, esperado) => {
+    expect(mostra(liberada, contas)).toBe(esperado);
   });
 });

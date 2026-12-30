@@ -2,10 +2,17 @@ import { describe, expect, it } from 'vitest';
 import type { z } from 'zod';
 import { MAX_DESCRICAO_FICHA_LI } from './anuncioLojaIntegrada';
 import { erroContaLojaIntegradaSchema } from './contaLojaIntegrada';
+import {
+  codigoAnuncioLiSchema,
+  codigoRecusaAnuncioLiSchema,
+} from './mensagensAnuncioLojaIntegrada';
 import { RESULTADO_ENVIO_PRECO_LI } from './precoManualLojaIntegrada';
 import {
+  CODIGO_ANUNCIO_ILEGIVEL_LI,
   MAX_PRODUTOS_ANUNCIO_STATUS_LI,
   MAX_VARIACOES_DESVINCULAR_LI,
+  MODO_LI,
+  MOTIVO_SEM_CONFIRMACAO_LI,
   corpoAnuncioStatusLiSchema,
   corpoDesvincularLiSchema,
   corpoPublicarLiSchema,
@@ -101,6 +108,27 @@ describe('the requests', () => {
   });
 });
 
+describe('the words of the answers', () => {
+  it('the three modes, word for word', () => {
+    expect(MODO_LI).toEqual({ off: 'off', dryRun: 'dry-run', on: 'on' });
+  });
+
+  it('the reason of a row nobody could confirm is no refusal', () => {
+    expect(MOTIVO_SEM_CONFIRMACAO_LI).toBe('sem-confirmacao');
+    const recusas: readonly string[] = codigoRecusaAnuncioLiSchema.options;
+    expect(recusas).not.toContain(MOTIVO_SEM_CONFIRMACAO_LI);
+  });
+
+  it('the code of a document that cannot be read is no job code and no refusal', () => {
+    const codigos: readonly string[] = [
+      ...codigoAnuncioLiSchema.options,
+      ...codigoRecusaAnuncioLiSchema.options,
+    ];
+    expect(CODIGO_ANUNCIO_ILEGIVEL_LI).toBe('documento-ilegivel');
+    expect(codigos).not.toContain(CODIGO_ANUNCIO_ILEGIVEL_LI);
+  });
+});
+
 describe('the answers drop what they do not know, at every level', () => {
   /** The same value with an unknown key in every object. */
   const comExtra = (v: unknown): unknown => {
@@ -156,6 +184,7 @@ describe('the answers drop what they do not know, at every level', () => {
         skuIncerto: null,
         ficha: FICHA,
         fichaEm: null,
+        fichaEnviadaEm: 7,
         url: null,
         atualizadoEm: null,
         vinculos: [{ produtoId: 'prod-a', tipo: 'tipo-de-amanha', idLi: null, removido: false }],

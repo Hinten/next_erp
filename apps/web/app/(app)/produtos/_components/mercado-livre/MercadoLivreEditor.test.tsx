@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { FormProvider, useForm } from 'react-hook-form';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Firestore } from 'firebase/firestore';
@@ -533,6 +534,34 @@ describe('write actions wait for the data they act on', () => {
     // ...and RELEASES. A gate that never opens is worse than the race it fixes.
     act(() => h.markLoading!('ML-DOC-1', false));
     await waitFor(() => expect(publicar().disabled).toBe(false));
+  });
+
+  it('disables them while the produto form is unsaved, and releases them once it is clean', async () => {
+    function ComOFormularioDoProduto() {
+      const form = useForm({ defaultValues: { nome: 'Camiseta' } });
+      return (
+        <FormProvider {...form}>
+          <input aria-label="Nome do produto" {...form.register('nome')} />
+          <MercadoLivreEditor produtoId="prod-1" db={{} as Firestore} />
+        </FormProvider>
+      );
+    }
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MantineTestProvider>
+        <QueryClientProvider client={qc}>
+          <ComOFormularioDoProduto />
+        </QueryClientProvider>
+      </MantineTestProvider>,
+    );
+    await waitFor(() => expect(publicar().disabled).toBe(false));
+    const digitar = (value: string) =>
+      fireEvent.change(screen.getByLabelText('Nome do produto'), { target: { value } });
+
+    digitar('Camiseta nova');
+    expect([publicar().disabled, comPrecos().disabled]).toEqual([true, true]);
+    digitar('Camiseta');
+    expect([publicar().disabled, comPrecos().disabled]).toEqual([false, false]);
   });
 
   it('holds the sibling write actions too, not just publish', async () => {

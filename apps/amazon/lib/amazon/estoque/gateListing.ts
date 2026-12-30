@@ -64,6 +64,12 @@ export const DADOS_LEITURA_ESTOQUE_AMAZON = [
   DADOS_LISTING_AMAZON.relacoes,
 ] as const;
 
+/** The daily reconcile's own: the same, plus the issues its pages report. */
+export const DADOS_LEITURA_RECONCILIACAO_AMAZON = [
+  ...DADOS_LEITURA_ESTOQUE_AMAZON,
+  DADOS_LISTING_AMAZON.issues,
+] as const;
+
 /** The `ItemRelationship` types the gate reads, as the model spells them. */
 export const TIPO_RELACAO_LISTING_AMAZON = TIPO_RELACAO_DO_GATE;
 

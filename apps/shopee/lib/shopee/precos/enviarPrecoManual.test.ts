@@ -12,6 +12,7 @@ import {
   type ShopeeClient,
 } from '@delfrance/integrations-shopee';
 import { produtoCollection } from '@delfrance/data/admin/collections';
+import { deferred } from '@delfrance/data/testing';
 
 import { proximaViradaDaCotaMs } from '../anuncios/pausarAnuncio';
 import type { VarLinkShopeeCru } from '../core/vinculosShopee';
@@ -1252,6 +1253,9 @@ describe('enviarPrecoManualShopee — `pausa` e `fatal` encerram o RESTO e ainda
     chamadasShopee: 1,
   });
 
+  /** One macrotask turn: every microtask the run queued for the answer just released has run. */
+  const esvaziar = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
   it.each([
     [
       'um FATAL e depois uma PAUSA',
@@ -1280,21 +1284,37 @@ describe('enviarPrecoManualShopee — `pausa` e `fatal` encerram o RESTO e ainda
       vi.stubEnv('SHOPEE_STOCK_CONCURRENT_DISPATCHES', '3');
       const m = mundo();
       const ids = semearAnchors(m, 3);
-      // Item 2 answers FIRST (1 ms), item 1 SECOND (8 ms); item 3 is still
-      // reading its price (20 ms) when both have aborted the run.
+      // Item 2 answers FIRST, item 1 SECOND; item 3 is still reading its price
+      // when both have aborted the run. ⚠️ The TEST releases each event: timers
+      // racing each other fire out of order on a CPU-starved runner.
+      const ambosEmVoo = deferred();
+      const respostaDoItem2 = deferred();
+      const respostaDoItem1 = deferred();
+      const leituraDoItem3 = deferred();
+      let emVoo = 0;
       m.enviar.mockImplementation(async (item: ItemDePreco) => {
         const chegaPrimeiro = item.itemId === ITEM + 1;
-        await new Promise((resolve) => setTimeout(resolve, chegaPrimeiro ? 1 : 8));
+        emVoo += 1;
+        if (emVoo === 2) ambosEmVoo.resolve();
+        await (chegaPrimeiro ? respostaDoItem2 : respostaDoItem1).promise;
         return chegaPrimeiro ? primeiro() : segundo();
       });
       const precosReais = m.lerPrecos.getMockImplementation();
       m.lerPrecos.mockImplementation(async (db: unknown, lidos: readonly string[]) => {
-        if (lidos.includes('prod-2')) await new Promise((resolve) => setTimeout(resolve, 20));
+        if (lidos.includes('prod-2')) await leituraDoItem3.promise;
         if (precosReais === undefined) throw new Error('fixture: leitor de preços ausente');
         return precosReais(db, lidos);
       });
 
-      const r = await rodar(m, ids);
+      const corrida = rodar(m, ids);
+      // Raced with the run, so one that ends early is a failure, never a hang.
+      await Promise.race([ambosEmVoo.promise, corrida]);
+      respostaDoItem2.resolve();
+      await esvaziar();
+      respostaDoItem1.resolve();
+      await esvaziar();
+      leituraDoItem3.resolve();
+      const r = await corrida;
 
       expect(m.enviar).toHaveBeenCalledTimes(2);
       expect(r.listings.map((l) => [l.outcome, l.motivo, l.codigo])).toEqual(esperadas);

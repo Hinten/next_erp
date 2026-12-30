@@ -346,7 +346,7 @@ async function remote(
 ) {
   const tool = checkTool(name);
   if (!tool.prepare && !Object.hasOwn(marketplaceTools, name)) return;
-  // Before any read of the account's listings or of orders, and before Mercado Livre is asked
+  // Before any read of the account's listings or of orders, and before a channel is asked
   // anything.
   const bits = await db.runTransaction((tx) => authorize(db, tx, actor, tool.permissions));
   requireAccount(bits, tool, input);

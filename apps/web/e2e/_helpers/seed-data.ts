@@ -11,6 +11,10 @@
 import { createHash } from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
 import {
+  CANAL_PROBLEMA_ANUNCIO,
+  PROBLEMAS_ANUNCIO_COLLECTION_PATH,
+  idProblemaAnuncio,
+  type EfeitoProblemaAnuncio,
   CANAL_AVISO,
   buildClienteBuscaPatch,
   clienteSchema,
@@ -45,6 +49,7 @@ import {
 } from '@delfrance/schemas';
 import { millisToMicros } from '@delfrance/core/datetime';
 import { escreverAviso, resolverAviso } from '@delfrance/data/admin/avisos';
+import { gravarProblemaAnuncio } from '@delfrance/data/admin/problemas-anuncio';
 import { db } from '@delfrance/test-fixtures';
 import { getRunId, workerIndex } from './run-id';
 import { ETIQUETA_CORES } from '../../lib/chat/etiquetaCores';
@@ -5979,6 +5984,60 @@ export async function escreverAvisoReal(conta: string, loja: string): Promise<st
     { increment: (by) => FieldValue.increment(by), agoraUs: millisToMicros(Date.now()) },
   );
   return chave;
+}
+
+/**
+ * One open listing problem of the Shopee conta `conta`, through the real writer —
+ * the one the channel triggers use. Returns the row's id.
+ */
+export async function escreverProblemaAnuncioReal(
+  conta: string,
+  p: {
+    anuncioId: string;
+    sku: string;
+    efeito: EfeitoProblemaAnuncio;
+    codigo: string;
+    /** Default: a produto that does not exist. */
+    produtoId?: string;
+  },
+): Promise<string> {
+  const alvo = { canal: CANAL_PROBLEMA_ANUNCIO.shopee, contaId: conta, anuncioId: p.anuncioId };
+  await gravarProblemaAnuncio(
+    db(),
+    alvo,
+    { produtoId: p.produtoId ?? `${conta}-produto`, sku: p.sku, linkDocId: null },
+    {
+      tipo: 'problema',
+      conteudo: {
+        efeito: p.efeito,
+        codigos: [p.codigo],
+        problemas: [
+          {
+            codigo: p.codigo,
+            motivo: `Motivo ${p.codigo}`,
+            remedio: null,
+            secoes: [],
+            evidencias: [],
+            prazo: null,
+          },
+        ],
+        motivoLido: true,
+        prazo: null,
+      },
+    },
+    Date.now(),
+  );
+  return idProblemaAnuncio(alvo);
+}
+
+export async function lerProblemaAnuncio(id: string): Promise<Record<string, unknown> | undefined> {
+  return (await db().collection(PROBLEMAS_ANUNCIO_COLLECTION_PATH).doc(id).get()).data();
+}
+
+export async function cleanupProblemasAnuncio(ids: string[]): Promise<void> {
+  const batch = db().batch();
+  for (const id of ids) batch.delete(db().collection(PROBLEMAS_ANUNCIO_COLLECTION_PATH).doc(id));
+  await batch.commit();
 }
 
 /** Resolve an aviso through the real resolver — the first half of a reopen. */

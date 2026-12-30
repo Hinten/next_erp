@@ -10,6 +10,7 @@ import {
   historicoModificacaoMeta,
   historicoModificacaoPedidoMeta,
   orderMLMeta,
+  problemaAnuncioMeta,
 } from '@delfrance/schemas';
 import { GRUPO_ECONOMICO_COLLECTION_PATH } from '@delfrance/core/tenant';
 
@@ -55,6 +56,7 @@ const PATH_IDENTIFIERS: Record<string, string> = {
   'historicoModificacaoMeta.collectionPath': historicoModificacaoMeta.collectionPath,
   'historicoModificacaoPedidoMeta.collectionPath': historicoModificacaoPedidoMeta.collectionPath,
   'orderMLMeta.collectionPath': orderMLMeta.collectionPath,
+  'problemaAnuncioMeta.collectionPath': problemaAnuncioMeta.collectionPath,
 };
 
 const dataDir = dirname(fileURLToPath(import.meta.url));

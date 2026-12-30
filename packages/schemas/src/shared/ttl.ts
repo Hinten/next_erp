@@ -265,4 +265,9 @@ export const TTL_POLICIES: readonly TtlPolicy[] = [
     collectionGroup: 'turnosIa',
     motivo: 'apps/whatsapp AI attendant: every turn, 30 days after it starts.',
   },
+  {
+    collectionGroup: 'problemasAnuncio',
+    motivo:
+      'Listing problems: a row 90 days after it is resolved. Open and ignored rows are never stamped.',
+  },
 ];

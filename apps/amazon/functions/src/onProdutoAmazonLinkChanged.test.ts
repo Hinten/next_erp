@@ -54,6 +54,10 @@ vi.mock('../../lib/amazon/ancora/integracoesComProdutoAmazon', async (importOrig
   return { ...real, ...ancora };
 });
 
+/** The `problemasAnuncio` arm: its own gate and reads are `lib/amazon/problemas`' suite. */
+const problemas = vi.hoisted(() => ({ encerrarProblemaDoLinkAmazon: vi.fn() }));
+vi.mock('../../lib/amazon/problemas/encerrarProblema', () => problemas);
+
 /**
  * A handle that THROWS on any touch: a read slipped in anywhere fails the test even if it
  * bypassed the `getDb` call count.
