@@ -149,6 +149,8 @@ export const respostaAnuncioLiSchema = z.object({
   }),
   /** `null` = nobody confirmed these values yet. */
   fichaEm: z.number().nullable(),
+  /** `fichaEm` of the card the last started Enviar took. A backend older than this leaves it out. */
+  fichaEnviadaEm: z.number().nullable().default(null),
   url: z.string().nullable(),
   atualizadoEm: z.number().nullable(),
   vinculos: z.array(

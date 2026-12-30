@@ -836,8 +836,8 @@ describe('the end of a click', () => {
     ['no answer', new LojaIntegradaClientNetworkError()],
     ['a 5xx nobody owns', new LojaIntegradaClientHttpError('Erro interno.', 500, null)],
     [
-      'a 5xx whose code leaves room for a job',
-      new LojaIntegradaClientHttpError('Frase.', 503, CODIGO_ERRO_LI.anuncioNaoIniciado),
+      'a 5xx whose code this build does not know',
+      new LojaIntegradaClientHttpError('Frase.', 503, 'LI_CODIGO_NOVO'),
     ],
     ['a row that says so itself', linha({ resultado: falha, motivo: 'sem-confirmacao' })],
     ['a 200 with no row', { ...linha(), listings: [] }],

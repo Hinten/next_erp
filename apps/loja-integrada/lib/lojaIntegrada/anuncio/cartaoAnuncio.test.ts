@@ -35,6 +35,7 @@ import {
   lerCartaoAnuncioLi,
 } from './cartaoAnuncio';
 import { PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS } from './estadoAnuncio';
+import { iniciarStatusAnuncioLi } from './inicioStatus';
 
 beforeEach(() => {
   vi.stubGlobal('fetch', () => {
@@ -131,6 +132,7 @@ describe('the whole card', () => {
       skuIncerto: null,
       ficha: FICHA_VAZIA,
       fichaEm: null,
+      fichaEnviadaEm: null,
       url: null,
       atualizadoEm: null,
       vinculos: [
@@ -157,6 +159,7 @@ describe('the whole card', () => {
       atualizadoEm: ANTES_MS,
       ficha: FICHA_GUARDADA,
       fichaEm: ANTES_MS - 1,
+      fichaEnviadaEm: ANTES_MS - 2,
     };
     const nota = { codigo: 'fluxo-nao-enviado', mensagem: 'Não enviado.' };
     const r = await cartaoDe({
@@ -318,6 +321,7 @@ describe('a document that does not read whole', () => {
     urlDe: ID_PAI_ANUNCIO_LI,
     ficha: FICHA_GUARDADA,
     fichaEm: ANTES_MS,
+    fichaEnviadaEm: ANTES_MS,
     avisos: [{ codigo: 'c', mensagem: 'm' }],
   };
   const { membros: _membros, urlDe: _urlDe, ...DO_DOCUMENTO } = BOM;
@@ -341,6 +345,7 @@ describe('a document that does not read whole', () => {
     ['avisos', { avisos: [] }],
     ['ficha', { ficha: FICHA_VAZIA }],
     ['fichaEm', { fichaEm: null }],
+    ['fichaEnviadaEm', { fichaEnviadaEm: null }],
     ['url', { url: null }],
     ['urlDe', { url: null }],
     ['codigo', { codigo: null }],
@@ -462,17 +467,49 @@ describe('a running job', () => {
     });
   });
 
-  it('a click refused over a finished job ⇒ the card is newer than the job; NEAR-MISS an accepted one ⇒ not', async () => {
+  it('a click refused over a finished job ⇒ a card no Enviar took; NEAR-MISS an accepted one ⇒ taken', async () => {
     const rig = montar({ filho: { nome: '' } });
-    guardar(rig);
+    guardar(rig, { fichaEnviadaEm: ANTES_MS });
     expect((await rig.clicarEnviar({ ficha: FICHA_GUARDADA })).kind).toBe('recusado');
-    expect(await cartao(rig)).toMatchObject({ fichaEm: AGORA_MS, atualizadoEm: ANTES_MS });
+    expect(await cartao(rig)).toMatchObject({
+      fichaEm: AGORA_MS,
+      fichaEnviadaEm: ANTES_MS,
+      atualizadoEm: ANTES_MS,
+    });
 
     const bom = montar();
-    guardar(bom);
+    guardar(bom, { fichaEnviadaEm: ANTES_MS });
     expect((await bom.clicarEnviar({ ficha: FICHA_GUARDADA })).kind).toBe('iniciado');
-    expect(await cartao(bom)).toMatchObject({ fichaEm: AGORA_MS, atualizadoEm: AGORA_MS });
+    expect(await cartao(bom)).toMatchObject({
+      fichaEm: AGORA_MS,
+      fichaEnviadaEm: AGORA_MS,
+      atualizadoEm: AGORA_MS,
+    });
   });
+
+  it.each([ACAO_ANUNCIO_LI.pausar, ACAO_ANUNCIO_LI.reativar] as const)(
+    '⚠️ a card a refused click saved, then a %s ⇒ still a card no Enviar took, though the job is newer',
+    async (acao) => {
+      const rig = montar({ filho: { nome: '' } });
+      guardar(rig, { fichaEnviadaEm: ANTES_MS });
+      expect((await rig.clicarEnviar({ ficha: FICHA_GUARDADA })).kind).toBe('recusado');
+      rig.relogio.agoraMs += MINUTO_MS;
+      const deps = {
+        agoraMs: () => rig.relogio.agoraMs,
+        novoId: () => 'exec-status',
+        agendador: rig.agendador,
+      };
+      const alvo = { contaId: CONTA_ENVIAR_LI, produtoId: RAIZ_ENVIAR_LI, acao };
+      expect((await iniciarStatusAnuncioLi(asDb(rig.db), alvo, deps)).kind).toBe('iniciado');
+      expect(await cartao(rig)).toMatchObject({
+        acao,
+        ficha: FICHA_GUARDADA,
+        fichaEm: AGORA_MS,
+        fichaEnviadaEm: ANTES_MS,
+        atualizadoEm: AGORA_MS + MINUTO_MS,
+      });
+    },
+  );
 });
 
 describe('the first send, the lost create, the address and the pause', () => {
