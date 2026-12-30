@@ -354,7 +354,13 @@ existing migration queue and preserve the receipts.
   channels for each video on the Vídeos tab: the MCP cannot measure format or
   duration and leaves both channel flags off. Base64 is bounded by the 8 MiB
   request, so larger files must come through `preparar_envios` or the ChatGPT
-  `file` parameter.
+  `file` parameter. The review says in words which file enters, leaves and
+  stays, and that a file that leaves is deleted for good. Open both files from
+  the review before approving: the staged one comes from the console action
+  `arquivo` (`{ uploadId, parte }`, 8 MiB parts, owner-checked, not an MCP
+  tool). Deploy the functions before or together with the web app, or opening a
+  staged file fails. After approval, the Anexos tab shows the name the file was
+  sent with.
 - For a new product, stage two photos, a PDF and an MP4 first, then file ONE
   `propor_produto` with `variacoes`, `detalhesVariacoes` (SKU, GTIN, name and
   supplier code of each combination), `fotos` (one tied to an option through

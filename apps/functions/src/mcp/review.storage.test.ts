@@ -44,6 +44,7 @@ import {
   tabelaDeMedidasCollection,
 } from '@delfrance/data/admin/collections';
 import { stage, thumbnail } from './photos';
+import { stagedFile, stageMedia } from './media';
 
 if (!process.env.FIRESTORE_EMULATOR_HOST || process.env.GCLOUD_PROJECT !== 'demo-erp')
   throw new Error('Run only via firebase emulators:exec --project demo-erp');
@@ -1127,6 +1128,11 @@ it('stages videos and attachments privately and attaches them only on approval',
   expect((await file.exists())[0]).toBe(false);
   expect(await review(db, operator, approve(requestId))).toMatchObject({ status: 'applied' });
   expect((await file.exists())[0]).toBe(true);
+  // The entry holds no name, so the file's own record is what names it from now on.
+  expect((await arquivoCollection.docRef(db, {}, id + '_' + hash).get()).data()).toMatchObject({
+    originalFilename: 'ficha.pdf',
+    contentType: 'application/pdf',
+  });
   expect((await product.get()).get('anexos')).toEqual([
     { arquivoOuterRef: 'documents/arquivos/' + id + '_' + hash },
   ]);
@@ -1149,6 +1155,32 @@ it('stages videos and attachments privately and attaches them only on approval',
   expect((await product.get()).get('videos')).toMatchObject([
     { usarMercadoLivre: false, usarShopee: false, formato: null },
   ]);
+});
+it('serves a staged file to its owner in parts, and to nobody else', async () => {
+  if (!process.env.FIREBASE_STORAGE_EMULATOR_HOST) throw new Error('Storage emulator required');
+  const parte = 8 * 1024 * 1024;
+  // One byte past the first part: the last byte must arrive, in a part of its own.
+  const pdf = Buffer.alloc(parte + 1, 7);
+  pdf.write('%PDF-1.4');
+  pdf[parte] = 9;
+  const { uploadId } = await stageMedia(db, operator, {
+    tipo: 'anexo',
+    nome: 'arte.pdf',
+    base64: pdf.toString('base64'),
+  });
+  const read = (n: number, person = operator) => stagedFile(db, person, { uploadId, parte: n });
+  const [first, last] = [await read(0), await read(1)];
+  expect([first, last]).toMatchObject(
+    [0, 1].map(() => ({ contentType: 'application/pdf', partes: 2 })),
+  );
+  const joined = Buffer.concat([first, last].map((p) => Buffer.from(p.base64, 'base64')));
+  expect(joined.equals(pdf)).toBe(true);
+  await expect(read(2)).rejects.toThrow(/Parte do arquivo/);
+  const stranger = randomUUID();
+  await usuarioCollection.docRef(db, {}, stranger).set({ ativo: true, isSuperUser: true });
+  await expect(read(0, { ...operator, uid: stranger })).rejects.toThrow(/ausente ou expirado/);
+  await mcpRecords.uploads.docRef(db, {}, uploadId).update({ expiresAt: Date.now() - 1 });
+  await expect(read(0)).rejects.toThrow(/ausente ou expirado/);
 });
 it('creates a new product with its photos, videos and attachments in a single approval', async () => {
   if (!process.env.FIREBASE_STORAGE_EMULATOR_HOST) throw new Error('Storage emulator required');

@@ -44,6 +44,15 @@ vi.mock('@/lib/produtos/fotoCapa', async (original) => ({
     photo: { url: 'https://fotos.example.test/' + ids[0] + '.jpg' },
   }),
 }));
+// No Firestore traffic: the stored attachments of a media proposal are not found.
+vi.mock('@delfrance/storage', async (original) => ({
+  ...(await original<typeof import('@delfrance/storage')>()),
+  arquivoCollection: { docRef: (_db: unknown, _params: unknown, id: string) => ({ id }) },
+}));
+vi.mock('@delfrance/data/hooks', async (original) => ({
+  ...(await original<typeof import('@delfrance/data/hooks')>()),
+  useDocSnapshot: () => ({ data: null, loading: false, error: undefined }),
+}));
 vi.mock('@/lib/mercado-livre/client', async (original) => ({
   ...(await original<typeof import('@/lib/mercado-livre/client')>()),
   useMercadoLivreClient: () => ({ sizeChartSync: mocks.sync, migrarAnuncio: mocks.migrate }),
@@ -650,7 +659,7 @@ describe('catalog review', () => {
       },
     });
     expect(screen.getByText('Vídeos e anexos', { exact: false })).toBeTruthy();
-    expect(screen.getByText(/2\. ficha\.pdf/)).toBeTruthy();
+    expect(screen.getByText('ficha.pdf')).toBeTruthy();
     expect(photo).not.toHaveBeenCalled();
   });
 });

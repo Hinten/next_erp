@@ -49,6 +49,8 @@ export interface PutArquivoAdminArgs {
   resizeState?: 'pending' | 'done' | null;
   /** Marketplace cache entries stamped on the Arquivo (arrayUnion on a dedup hit). */
   externalIds?: readonly ExternalId[];
+  /** The name the file had when it was sent, shown to operators. */
+  originalFilename?: string | null;
 }
 
 export interface PutArquivoAdminResult {
@@ -92,7 +94,7 @@ export async function putArquivoAdmin(args: PutArquivoAdminArgs): Promise<PutArq
       filetype: args.filetype,
       filepath,
       filename,
-      originalFilename: null,
+      originalFilename: args.originalFilename ?? null,
       contentType: normalizeContentType(args.contentType),
       url: null,
       externalIds: [...(args.externalIds ?? [])],
@@ -120,6 +122,10 @@ export async function putArquivoAdmin(args: PutArquivoAdminArgs): Promise<PutArq
   const patch: Record<string, unknown> = { url };
   if (existingData != null && args.externalIds && args.externalIds.length > 0) {
     patch.externalIds = FieldValue.arrayUnion(...args.externalIds);
+  }
+  // An anchor an earlier attempt left may hold no name, or already hold one: keep it.
+  if (existingData != null && args.originalFilename && !existingData.originalFilename) {
+    patch.originalFilename = args.originalFilename;
   }
   await ref.update(patch);
 
