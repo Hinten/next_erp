@@ -109,7 +109,8 @@ export function FaixaTaxaFixaPesoEditor({
               ignored on the MAX bound (`0,499` behaves as `0,49`) but fully
               observable on the MIN bound: `0,251` behaves as `0,26`, so
               truncating it to `0,25` would WIDEN the band. Both directions
-              are pinned by `faixaTaxaFixaPeso.test.ts`.
+              are pinned next to the engine, in `@delfrance/schemas`'
+              `precoCalculo.test.ts`.
 
               What the cap removes is a digit that only ever restates a
               coarser bound — including bands spanning no grid step at all

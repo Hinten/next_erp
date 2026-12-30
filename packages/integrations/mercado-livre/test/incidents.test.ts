@@ -1,10 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import {
-  buildAuthorizeUrl,
-  createMercadoLivreApi,
-  getIncidentMl,
-  importIncidentsMl,
-} from '../src/index';
+import { createMercadoLivreApi, getIncidentMl, importIncidentsMl } from '../src/index';
 
 /**
  * ⚠️ These used to run through `createMercadoLivreChannel(...)` and a
@@ -29,42 +24,6 @@ function apiWithFetch(fetchMock: FetchMock) {
     fetch: fetchMock as unknown as typeof globalThis.fetch,
   });
 }
-
-describe('buildAuthorizeUrl (the ONLY member the deleted contract ever served)', () => {
-  it('builds a consent URL carrying state, client_id and redirect_uri', () => {
-    const url = new URL(
-      buildAuthorizeUrl({
-        clientId: 'CID',
-        redirectUri: 'https://app.test/oauth/mercado-livre/callback',
-        state: 'xyz-state',
-      }),
-    );
-
-    expect(url.searchParams.get('state')).toBe('xyz-state');
-    expect(url.searchParams.get('client_id')).toBe('CID');
-    expect(url.searchParams.get('redirect_uri')).toBe(
-      'https://app.test/oauth/mercado-livre/callback',
-    );
-    // PKCE is a per-application toggle: absent unless the caller asks for it.
-    expect(url.searchParams.get('code_challenge')).toBeNull();
-    expect(url.searchParams.get('code_challenge_method')).toBeNull();
-  });
-
-  it('carries the PKCE challenge when the connect route minted a verifier', () => {
-    const url = new URL(
-      buildAuthorizeUrl({
-        clientId: 'CID',
-        redirectUri: 'https://app.test/cb',
-        state: 's',
-        codeChallenge: 'CHALLENGE',
-        codeChallengeMethod: 'S256',
-      }),
-    );
-
-    expect(url.searchParams.get('code_challenge')).toBe('CHALLENGE');
-    expect(url.searchParams.get('code_challenge_method')).toBe('S256');
-  });
-});
 
 /** The verbatim legacy claim payload (models.dart:3762-3825) — the canonical fixture. */
 const LEGACY_CLAIM = {

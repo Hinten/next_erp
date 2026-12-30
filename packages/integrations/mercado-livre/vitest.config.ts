@@ -1,6 +1,6 @@
 import { defineConfig } from 'vitest/config';
 
-// Scaffold smoke tests — node environment, no Firebase/cert/env needed.
+// Offline unit suite — node environment, no Firebase/cert/env needed.
 export default defineConfig({
   test: {
     environment: 'node',
