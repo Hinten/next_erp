@@ -21,6 +21,7 @@ import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useWhatsappClient, WhatsappClientHttpError } from '@/lib/whatsapp/client';
 import { queryRetry } from '@/lib/query/queryRetry';
 import { ehErroDoWhatsapp } from './campos';
+import { ConferirTab } from './ConferirTab';
 import { GeralTab } from './GeralTab';
 import { InstrucoesTab } from './InstrucoesTab';
 import { LimitesTab } from './LimitesTab';
@@ -142,6 +143,7 @@ export function AtendenteIa() {
           <Tabs.Tab value="politicas">Políticas</Tabs.Tab>
           <Tabs.Tab value="limites">Limites</Tabs.Tab>
           <Tabs.Tab value="testar">Testar</Tabs.Tab>
+          <Tabs.Tab value="conferir">Conferir</Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="geral" pt="md">
           <GeralTab {...aba} />
@@ -173,6 +175,9 @@ export function AtendenteIa() {
             versaoPublicada={atual.versaoPublicada}
             podeTestar={podeEditar && client !== null && !semTitulo}
           />
+        </Tabs.Panel>
+        <Tabs.Panel value="conferir" pt="md">
+          <ConferirTab />
         </Tabs.Panel>
       </Tabs>
 

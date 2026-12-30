@@ -281,9 +281,13 @@ it('takes from a tool what a person may read, never a price or an id', () => {
   ).toEqual(['Calça', '2']);
 });
 
-it('reads a long message made to be slow without holding the server', () => {
+it.each([
+  ['um e ', 4_000],
+  ['a ', 20_000],
+])('reads "%s" repeated without holding the server', (parte, vezes) => {
   const inicio = performance.now();
-  conferir('Oi!', { cliente: Array.from({ length: 5 }, () => 'um e '.repeat(819)) });
-  // It took over five seconds before the number of words was bounded.
-  expect(performance.now() - inicio).toBeLessThan(1_000);
+  conferir('Oi!', { cliente: [parte.repeat(vezes)] });
+  // Milliseconds here, and over ten seconds if a pattern stops being bounded: far enough
+  // apart for a busy CI machine.
+  expect(performance.now() - inicio).toBeLessThan(4_000);
 });

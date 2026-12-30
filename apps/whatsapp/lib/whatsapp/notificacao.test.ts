@@ -31,10 +31,10 @@ const {
   processMessagesField,
   recessoEmVigor,
   WhatsappMediaAnchorMissingError,
-  mensagemDoOperador,
   OPERADOR_ATIVO_MS,
   OPERADOR_ATIVO_LIMITE,
 } = await import('./processMessages');
+const { mensagemDoOperador } = await import('./autoria');
 const { WhatsappVinculoConflitoError } = await import('./contatos');
 const { conversaDocId, mensagemDocId, senderId } = await import('./ids');
 

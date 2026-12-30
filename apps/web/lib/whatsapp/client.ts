@@ -32,9 +32,11 @@ import {
   type WhatsappDestino,
   type Cliente,
   type WhatsappVinculoResumo,
+  revisaoIaRespostaSchema,
   testarIaRespostaSchema,
   type ConfigAtendimentoIaEditavel,
   type TestarIaPedido,
+  type RevisaoIaResposta,
   type TestarIaResposta,
 } from '@delfrance/schemas';
 
@@ -254,6 +256,8 @@ export interface WhatsappClient {
   }): Promise<{ numero: number }>;
   /** One turn of a test chat, with the settings as they are on the page. Saves nothing. */
   iaTestar(pedido: TestarIaPedido): Promise<TestarIaResposta>;
+  /** What the AI wrote beside what people answered. `null` = the newest. */
+  iaRevisao(cursor: string | null): Promise<RevisaoIaResposta>;
   templates(conversaId: string): Promise<{ modelos: WhatsappModelo[] }>;
   templateMessage(
     conversaId: string,
@@ -457,6 +461,12 @@ export function createWhatsappClient(config: {
     iaModelos: () => call('GET', '/api/whatsapp/ia/modelos', whatsappIaModelosSchema),
     iaSalvar: (pedido) => call('POST', '/api/whatsapp/ia/config', z.object({}), pedido),
     iaTestar: (pedido) => call('POST', '/api/whatsapp/ia/testar', testarIaRespostaSchema, pedido),
+    iaRevisao: (cursor) =>
+      call(
+        'GET',
+        `/api/whatsapp/ia/revisao${cursor === null ? '' : `?cursor=${cursor}`}`,
+        revisaoIaRespostaSchema,
+      ),
     iaPublicar: (pedido) =>
       call('POST', '/api/whatsapp/ia/publicar', z.object({ numero: z.number().int() }), pedido),
     templates: (conversaId) =>

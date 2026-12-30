@@ -19,7 +19,10 @@ const PERM_INTEGRACAO_DELETE = 1n << 58n;
  * The modes that work today, and the only ones an account can be raised to. A mode chosen
  * before the code behind it exists would switch itself on the day that code is deployed.
  */
-export const MODOS_DISPONIVEIS_IA: readonly ModoAtendimentoIa[] = [MODO_ATENDIMENTO_IA.desligada];
+export const MODOS_DISPONIVEIS_IA: readonly ModoAtendimentoIa[] = [
+  MODO_ATENDIMENTO_IA.desligada,
+  MODO_ATENDIMENTO_IA.sombra,
+];
 
 /** What a WhatsApp account still needs before the AI can work on it. */
 export function faltaParaLigarIa(

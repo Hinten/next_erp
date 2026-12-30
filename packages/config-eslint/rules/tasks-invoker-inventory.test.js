@@ -70,6 +70,8 @@ const INVENTORY = {
   // ---- codebase `whatsapp` ------------------------------------------------
   'apps/whatsapp/functions/src/processNotification.ts':
     'The WhatsApp Cloud API notification handler. Enqueued by the receiver route only.',
+  'apps/whatsapp/functions/src/processarTurnoIa.ts':
+    'One turn of the AI attendant (ADR 0017). Enqueued by processWhatsappNotification for each customer message, and by itself when more arrived meanwhile or the provider failed: always the FUNCTIONS runtime SA, never the App Hosting one.',
 
   // ---- codebase `loja-integrada` -------------------------------------------
   'apps/loja-integrada/functions/src/filaLeitura.ts':

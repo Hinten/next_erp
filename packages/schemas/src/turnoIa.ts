@@ -78,6 +78,8 @@ export const turnoIaSchema = z.object({
   detalhe: z.string().max(500).nullable().default(null),
   ferramentas: z.array(ferramentaTurnoIaSchema).default([]),
   uso: usoTurnoIaSchema.nullable().default(null),
+  /** Time of the newest customer message it read. What a person wrote after it is their answer. */
+  ultimaMensagemEm: millisSinceEpoch().nullable().default(null),
   criadoEm: millisSinceEpoch(),
   concluidoEm: millisSinceEpoch().nullable().default(null),
   /** TTL (`./shared/ttl`): `RETENCAO_TURNO_IA_DIAS` after `criadoEm`, on every turn. */
@@ -139,13 +141,30 @@ export const controleIaSchema = z.object({
       /** More than one when a person has duplicated records and proved each of them. */
       clienteIds: z.array(z.string().min(1)),
       falhas: z.number().int().nonnegative(),
+      /** Hashes of what each counted failure compared: the same data twice is one failure. */
+      tentativas: z.array(z.string()).default([]),
     })
     .nullable()
     .default(null),
-  /** Who is generating, and until when nobody else may. */
+  /** Messages whose audio gave no text: heard once, not in every turn. */
+  audiosIlegiveis: z.array(z.string()).default([]),
+  /** The turn being generated (its id), and until when no other may start. */
   lease: z
     .object({ id: z.string().min(1), ate: millisSinceEpoch() })
     .nullable()
     .default(null),
 });
 export type ControleIa = z.infer<typeof controleIaSchema>;
+
+/** ⚠️ Admin-only and default-deny: not a DomainSchema, not in `ALL_DOMAINS`. */
+export const LIMITE_IA_COLLECTION_PATH = 'limitesIa';
+
+/**
+ * `limitesIa/{chave}` — how much of one limit was used in one window: turns of a customer
+ * in an hour or a day, seconds of audio, dollars of all accounts. The window is in the id.
+ */
+export const limiteIaSchema = z.object({
+  used: z.number().nonnegative(),
+  /** TTL (`./shared/ttl`): two days after the window started. */
+  expiraEm: ttlExpiry(),
+});

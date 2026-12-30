@@ -126,6 +126,7 @@ describe('confirmar_cliente', () => {
       clienteDaConversaId: 'maria',
       clienteIds: ['maria'],
       falhas: 0,
+      tentativas: [],
     });
     expect(await usar('buscar_cliente')).toEqual({ confirmado: true });
   });
@@ -195,21 +196,36 @@ describe('confirmar_cliente', () => {
     expect(confirmacao()).toBeUndefined();
   });
 
+  it('counts the same wrong data once, however many turns read it', async () => {
+    const docs = base();
+    const texto = '11111, 22222, 99999-999 e 88888-888';
+    const tentar = async (args: Doc) => {
+      const m = montar(docs, texto);
+      expect(await m.usar('confirmar_cliente', args)).toMatchObject(NAO);
+      return (m.confirmacao() as Doc).falhas;
+    };
+    expect(await tentar({ numeroPedido: '11111', cep: '99999-999' })).toBe(1);
+    expect(await tentar({ numeroPedido: '11111', cep: '99999999' })).toBe(1);
+    expect(await tentar({ numeroPedido: '22222', cep: '88888-888' })).toBe(2);
+    // Each half was tried, but not together: it may be right, so it is a guess.
+    expect(await tentar({ numeroPedido: '11111', cep: '88888-888' })).toBe(3);
+  });
+
   it('compares once per answer, and calls a person after three failures', async () => {
     const docs = base();
-    const errar = async () => {
-      const m = montar(docs, '11111 e 99999-999');
-      const r = await m.usar('confirmar_cliente', { numeroPedido: '11111', cep: '99999999' });
+    const errar = async (numeroPedido: string) => {
+      const m = montar(docs, `${numeroPedido} e 99999-999`);
+      const r = await m.usar('confirmar_cliente', { numeroPedido, cep: '99999999' });
       return { ...m, r };
     };
-    const primeira = await errar();
+    const primeira = await errar('11111');
     // Asked again in the same turn: the same answer, and nothing is counted.
     expect(
       await primeira.usar('confirmar_cliente', { numeroPedido: '11111', cep: '99999999' }),
     ).toEqual(primeira.r);
     expect(primeira.confirmacao()).toMatchObject({ falhas: 1 });
-    expect((await errar()).ctx.memoria.transferencia).toBeNull();
-    const terceira = await errar();
+    expect((await errar('11112')).ctx.memoria.transferencia).toBeNull();
+    const terceira = await errar('11113');
     expect(terceira.ctx.memoria.transferencia).toBe('clienteNaoConfirmado');
     expect(terceira.confirmacao()).toMatchObject({ falhas: 3 });
     // The right data does not reopen it.

@@ -98,7 +98,11 @@ it('finds, confirms and shows the order', async () => {
   expect(await usar('confirmar_cliente', { ...dados, cep: '01310-100' })).toMatchObject({
     confirmado: true,
   });
-  expect(await confirmacao()).toEqual({ clienteDaConversaId: id, clienteIds: [id], falhas: 0 });
+  expect(await confirmacao()).toMatchObject({
+    clienteDaConversaId: id,
+    clienteIds: [id],
+    falhas: 0,
+  });
   for (const args of [{}, { numeroPedido: numero }])
     expect(await usar('buscar_pedidos', args)).toMatchObject({
       pedidos: [{ pedidoId: id, numero, entrega: { situacao: 'enviado' } }],
@@ -106,8 +110,8 @@ it('finds, confirms and shows the order', async () => {
 });
 
 it('counts two failed attempts made at the same time', async () => {
-  const errar = () =>
-    turno('99999-999 e 88888')('confirmar_cliente', { numeroPedido: '88888', cep: '99999-999' });
-  await Promise.all([errar(), errar()]);
+  const errar = (numeroPedido: string) =>
+    turno(`99999-999 e ${numeroPedido}`)('confirmar_cliente', { numeroPedido, cep: '99999-999' });
+  await Promise.all([errar('88888'), errar('88889')]);
   expect(await confirmacao()).toMatchObject({ clienteIds: [], falhas: 2 });
 });

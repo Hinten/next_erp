@@ -68,8 +68,11 @@ describe('salvarConfigIa', () => {
   it('refuses a mode that does not work yet, and always lets one go down', async () => {
     const id = randomUUID();
     await integracaoCollection.set(db, {}, id, { tipo: INTEGRACAO_TIPO.whatsapp, nome: 'Loja' });
-    await expect(salvar(0, { contas: { [id]: { modo: 'sombra' } } })).rejects.toThrow(
+    await expect(salvar(0, { contas: { [id]: { modo: 'automatica' } } })).rejects.toThrow(
       'ainda não está disponível',
+    );
+    await expect(salvar(0, { contas: { [id]: { modo: 'sombra' } } })).rejects.toThrow(
+      'sem lista de preços',
     );
     await ref.set({ contas: { [id]: { modo: 'automatica' } }, revisao: 1 });
     // The account has no price list, and turning the AI off still works.

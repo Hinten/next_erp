@@ -27,7 +27,7 @@ const MODOS = [
   {
     value: MODO_ATENDIMENTO_IA.sombra,
     label: 'Sombra',
-    faz: 'A IA escreve respostas só para conferência. Ninguém as recebe.',
+    faz: 'A IA lê as mensagens e escreve respostas só para a aba Conferir. O cliente não recebe nada.',
   },
   {
     value: MODO_ATENDIMENTO_IA.sugestao,

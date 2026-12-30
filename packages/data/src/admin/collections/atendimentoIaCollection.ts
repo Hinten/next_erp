@@ -3,6 +3,8 @@ import {
   configAtendimentoIaMeta,
   configAtendimentoIaSchema,
   controleIaSchema,
+  LIMITE_IA_COLLECTION_PATH,
+  limiteIaSchema,
   turnoIaMeta,
   turnoIaSchema,
   versaoPromptIaMeta,
@@ -13,7 +15,7 @@ import { defineAdminCollection } from '../defineAdminCollection';
 
 /**
  * Admin-SDK handles of the WhatsApp AI attendant (ADR 0017). The server is the
- * only writer of all four.
+ * only writer of all five.
  *
  * ⚠️ Read the settings with `lerConfigAtendimentoIa(snap.data())`, never with
  * this handle's `parseRead`: that returns the raw document when a field is
@@ -38,4 +40,10 @@ export const turnoIaCollection = defineAdminCollection({
 export const controleIaCollection = defineAdminCollection({
   path: CONTROLE_IA_COLLECTION_PATH,
   schema: controleIaSchema,
+});
+
+/** Usage counters, one document per limit and window. */
+export const limiteIaCollection = defineAdminCollection({
+  path: LIMITE_IA_COLLECTION_PATH,
+  schema: limiteIaSchema,
 });
