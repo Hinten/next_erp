@@ -8,8 +8,12 @@ vi.mock('@/lib/auth/verifyCaller', async (importActual) => ({
   ...(await importActual<typeof import('@/lib/auth/verifyCaller')>()),
   verifyCaller: h.verifyCaller,
 }));
-const { ConfigIaConflitoError, ConfigIaRecusadaError, publicarPromptIaSchema } =
-  await import('./config');
+const {
+  ConfigIaConflitoError,
+  ConfigIaRecusadaError,
+  IaIndisponivelError,
+  publicarPromptIaSchema,
+} = await import('./config');
 const { mudarConfigIa } = await import('./rotaConfig');
 
 const pedir = (body: string) =>
@@ -52,6 +56,8 @@ it('tells a conflict from a refusal, and hides neither a bug nor its own', async
   h.mudar.mockRejectedValueOnce(new ConfigIaRecusadaError('Sem rascunho.'));
   const recusa = await pedir(OK);
   expect([recusa.status, await recusa.json()]).toEqual([400, { error: 'Sem rascunho.' }]);
+  h.mudar.mockRejectedValueOnce(new IaIndisponivelError('Demorou.'));
+  expect((await pedir(OK)).status).toBe(503);
   h.mudar.mockRejectedValueOnce(new TypeError('bug'));
   await expect(pedir(OK)).rejects.toThrow('bug');
 });

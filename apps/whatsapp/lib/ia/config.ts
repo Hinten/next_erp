@@ -11,6 +11,8 @@ import {
   configAtendimentoIaParaEditar,
   configAtendimentoIaSchema,
   faltaParaLigarIa,
+  lacunasDaPolitica,
+  lacunasDoPrompt,
   modoAtendimentoIaSchema,
   MODOS_DISPONIVEIS_IA,
   PROMPT_PADRAO_ATENDIMENTO_IA,
@@ -32,6 +34,14 @@ export class ConfigIaRecusadaError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'ConfigIaRecusadaError';
+  }
+}
+
+/** The model or Google did not answer. Trying again may work. */
+export class IaIndisponivelError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'IaIndisponivelError';
   }
 }
 
@@ -83,6 +93,13 @@ export function salvarConfigIa(
       throw new ConfigIaRecusadaError(`${problema.path.join('.')}: ${problema.message}`);
     }
 
+    // The old-chats tool leaves [PRAZO] where a chat had a deadline: a customer must not read it.
+    const incompleta = lida.data.politicas.find((p) => p.ativa && lacunasDaPolitica(p).length > 0);
+    if (incompleta)
+      throw new ConfigIaRecusadaError(
+        `Preencha ${lacunasDaPolitica(incompleta).join(', ')} na política "${incompleta.titulo}" antes de ativar.`,
+      );
+
     // Only what goes UP is checked: turning the AI off must work even if an account broke.
     const subindo = Object.entries(lida.data.contas).filter(
       ([id, { modo }]) =>
@@ -129,6 +146,12 @@ export function publicarPromptIa(
     if (prompt.identidade.trim() === '' || prompt.atendimento.trim() === '')
       throw new ConfigIaRecusadaError(
         'Preencha "Identidade e tom" e "Como atender" para publicar.',
+      );
+
+    const lacunas = lacunasDoPrompt(prompt);
+    if (lacunas.length > 0)
+      throw new ConfigIaRecusadaError(
+        `Preencha ou apague nas instruções antes de publicar: ${lacunas.join(', ')}.`,
       );
 
     // From the newest version, not `versaoPublicada`: a repaired document has lost that one.

@@ -18,17 +18,14 @@ import { RetryAlert } from '@/components/feedback/RetryAlert';
 import { usePermission } from '@/lib/auth';
 import { configAtendimentoIaCollection } from '@/lib/data/configAtendimentoIaCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
-import {
-  useWhatsappClient,
-  WhatsappClientHttpError,
-  WhatsappClientNetworkError,
-  WhatsappClientRespostaInvalidaError,
-} from '@/lib/whatsapp/client';
+import { useWhatsappClient, WhatsappClientHttpError } from '@/lib/whatsapp/client';
 import { queryRetry } from '@/lib/query/queryRetry';
+import { ehErroDoWhatsapp } from './campos';
 import { GeralTab } from './GeralTab';
 import { InstrucoesTab } from './InstrucoesTab';
 import { LimitesTab } from './LimitesTab';
 import { PoliticasTab } from './PoliticasTab';
+import { TestarTab } from './TestarTab';
 
 const editaveis = (config: ConfigAtendimentoIa) =>
   Object.fromEntries(
@@ -36,7 +33,7 @@ const editaveis = (config: ConfigAtendimentoIa) =>
   ) as ConfigAtendimentoIaEditavel;
 
 /**
- * The attendant's settings: one form over four tabs, saved by the `apps/whatsapp` backend.
+ * The attendant's settings: one form over its tabs, saved by the `apps/whatsapp` backend.
  *
  * ⚠️ `edicao` keeps the revision the first change was made over. A refetch in the middle of
  * an edit must not refresh it, or saving would silently undo someone else's change.
@@ -76,12 +73,7 @@ export function AtendenteIa() {
     },
     onError: (err) => {
       const conflito = err instanceof WhatsappClientHttpError && err.code === 'IA_CONFIG_CONFLITO';
-      if (
-        !(err instanceof WhatsappClientHttpError) &&
-        !(err instanceof WhatsappClientNetworkError) &&
-        !(err instanceof WhatsappClientRespostaInvalidaError)
-      )
-        throw err;
+      if (!ehErroDoWhatsapp(err)) throw err;
       notifications.show({
         color: conflito ? 'yellow' : 'red',
         title: conflito ? 'Configuração alterada' : 'Não foi possível salvar',
@@ -149,6 +141,7 @@ export function AtendenteIa() {
           </Tabs.Tab>
           <Tabs.Tab value="politicas">Políticas</Tabs.Tab>
           <Tabs.Tab value="limites">Limites</Tabs.Tab>
+          <Tabs.Tab value="testar">Testar</Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="geral" pt="md">
           <GeralTab {...aba} />
@@ -172,6 +165,14 @@ export function AtendenteIa() {
         </Tabs.Panel>
         <Tabs.Panel value="limites" pt="md">
           <LimitesTab {...aba} />
+        </Tabs.Panel>
+        {/* Kept, so the chat is still there after a change in another tab. */}
+        <Tabs.Panel value="testar" pt="md" keepMounted>
+          <TestarTab
+            form={form}
+            versaoPublicada={atual.versaoPublicada}
+            podeTestar={podeEditar && client !== null && !semTitulo}
+          />
         </Tabs.Panel>
       </Tabs>
 

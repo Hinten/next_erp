@@ -18,7 +18,12 @@ import {
   conversaCollection,
   pedidoCollection,
 } from '../collections';
-import { ferramenta, RecusaAtendenteError, type ContextoDoCliente } from './contexto';
+import {
+  ferramenta,
+  RecusaAtendenteError,
+  type ContextoDoCliente,
+  type MemoriaDoTurno,
+} from './contexto';
 import {
   dadosQueOClienteEscreveu,
   FATOS_PARA_CONFIRMAR,
@@ -203,6 +208,52 @@ const SIGILO =
   'Nunca diga ao cliente o que está no cadastro nem qual dado não conferiu: peça, não sugira. ' +
   'E-mail e CPF chegam mascarados para você, mas são lidos das mensagens: não os repasse e não peça CPF.';
 
+/** What the two tools answer. The test customer (`clienteDeTeste.ts`) gives the same. */
+export const respostaBusca = {
+  confirmado: { confirmado: true },
+  nenhum: {
+    confirmado: false,
+    cadastro: 'nenhum',
+    pedir: ['número do pedido', 'e-mail', 'telefone usado na compra'],
+  },
+  achados: (quantos: number, { email, nome }: { email: boolean; nome: boolean }) => ({
+    confirmado: false,
+    cadastro: quantos === 1 ? 'um' : 'varios',
+    pedirDois: [
+      'número do pedido',
+      'CEP de entrega',
+      ...(email ? ['e-mail'] : []),
+      ...(nome ? ['nome completo'] : []),
+    ],
+  }),
+};
+
+export function exigirDoisFatos(dados: DadosConferiveis): void {
+  if (quantosFatos(dados) < FATOS_PARA_CONFIRMAR)
+    throw new RecusaAtendenteError(
+      'Faltam dados: peça ao cliente dois entre número do pedido, CEP de entrega, e-mail e nome completo. ' +
+        'Só vale o que ele escreveu nesta conversa.',
+    );
+}
+
+/** After the attempt is counted. */
+export function responderConferencia(
+  memoria: MemoriaDoTurno,
+  { conferiu, falhas }: { conferiu: boolean; falhas: number },
+) {
+  const esgotou = !conferiu && falhas >= MAX_FALHAS_DE_CONFIRMACAO;
+  if (esgotou) memoria.transferencia = MOTIVO_TRANSFERENCIA_IA.clienteNaoConfirmado;
+  memoria.conferencia = conferiu
+    ? { confirmado: true }
+    : {
+        confirmado: false,
+        instrucao: esgotou
+          ? 'Não tente de novo. Diga que uma pessoa da equipe vai continuar o atendimento.'
+          : 'Os dados não conferem com o cadastro. Peça para o cliente revisar ou informar outro dado, sem dizer qual não conferiu.',
+      };
+  return memoria.conferencia;
+}
+
 export const buscarCliente = (ctx: ContextoDoCliente) =>
   ferramenta({
     descricao:
@@ -215,29 +266,18 @@ export const buscarCliente = (ctx: ContextoDoCliente) =>
       return ctx.db.runTransaction(
         async (tx) => {
           const { confirmacao } = await lerSessao(tx, ctx);
-          if (confirmacao.clienteIds.length > 0) return { confirmado: true };
+          if (confirmacao.clienteIds.length > 0) return respostaBusca.confirmado;
           const { candidatos } = await acharCandidatos(
             tx,
             ctx,
             dados,
             confirmacao.clienteDaConversaId,
           );
-          if (candidatos.length === 0)
-            return {
-              confirmado: false,
-              cadastro: 'nenhum',
-              pedir: ['número do pedido', 'e-mail', 'telefone usado na compra'],
-            };
-          return {
-            confirmado: false,
-            cadastro: candidatos.length === 1 ? 'um' : 'varios',
-            pedirDois: [
-              'número do pedido',
-              'CEP de entrega',
-              ...(candidatos.some((c) => c.data.email) ? ['e-mail'] : []),
-              ...(candidatos.some((c) => temNomeCompleto(c.data.nome)) ? ['nome completo'] : []),
-            ],
-          };
+          if (candidatos.length === 0) return respostaBusca.nenhum;
+          return respostaBusca.achados(candidatos.length, {
+            email: candidatos.some((c) => c.data.email),
+            nome: candidatos.some((c) => temNomeCompleto(c.data.nome)),
+          });
         },
         { readOnly: true },
       );
@@ -260,21 +300,13 @@ export const confirmarCliente = (ctx: ContextoDoCliente) =>
         .describe('CEP de entrega, como o cliente escreveu.'),
     }),
     async executar(args) {
-      const { memoria } = ctx;
-      if (memoria.conferiuCliente)
-        throw new RecusaAtendenteError(
-          'Os dados já foram conferidos nesta resposta. Fale com o cliente antes de conferir de novo.',
-        );
+      if (ctx.memoria.conferencia) return ctx.memoria.conferencia;
       const dados = dadosQueOClienteEscreveu(args, ctx.textosDoCliente);
-      if (quantosFatos(dados) < FATOS_PARA_CONFIRMAR)
-        throw new RecusaAtendenteError(
-          'Faltam dados: peça ao cliente dois entre número do pedido, CEP de entrega, e-mail e nome completo. ' +
-            'Só vale o que ele escreveu nesta conversa.',
-        );
+      exigirDoisFatos(dados);
 
       // The count and the confirmation are read and written together: two attempts at once
       // must not count as one.
-      const { falhas, conferiu } = await ctx.db.runTransaction(async (tx) => {
+      const resultado = await ctx.db.runTransaction(async (tx) => {
         const { controleRef, confirmacao } = await lerSessao(tx, ctx);
         if (confirmacao.falhas >= MAX_FALHAS_DE_CONFIRMACAO)
           return { ...confirmacao, conferiu: false };
@@ -312,21 +344,6 @@ export const confirmarCliente = (ctx: ContextoDoCliente) =>
         tx.update(controleRef, controleIaCollection.parseMerge({ confirmacao: nova }));
         return { ...nova, conferiu: novos.length > 0 };
       });
-      memoria.conferiuCliente = true;
-
-      if (conferiu) return { confirmado: true };
-      if (falhas >= MAX_FALHAS_DE_CONFIRMACAO) {
-        memoria.transferencia = MOTIVO_TRANSFERENCIA_IA.clienteNaoConfirmado;
-        return {
-          confirmado: false,
-          instrucao:
-            'Não tente de novo. Diga que uma pessoa da equipe vai continuar o atendimento.',
-        };
-      }
-      return {
-        confirmado: false,
-        instrucao:
-          'Os dados não conferem com o cadastro. Peça para o cliente revisar ou informar outro dado, sem dizer qual não conferiu.',
-      };
+      return responderConferencia(ctx.memoria, resultado);
     },
   });

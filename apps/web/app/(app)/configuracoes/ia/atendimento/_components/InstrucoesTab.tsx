@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import {
+  Alert,
   Badge,
   Button,
   Card,
@@ -14,23 +15,18 @@ import {
   Text,
   Textarea,
 } from '@mantine/core';
-import { useQuery } from '@tanstack/react-query';
-import { getDocs } from 'firebase/firestore';
-import { buildQuery, limit, orderByField } from '@delfrance/data';
 import {
-  CONFIG_ATENDIMENTO_IA_WHATSAPP_DOC_ID as DOC_ID,
-  PROMPT_PADRAO_ATENDIMENTO_IA,
+  lacunasDoPrompt,
   promptAtendimentoIaSchema,
   REGRAS_FIXAS_ATENDIMENTO_IA,
   type PromptAtendimentoIa,
-  type VersaoPromptIa,
 } from '@delfrance/schemas';
 import { RetryAlert } from '@/components/feedback/RetryAlert';
 import { UsuarioNome, useUsuarioNomes } from '@/components/UsuarioNome';
-import { versaoPromptIaCollection } from '@/lib/data/configAtendimentoIaCollection';
-import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { queryRetry } from '@/lib/query/queryRetry';
 import type { AbaProps } from './campos';
+import { ImportarAnalise } from './ImportarAnalise';
+import { nome, useVersoesPrompt, type Versao } from './useVersoesPrompt';
 
 const CAIXAS: { campo: keyof PromptAtendimentoIa; ajuda: string; max: number }[] = [
   { campo: 'identidade', ajuda: 'Quem é o atendente e como ele fala.', max: 4_000 },
@@ -46,10 +42,6 @@ const CAIXAS: { campo: keyof PromptAtendimentoIa; ajuda: string; max: number }[]
 ];
 const rotulo = (campo: keyof PromptAtendimentoIa) =>
   promptAtendimentoIaSchema.shape[campo].description ?? campo;
-
-type Versao = Pick<VersaoPromptIa, 'numero' | 'prompt'> & Partial<VersaoPromptIa>;
-const PADRAO: Versao = { numero: 0, prompt: PROMPT_PADRAO_ATENDIMENTO_IA };
-const nome = (v: Versao) => (v.numero === 0 ? 'Texto do sistema' : `Versão ${v.numero}`);
 
 export function InstrucoesTab({
   form,
@@ -68,20 +60,10 @@ export function InstrucoesTab({
   const [nota, setNota] = useState('');
   const [comparada, setComparada] = useState<Versao | null>(null);
 
-  const query = useQuery({
-    // The published number in the key: a new version is a new list.
-    queryKey: ['configAtendimentoIa', DOC_ID, 'versoes', versaoPublicada],
-    queryFn: async (): Promise<Versao[]> => {
-      const ref = versaoPromptIaCollection.ref(getFirebaseFirestore(), { agenteId: DOC_ID });
-      const snap = await getDocs(buildQuery(ref, [orderByField('numero', 'desc'), limit(50)]));
-      return [...snap.docs.map((d) => d.data()), PADRAO];
-    },
-  });
-  const versoes = query.data ?? [];
+  const { query, versoes, emUso } = useVersoesPrompt(versaoPublicada);
   const nomes = useUsuarioNomes(versoes.flatMap((v) => v.publicadoPor ?? []));
 
   if (query.isLoading) return <Loader size="sm" />;
-  const emUso = versoes.find((v) => v.numero === (versaoPublicada ?? 0));
   if (emUso === undefined) {
     const { retry, retrying } = queryRetry(query);
     return (
@@ -94,6 +76,7 @@ export function InstrucoesTab({
     );
   }
   const texto = form.rascunho ?? emUso.prompt;
+  const lacunas = lacunasDoPrompt(texto);
 
   return (
     <Stack gap="lg">
@@ -104,6 +87,11 @@ export function InstrucoesTab({
             : `Você está vendo um rascunho. A IA usa ${nome(emUso)} até você publicar.`}
         </Text>
         <Group gap="xs">
+          <ImportarAnalise
+            atual={{ prompt: texto, politicas: form.politicas }}
+            podeEditar={podeEditar}
+            importar={mudar}
+          />
           {form.rascunho !== null && (
             <Button
               variant="default"
@@ -114,7 +102,7 @@ export function InstrucoesTab({
             </Button>
           )}
           <Button
-            disabled={!podeEditar || alterado || form.rascunho === null}
+            disabled={!podeEditar || alterado || form.rascunho === null || lacunas.length > 0}
             onClick={() => setPublicando(true)}
           >
             Publicar
@@ -125,6 +113,13 @@ export function InstrucoesTab({
         <Text size="sm" c="dimmed">
           Salve o rascunho antes de publicar.
         </Text>
+      )}
+
+      {lacunas.length > 0 && (
+        <Alert color="yellow" title="Há trechos para preencher">
+          Antes de publicar, escreva o texto certo no lugar de {lacunas.join(', ')}, ou apague o
+          trecho.
+        </Alert>
       )}
 
       {CAIXAS.map(({ campo, ajuda, max }) => (

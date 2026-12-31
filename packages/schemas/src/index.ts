@@ -400,6 +400,8 @@ export {
 export * from './atendimentoIa';
 export * from './atendimentoIaPrompt';
 export * from './atendimentoIaRegras';
+export * from './atendimentoIaTeste';
+export * from './analiseChats';
 export * from './turnoIa';
 
 export {

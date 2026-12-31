@@ -107,6 +107,8 @@ export const CONFIG_ATENDIMENTO_IA_WHATSAPP_DOC_ID = 'whatsapp';
  * ⚠️ Read it with {@link lerConfigAtendimentoIa}, uncached: the switch must work
  * at once, and `parseRead` returns the RAW document when a field is broken.
  */
+export const MAX_POLITICAS_IA = 40;
+
 export const configAtendimentoIaSchema = z.object({
   /** Master switch. */
   ativo: z.boolean().default(false),
@@ -119,7 +121,7 @@ export const configAtendimentoIaSchema = z.object({
   raciocinio: raciocinioIaSchema.nullable().default(null),
   /** An account that is not here is off. */
   contas: z.record(z.string(), contaAtendimentoIaSchema).default({}),
-  politicas: z.array(politicaAtendimentoIaSchema).max(40).default([]),
+  politicas: z.array(politicaAtendimentoIaSchema).max(MAX_POLITICAS_IA).default([]),
   limites: limitesAtendimentoIaSchema.prefault({}),
   /** The `numero` new sessions use. Null = the prompt shipped in code. */
   versaoPublicada: z.number().int().positive().nullable().default(null),

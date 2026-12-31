@@ -38,6 +38,7 @@ export {
   type RegistroAgente,
   type RespostaModelo,
   type ResultadoAgente,
+  type UsoDeFerramenta,
 } from './agente';
 
 export { getAiModelosCached, modelosParaValidacao, __resetAiModelosCache } from './modelosCache';

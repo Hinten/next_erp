@@ -78,6 +78,18 @@ describe('salvarConfigIa', () => {
   });
 });
 
+describe('blanks the analysis leaves', () => {
+  it('keeps them out of an active policy and out of a published prompt', async () => {
+    const politica = { id: 'p', titulo: 'Troca', texto: 'Em [PRAZO].', ativa: false };
+    await salvar(0, { politicas: [politica], rascunho: prompt('Chega em [PRAZO]') });
+    await expect(salvar(1, { politicas: [{ ...politica, ativa: true }] })).rejects.toThrow(
+      '[PRAZO] na política "Troca"',
+    );
+    await expect(publicar({ revisao: 1 })).rejects.toThrow('[PRAZO]');
+    expect(await lida()).toMatchObject({ revisao: 1, versaoPublicada: null });
+  });
+});
+
 describe('publicarPromptIa', () => {
   it('numbers each version, clears the draft and never rewrites one', async () => {
     await expect(publicar({ revisao: 0 })).rejects.toThrow('Não há rascunho');
