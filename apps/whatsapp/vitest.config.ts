@@ -10,7 +10,7 @@ export default defineConfig({
     // this vitest config) cover it, so include its tests here too.
     // `proxy.ts` (the CORS middleware) sits at the app root, outside every
     // directory glob above — name its test explicitly or it never runs.
-    include: ['{app,lib,functions}/**/*.test.ts', 'proxy.test.ts'],
+    include: ['{app,lib,functions,scripts}/**/*.test.ts', 'proxy.test.ts'],
     exclude: ['**/*.firestore.test.ts'],
   },
   resolve: {

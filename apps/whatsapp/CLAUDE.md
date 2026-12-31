@@ -569,3 +569,8 @@ varrerAtendimentoIa, every 5 min                    → a person, for a turn tha
   the status of the session. It sends nothing and does not touch what operators see.
 - A customer's text is masked before it reaches Google and before it reaches the log. Logs
   of the function carry ids and codes only.
+- **`scripts/avaliar-atendente.ts`** runs that same turn (`gerarTurno`, the real tools, the
+  real answer check) over made-up cases, or over masked openings of old chats. Only Google
+  is real and nothing is written. A person runs it before a new prompt or model
+  (`scripts/README.md`); `pnpm test` runs every case offline with a scripted model. A new
+  tool or rule brings its cases with it, in `scripts/avaliacao/casos.ts`.

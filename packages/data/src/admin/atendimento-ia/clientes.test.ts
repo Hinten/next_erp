@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { banco, type Doc } from './bancoDeTeste';
+import { banco, type Doc } from '../../testing/bancoDeTeste';
 import { ferramentasDoCliente, novaMemoriaDoTurno, RecusaAtendenteError } from '.';
 
 const AGORA = Date.parse('2027-01-20T12:00:00Z');

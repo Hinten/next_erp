@@ -249,7 +249,10 @@ function abrirTurno(
 }
 
 /** The prompt of the session's version. Null when the document is gone or broken. */
-async function lerPrompt(db: Firestore, versao: number): Promise<PromptAtendimentoIa | null> {
+export async function lerPrompt(
+  db: Firestore,
+  versao: number,
+): Promise<PromptAtendimentoIa | null> {
   if (versao === 0) return PROMPT_PADRAO_ATENDIMENTO_IA;
   const ref = versaoPromptIaCollection.docRef(
     db,
