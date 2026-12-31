@@ -327,6 +327,8 @@ const INVENTARIO = {
     'D — order-import CLI: a VOLUME’s pesoBrutoKg, not a produto’s',
   'apps/loja-integrada/lib/lojaIntegrada/testing/rigEnviarLi.ts':
     'D — test rig (imported only by *.test.ts): seeds invented produto values',
+  'apps/whatsapp/scripts/avaliacao/loja.ts':
+    'D — the made-up shop of the AI evaluation: seeds invented produto values',
 };
 
 /**

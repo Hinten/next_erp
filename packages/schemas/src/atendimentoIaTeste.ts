@@ -51,6 +51,7 @@ export const testarIaPedidoSchema = z.object({
     raciocinio: true,
     politicas: true,
     limites: true,
+    integracoesFrete: true,
   }),
   prompt: promptAtendimentoIaSchema,
   mensagens: z

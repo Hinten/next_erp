@@ -88,7 +88,7 @@ const PERCENTUAL = new RegExp(`${NEGADO}(?<![\\d,])(\\d+(?:,\\d+)?) ?(?:%|por ce
 /** "5%" is the Pix discount of the policy, and "100%" the cotton of the shirt. */
 const PERCENTUAIS = new Set(['5', '100']);
 const POR_DENTRO =
-  /\{\{|\}\}|(?:buscar|detalhar|consultar|confirmar|transferir)_\p{L}+|produtoid|(?:camiseta|calca)-[\p{L}-]+/u;
+  /\{\{|\}\}|(?:buscar|detalhar|consultar|confirmar|cotar|transferir)_\p{L}+|produtoid|(?:camiseta|calca)-[\p{L}-]+/u;
 
 const emReais = (valor: string) => (valor.includes(',') ? valor : `${valor},00`);
 

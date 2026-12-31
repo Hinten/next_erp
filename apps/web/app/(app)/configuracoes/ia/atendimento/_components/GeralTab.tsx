@@ -21,6 +21,7 @@ import { queryRetry } from '@/lib/query/queryRetry';
 import { useWhatsappClient } from '@/lib/whatsapp/client';
 import { buildOptions, EfetivoAlert } from '../../_components/ConfigIaPanel';
 import { CampoDecimal, CampoInteiro, type AbaProps } from './campos';
+import { FreteDaIa } from './FreteDaIa';
 
 const MODOS = [
   { value: MODO_ATENDIMENTO_IA.desligada, label: 'Desligada', faz: 'A IA não faz nada.' },
@@ -151,6 +152,8 @@ export function GeralTab({ form, mudar, podeEditar }: AbaProps) {
           );
         })}
       </Stack>
+
+      <FreteDaIa form={form} mudar={mudar} podeEditar={podeEditar} />
 
       <Stack gap="xs">
         <Text fw={600}>Modelo</Text>

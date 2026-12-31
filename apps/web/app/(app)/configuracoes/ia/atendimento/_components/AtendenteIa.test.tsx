@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   ESTADO_TURNO_IA,
+  INTEGRACAO_FRETE,
   INTEGRACAO_TIPO,
   integracaoSchema,
   MOTIVO_TRANSFERENCIA_IA,
@@ -18,6 +19,7 @@ const h = vi.hoisted(() => ({
   config: undefined as Record<string, unknown> | undefined,
   versoes: [] as Record<string, unknown>[],
   conta: {} as Record<string, unknown>,
+  fretes: [] as { id: string; data: Record<string, unknown> }[],
   podeEditar: true,
   salvar: vi.fn(),
   publicar: vi.fn(),
@@ -41,6 +43,9 @@ vi.mock('@/lib/data/configAtendimentoIaCollection', () => ({
 }));
 vi.mock('@/lib/data/useIntegracoes', () => ({
   useIntegracoes: () => ({ status: 'success', rows: [{ id: 'c1', data: h.conta }], query: {} }),
+}));
+vi.mock('@/lib/data/useIntFreteAtivos', () => ({
+  useIntFreteAtivos: () => ({ isSuccess: true, isError: false, data: h.fretes }),
 }));
 vi.mock('@/components/UsuarioNome', () => ({
   useUsuarioNomes: () => ({}),
@@ -93,6 +98,7 @@ beforeEach(() => {
   h.versoes = [];
   h.conta = integracaoSchema.parse({ nome: 'Loja', tipo: INTEGRACAO_TIPO.whatsapp });
   h.podeEditar = true;
+  h.fretes = [];
   h.salvar.mockReset().mockResolvedValue({});
   h.publicar.mockReset().mockResolvedValue({ numero: 1 });
   h.notify.mockReset();
@@ -131,6 +137,48 @@ it('keeps the edit when it lost to another person', async () => {
   expect(screen.getByRole<HTMLInputElement>('switch', { name: /Atendente/ }).checked).toBe(true);
   fireEvent.click(botao('Descartar alterações'));
   expect(screen.getByRole<HTMLInputElement>('switch', { name: /Atendente/ }).checked).toBe(false);
+});
+
+it('lets the team choose the freight the AI may quote', async () => {
+  const frete = (id: string, tipo: string, extra = {}) => ({
+    id,
+    data: { nome: `Frete ${id}`, tipo, ativo: true, faixaCep: null, ...extra },
+  });
+  h.fretes = [
+    frete('me', INTEGRACAO_FRETE.melhorEnvios),
+    frete('loja', INTEGRACAO_FRETE.retiradaNaLoja),
+    frete('fob', INTEGRACAO_FRETE.fob),
+  ];
+  h.config = { integracoesFrete: ['sumiu'] };
+  await abrir();
+  // The chosen one, and its option in the list.
+  expect(screen.getAllByText('Integração inativa ou removida')).toHaveLength(2);
+  fireEvent.click(screen.getByRole('combobox', { name: 'Fretes que a IA pode informar' }));
+  const semOrigem = await screen.findByRole('option', {
+    name: 'Frete me (sem endereço de origem)',
+    hidden: true,
+  });
+  expect(semOrigem.getAttribute('data-combobox-disabled')).toBe('true');
+  expect(screen.queryByRole('option', { name: /Frete fob/, hidden: true })).toBeNull();
+  fireEvent.click(screen.getByRole('option', { name: /Frete loja/, hidden: true }));
+  fireEvent.click(botao('Salvar'));
+  await waitFor(() =>
+    expect(h.salvar).toHaveBeenCalledWith({
+      revisao: 0,
+      config: expect.objectContaining({ integracoesFrete: ['sumiu', 'loja'] }) as unknown,
+    }),
+  );
+});
+
+it('says where to register a freight when there is none', async () => {
+  await abrir();
+  // Pages that exist: "/logistica" alone does not.
+  for (const [nome, href] of [
+    ['Melhor Envio', '/logistica/melhor-envios'],
+    ['Motoboy', '/logistica/motoboy'],
+    ['Retirada', '/logistica/retirada'],
+  ])
+    expect(screen.getByRole('link', { name: nome }).getAttribute('href')).toBe(href);
 });
 
 it('says what an account still needs, and offers only the modes that work', async () => {

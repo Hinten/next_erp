@@ -26,13 +26,24 @@ export class RecusaAtendenteError extends Error {
   }
 }
 
+export interface OpcaoDeFrete {
+  tipo: 'entrega' | 'retirada';
+  /** As the customer reads it. */
+  nome: string;
+  /** What the customer pays. 0 = free. */
+  preco: number;
+  /** Null when nobody said it. */
+  prazoDiasUteis: number | null;
+}
+
 /**
  * What the tools found this turn, kept on the server. The model writes
- * `{{produto:<id>}}` and code puts name and price there from here, so it can only
+ * `{{produto:<id>}}` or `{{frete:<opcao>}}` and code puts name and price there from here, so it can only
  * quote something a tool really returned.
  */
 export interface MemoriaDoTurno {
   produtos: Map<string, { nome: string; preco: number }>;
+  fretes: Map<string, OpcaoDeFrete>;
   medidas: Map<string, TabelaParaCliente[]>;
   /** The one picture that goes with the answer: the first one found. */
   imagem: { arquivoId: string; url: string } | null;
@@ -49,6 +60,7 @@ export interface MemoriaDoTurno {
 
 export const novaMemoriaDoTurno = (): MemoriaDoTurno => ({
   produtos: new Map(),
+  fretes: new Map(),
   medidas: new Map(),
   imagem: null,
   pedidos: new Map(),

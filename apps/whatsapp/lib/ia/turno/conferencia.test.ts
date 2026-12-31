@@ -1,9 +1,15 @@
+import type { OpcaoDeFrete } from '@delfrance/data/admin/atendimento-ia';
 import { describe, expect, it } from 'vitest';
 import { conferirResposta, novasFontes, textosDe, type FontesDoTurno } from './conferencia';
 
 const produtos = new Map([['p1', { nome: 'Camiseta Kit 3 (Azul, M)', preco: 59.9 }]]);
+const entrega = { tipo: 'entrega', nome: 'Correios PAC', preco: 25.3, prazoDiasUteis: 8 } as const;
+const fretes = new Map<string, OpcaoDeFrete>([
+  ['f1', entrega],
+  ['f2', { tipo: 'retirada', nome: 'Retirada na loja', preco: 0, prazoDiasUteis: null }],
+]);
 const conferir = (resposta: string, { cliente = [], ...fontes }: Partial<FontesDoTurno> = {}) =>
-  conferirResposta(resposta, { produtos }, { ...novasFontes(cliente), ...fontes });
+  conferirResposta(resposta, { produtos, fretes }, { ...novasFontes(cliente), ...fontes });
 const passa = (resposta: string, fontes?: Partial<FontesDoTurno>) =>
   expect(conferir(resposta, fontes).problemas, resposta).toEqual([]);
 const barra = (resposta: string, fontes?: Partial<FontesDoTurno>) =>
@@ -21,6 +27,8 @@ describe('the product block', () => {
   it.each([
     '{{produto:p2}}',
     '{{frete:1}}',
+    '{{frete:p1}}',
+    '{{produto:f1}}',
     '{{produto:p1}',
     '{{produto}}',
     '{{produto:toString}}',
@@ -34,6 +42,59 @@ describe('the product block', () => {
   it('refuses a price written beside it', () => {
     barra('{{produto:p1}}, mas faço 39,90');
     barra('De R$ 80 por {{produto:p1}}');
+  });
+});
+
+describe('the freight block', () => {
+  const ler = (o: Partial<OpcaoDeFrete>) =>
+    conferirResposta(
+      '{{frete:x}}',
+      { produtos, fretes: new Map([['x', { ...entrega, ...o }]]) },
+      novasFontes([]),
+    ).texto.replace(/\u00a0/g, ' ');
+
+  it('puts name, price and deadline together', () => {
+    expect(conferir('Para o seu CEP temos {{frete:f1}} ou {{ frete: f2 }}. Qual prefere?')).toEqual(
+      {
+        texto:
+          'Para o seu CEP temos Correios PAC por R$\u00a025,30, prazo estimado de 8 dias úteis após o envio ou Retirada na loja, sem custo. Qual prefere?',
+        problemas: [],
+      },
+    );
+  });
+
+  it('may stand beside the CEP the customer wrote, however each one dots it', () => {
+    for (const cep of ['40010-000', '40010000', '40.010-000']) {
+      const cliente = [`quanto fica o frete pra ${cep}?`];
+      passa('O frete para o CEP 40010-000 fica {{frete:f1}}.', { cliente });
+      passa('As opções de frete para 40010000 são: {{frete:f1}} ou {{frete:f2}}', { cliente });
+      barra('O frete para o CEP 40010-001 fica {{frete:f1}}.', { cliente });
+      // The CEP is no cover for a price.
+      barra('O frete para o CEP 40010-000 fica 25', { cliente });
+      barra('O frete para o CEP 40010-000: 25', { cliente });
+    }
+    barra('O frete para o CEP 40010-000 fica {{frete:f1}}.');
+  });
+
+  it('says each kind of deadline', () => {
+    expect(ler({ prazoDiasUteis: 1 })).toContain('de 1 dia útil após');
+    expect(ler({ prazoDiasUteis: 0 })).toContain('de até 1 dia útil após');
+    expect(ler({ prazoDiasUteis: null })).toBe('Correios PAC por R$ 25,30');
+    expect(ler({ tipo: 'retirada', preco: 0, prazoDiasUteis: 2 })).toBe(
+      'Correios PAC, sem custo, disponível em até 2 dias úteis',
+    );
+  });
+
+  it.each([
+    'O PAC sai por R$ 25,30',
+    'Chega em 8 dias úteis',
+    '{{frete:f1}}, mas chega em 3 dias',
+    '{{frete:f1}}, e eu deixo grátis',
+    '{{frete:f1}} chega na sexta',
+  ])('refuses the same figures, or better ones, typed by the model: %s', (t) => {
+    const catalogo = textosDe({ opcoes: [{ opcao: 'f1', ...entrega }] });
+    expect(catalogo).toEqual(['entrega', 'Correios PAC']);
+    barra(t, { catalogo });
   });
 });
 

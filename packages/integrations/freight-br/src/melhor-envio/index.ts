@@ -14,5 +14,6 @@ export * from './prazos';
 export * from './agency';
 export * from './calculate';
 export * from './cart';
+export * from './cotacaoInterna';
 export * from './comprarEtiqueta';
 export * from './situacaoEtiqueta';

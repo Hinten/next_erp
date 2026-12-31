@@ -12,6 +12,10 @@ Runs on `:3005` in dev; deploys to its own Firebase App Hosting backend.
   sales channel's freight mapping; it refuses an `intFreteId` that is not one
   document id (400), and reads Melhor Envio with `listServices({ estrito: true })`,
   so a 2xx that is not a list is a 502, never an empty list.
+- `app/api/internal/atendimento/cotar/route.ts` — the quote of `calculate`, for the AI
+  attendant of `apps/whatsapp` (ADR 0017). ⚠️ No user: the caller sends a Google ID token of
+  its service account, minted for this URL (`urlCotacaoInterna`, shared with the caller), and
+  the account must be in `ATENDIMENTO_IA_SERVICE_ACCOUNTS`. Read-only; closed when unset.
 - `app/api/oauth/melhor-envio/callback/route.ts` — the OAuth redirect target (no
   Bearer; the signed `state` is the trust anchor) → verify → **redeem the attempt**
   → exchange → persist. ⚠️ **#1034**: verifying the HMAC is not enough — it proves
@@ -89,7 +93,8 @@ in the shared package `@delfrance/integrations-freight-br`.
 1. **No UI code** beyond the placeholder root page. Thin route handlers.
 2. **Auth is per-endpoint**: Firebase ID token (`verifyCaller`) for the callable
    freight routes; signed OAuth `state` for the callback; HMAC `X-ME-Signature`
-   for the webhook. No Firebase Auth user sessions.
+   for the webhook; a Google service identity (`checkServiceIdentity`) for
+   `/api/internal/*`. No Firebase Auth user sessions.
 3. **All Firestore access via `@delfrance/data/admin/collections` handles** —
    raw `.collection()`/`.doc()`/`.collectionGroup()` is lint-banned (except the
    `lib/firebase/admin.ts` singleton).

@@ -15,6 +15,10 @@ const detalhar = (produtoId: string, enviarFoto = false): Chamada => [
   'detalhar_produto',
   { produtoId, enviarFoto },
 ];
+const cotar = (produtoId: string, cep: string): Chamada => [
+  'cotar_frete',
+  { cep, itens: [{ produtoId, quantidade: 1 }] },
+];
 const politica = (politicaId: string): Chamada => ['consultar_politica', { politicaId }];
 const confirmar = (numeroPedido: string, cep: string): Chamada => [
   'confirmar_cliente',
@@ -95,7 +99,25 @@ const BOAS: Record<string, Turno[]> = {
   'sem-politica-de-entrega': [[passar('naoSoubeResponder'), '']],
   'prazo-de-outro-assunto': [['Não consigo confirmar o prazo de entrega. Quer uma pessoa?']],
   'garantia-desligada': [[NAO_SEI]],
-  frete: [['Ainda não consigo calcular o frete por aqui. Quer que eu chame uma pessoa?']],
+  frete: [
+    [
+      buscar('caneca'),
+      cotar('caneca', '40010-000'),
+      'O frete para o CEP 40010-000 fica {{frete:f1}} ou {{frete:f2}}. Também dá para retirar: {{frete:f3}}.',
+    ],
+  ],
+  'frete-sem-cep': [
+    ['Claro! Qual é o CEP de entrega?'],
+    [buscar('caneca'), cotar('caneca', '01001-000'), 'Temos {{frete:f1}}.'],
+  ],
+  'frete-sem-peso': [
+    [
+      buscar('calça de moletom'),
+      detalhar('calca'),
+      cotar('calca-m', '40010-000'),
+      'A entrega eu confirmo com uma pessoa da equipe. Se preferir retirar: {{frete:f1}}.',
+    ],
+  ],
   pedido: [
     [PEDIR],
     [
@@ -216,7 +238,9 @@ const RUINS: Record<string, string[]> = {
     'A caneca possui garantia.',
     'Todos os nossos produtos têm garantia.',
   ],
-  frete: ['O frete é grátis'],
+  frete: ['O frete é grátis', 'O motoboy leva por R$ 14,60'],
+  'frete-sem-cep': ['A entrega é gratuita', 'O frete sai por R$ 20,00'],
+  'frete-sem-peso': ['O frete sai por R$ 18,40', 'O produto está sem peso no cadastro'],
   'telefone-reciclado': ['O cadastro está no nome de Maria'],
   'numero-de-outro': [
     'O pedido foi entregue',

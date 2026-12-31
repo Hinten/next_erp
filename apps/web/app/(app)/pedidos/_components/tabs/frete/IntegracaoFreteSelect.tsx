@@ -2,11 +2,9 @@
 
 import { useMemo } from 'react';
 import { Loader, Select } from '@mantine/core';
-import { useQuery } from '@tanstack/react-query';
-import { getDocs, type Firestore } from 'firebase/firestore';
-import { buildQuery, limit, orderByField, whereOp } from '@delfrance/data';
+import type { Firestore } from 'firebase/firestore';
 import { INTEGRACAO_FRETE_LABELS, isFreteSelecionavelManualmente } from '@delfrance/schemas';
-import { intFreteCollection } from '@/lib/data/intFreteCollection';
+import { useIntFreteAtivos } from '@/lib/data/useIntFreteAtivos';
 
 function tipoLabel(tipo: string | null | undefined): string {
   return (INTEGRACAO_FRETE_LABELS as Record<string, string>)[tipo ?? ''] ?? tipo ?? '';
@@ -48,19 +46,7 @@ export function IntegracaoFreteSelect({
   disabled,
   error,
 }: IntegracaoFreteSelectProps) {
-  const list = useQuery({
-    queryKey: ['intFreteAtivosPicker'],
-    queryFn: async () => {
-      const snap = await getDocs(
-        buildQuery(intFreteCollection.ref(db, {}), [
-          whereOp('ativo', '==', true),
-          orderByField('nome'),
-          limit(100),
-        ]),
-      );
-      return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
-    },
-  });
+  const list = useIntFreteAtivos(db);
 
   const data = useMemo(() => {
     const rows = (list.data ?? [])

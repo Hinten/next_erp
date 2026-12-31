@@ -127,6 +127,11 @@ export const configAtendimentoIaSchema = z.object({
   contas: z.record(z.string(), contaAtendimentoIaSchema).default({}),
   politicas: z.array(politicaAtendimentoIaSchema).max(MAX_POLITICAS_IA).default([]),
   limites: limitesAtendimentoIaSchema.prefault({}),
+  /** The `int_frete` accounts the AI may quote. Empty = it has no freight tool. */
+  integracoesFrete: z
+    .array(z.string().regex(/^[^/]{1,1500}$/))
+    .max(10)
+    .default([]),
   /** The `numero` new sessions use. Null = the prompt shipped in code. */
   versaoPublicada: z.number().int().positive().nullable().default(null),
   /** Being edited; no conversa uses it. */
@@ -180,6 +185,7 @@ export const CAMPOS_EDITAVEIS_CONFIG_IA = [
   'contas',
   'politicas',
   'limites',
+  'integracoesFrete',
   'rascunho',
 ] as const satisfies readonly (keyof ConfigAtendimentoIa)[];
 export type ConfigAtendimentoIaEditavel = Pick<

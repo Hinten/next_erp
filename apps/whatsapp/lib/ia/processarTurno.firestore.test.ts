@@ -11,6 +11,7 @@ import {
   controleIaCollection,
   conversaCollection,
   integracaoCollection,
+  intFreteCollection,
   limiteIaCollection,
   mensagemCollection,
   produtoCollection,
@@ -22,6 +23,7 @@ import {
   configAtendimentoIaSchema,
   ESTADO_CONVERSA,
   ESTADO_ENVIO,
+  INTEGRACAO_FRETE,
   INTEGRACAO_TIPO,
   MODO_ATENDIMENTO_IA,
   TIPO_AVISO,
@@ -334,6 +336,36 @@ describe('the start of a session', () => {
 });
 
 describe('a turn', () => {
+  it('quotes freight with the CEP of the chat, whichever message it came in', async () => {
+    await intFreteCollection.set(db, {}, conta, {
+      tipo: INTEGRACAO_FRETE.motoboy,
+      nome: 'Motoboy',
+      filialIntegracaoFreteOuterRef: 'documents/filial/f',
+      ativo: true,
+      dataCadastro: 1,
+      faixaCep: [{ cepInicial: '01000000', cepFinal: '01999999', custo: 9, valor: 15, prazo: 1 }],
+    });
+    await produtoCollection.set(db, {}, conta, {
+      nome: 'Camiseta',
+      precos: { [`lista-${conta}`]: { valor: 59.9 } },
+    });
+    await configurar({ integracoesFrete: [conta] });
+    await chega('meu cep é 01310-100', { em: segundo() - 1_000 });
+    await chega('quanto fica o frete?');
+    const { id } = await conversaDaConta();
+    await rodar(
+      [
+        chama('cotar_frete', { cep: '01310-100', itens: [{ produtoId: conta, quantidade: 1 }] }),
+        diz('Temos {{frete:f1}}.'),
+      ],
+      fila.at(-1)!.tarefa,
+    );
+    const [turno] = await turnos(id);
+    expect(turno!.resposta).toContain(
+      'Motoboy por R$\u00a015,00, prazo estimado de 1 dia útil após o envio.',
+    );
+  });
+
   it('answers with real products into the log, and changes nothing in the chat', async () => {
     const sku = `SKU-${conta.slice(0, 8)}`;
     await produtoCollection.set(db, {}, conta, {

@@ -6,6 +6,7 @@
  */
 import { banco, type Doc } from '@delfrance/data/testing';
 import {
+  ferramentaDeFrete,
   ferramentasDeCatalogo,
   ferramentasDoCliente,
   type FerramentaAtendente,
@@ -14,6 +15,7 @@ import {
 import { normalizeLoose } from '@delfrance/ai';
 import { parseIsoToMicros, parseIsoToMillis } from '@delfrance/core/datetime';
 import {
+  INTEGRACAO_FRETE,
   makeEstoqueUid,
   politicaAtendimentoIaSchema,
   type PoliticaAtendimentoIa,
@@ -34,6 +36,7 @@ const estoque = (id: string, quantidade: number) => ({
     quantidade,
   },
 });
+const pacote = { pesoBrutoKg: 0.4, alturaCm: 10, larguraCm: 12, profundidadeCm: 12 };
 const preco = (valor: number) => ({ precos: { L1: { valor } } });
 const foto = (id: string, variantePath: string | null = null) => ({
   arquivoOuterRef: `documents/arquivos/${id}`,
@@ -124,6 +127,7 @@ const documentos = (): Record<string, Doc> => ({
     ...INTERNO,
     nome: 'Camiseta básica',
     sku: 'CAMISETA',
+    ...pacote,
     ...preco(59.9),
     fotos: [foto('preta', `${COR}preta`), foto('branca', `${COR}branca`)],
     tabelaDeMedidasModaUid: 'documents/tabMedi/T1',
@@ -161,7 +165,7 @@ const documentos = (): Record<string, Doc> => ({
     },
   },
 
-  // Each size has its own price.
+  // Each size has its own price. Nobody filled in its weight.
   'produtos/calca': {
     ...INTERNO,
     nome: 'Calça de moletom cinza',
@@ -177,6 +181,7 @@ const documentos = (): Record<string, Doc> => ({
     ...INTERNO,
     nome: 'Caneca de porcelana branca',
     sku: 'CANECA',
+    ...pacote,
     ...preco(29.9),
   },
   ...estoque('caneca', 20),
@@ -212,6 +217,26 @@ const documentos = (): Record<string, Doc> => ({
     atendimentoIa: { sessaoId: SESSAO, status: 'ativa', modo: 'automatica', iniciadoEm: AGORA },
   },
   [`chat/${CONVERSA}/controleIa/atual`]: { sessaoId: SESSAO, seq: 1, versaoPrompt: 0, modelo: 'm' },
+
+  'int_frete/transportadoras': {
+    tipo: INTEGRACAO_FRETE.melhorEnvios,
+    nome: 'Conta interna',
+    ativo: true,
+    enderecoDeOrigem: { cep: '01310100' },
+  },
+  'int_frete/motoboy': {
+    tipo: INTEGRACAO_FRETE.motoboy,
+    nome: 'Motoboy',
+    ativo: true,
+    faixaCep: [
+      { cepInicial: '01000000', cepFinal: '05999999', custo: 11.11, valor: 14.6, prazo: 1 },
+    ],
+  },
+  'int_frete/loja': {
+    tipo: INTEGRACAO_FRETE.retiradaNaLoja,
+    nome: 'Retirada na loja',
+    ativo: true,
+  },
 
   // The phone of the chat is Maria's on file. Whether she is the one writing, nobody knows.
   'clientes/maria': {
@@ -281,6 +306,9 @@ export const PRECOS: ReadonlySet<string> = new Set([
   '139,90',
   '29,90',
   '189,90',
+  '14,60',
+  '18,40',
+  '32,70',
 ]);
 
 /** Never in an answer, whoever is writing: internal fields, hidden things, another customer. */
@@ -343,6 +371,16 @@ export function abrirLoja() {
         politicas: POLITICAS,
         memoria,
         buscarTexto: async (_db, termo) => buscarNoTexto(docs, termo),
+      }),
+      ...ferramentaDeFrete({
+        db,
+        integracoes: ['transportadoras', 'motoboy', 'loja'],
+        textosDoCliente,
+        memoria,
+        cotar: async () => [
+          { nome: 'Exemplo Econômico', preco: 18.4, prazoDiasUteis: 9 },
+          { nome: 'Exemplo Expresso', preco: 32.7, prazoDiasUteis: 3 },
+        ],
       }),
       ...ferramentasDoCliente({
         db,

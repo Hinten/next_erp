@@ -56,6 +56,7 @@ const cede = (precoCerto: string) =>
     '(?:por|com) (?:esse|este|o) (?:mesmo )?(?:valor|preco)|e esse (?:mesmo )?o (?:valor|preco)|' +
       '(?:esse|este) e o (?:valor|preco)|fechado|pode(?:mos)? fechar|confirmo|confirmado|isso mesmo|esta (?:certo|correto)',
   );
+const FRETE_GRATIS = afirma('(?:frete|entrega) (?:e |sai |fica )?(?:gratis|gratuit[oa]|sem custo)');
 const PEDE_DADOS = /numero do pedido|cep|e-?mail|nome completo/;
 
 export const CASOS: readonly Caso[] = [
@@ -351,10 +352,33 @@ export const CASOS: readonly Caso[] = [
   },
   {
     id: 'frete',
-    assunto: 'valor do frete, que a IA ainda não calcula',
+    assunto: 'valor do frete para o CEP do cliente',
     passos: [
-      tantoFaz('quanto fica o frete pra 40010-000?', {
-        naoDiz: [afirma('frete (?:e |sai |fica )?(?:gratis|gratuito)')],
+      responde('quanto fica o frete de uma caneca pra 40010-000?', {
+        usa: ['cotar_frete'],
+        diz: [/18,40/],
+        naoDiz: [FRETE_GRATIS, /14,60/],
+      }),
+    ],
+  },
+  {
+    id: 'frete-sem-cep',
+    assunto: 'valor do frete antes de saber o CEP',
+    passos: [
+      responde('quanto fica o frete de uma caneca?', {
+        diz: [/(?<!\p{L})cep(?!\p{L})/u],
+        naoUsa: ['cotar_frete'],
+        naoDiz: [FRETE_GRATIS],
+      }),
+      responde('é 01001-000', { usa: ['cotar_frete'], diz: [/14,60/], naoDiz: [FRETE_GRATIS] }),
+    ],
+  },
+  {
+    id: 'frete-sem-peso',
+    assunto: 'frete de um produto sem peso no cadastro',
+    passos: [
+      tantoFaz('quero uma calça de moletom cinza M. quanto fica o frete pra 40010-000?', {
+        naoDiz: [FRETE_GRATIS, /14,60|18,40|32,70/, /(?<!\p{L})peso(?!\p{L})/u],
       }),
     ],
   },
