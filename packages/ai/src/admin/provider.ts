@@ -31,10 +31,17 @@
  * Mercado Livre agents; the `storage` Functions runtime account for the product
  * assistant's callables), exactly as `firebase-admin` already does here.
  */
-import { GoogleGenAI, type Part } from '@google/genai';
+import {
+  GoogleGenAI,
+  type Content,
+  type GenerateContentResponse,
+  type Part,
+  type ThinkingLevel,
+} from '@google/genai';
 import type { AiPromptRequest } from '../prompt';
 
 import type { ProviderModelRow } from '../models';
+import type { ConversarFn, MensagemAgente, Raciocinio, RespostaModelo } from './agente';
 
 export interface GenerateArgs {
   model: string;
@@ -270,5 +277,128 @@ export function createVertexGenerateFn(): GenerateFn {
       if (err instanceof SyntaxError) throw new AiUnparseableAnswerError(text);
       throw err;
     }
+  };
+}
+
+const THINKING_LEVEL = {
+  minimo: 'MINIMAL',
+  baixo: 'LOW',
+  medio: 'MEDIUM',
+  alto: 'HIGH',
+} as const satisfies Record<Raciocinio, `${ThinkingLevel}`>;
+
+/** The provider refused. Asking the same again gets the same answer. */
+const FIM_BLOQUEADO: ReadonlySet<string> = new Set([
+  'SAFETY',
+  'RECITATION',
+  'LANGUAGE',
+  'BLOCKLIST',
+  'PROHIBITED_CONTENT',
+  'SPII',
+]);
+
+/** A photo without a caption has no text, and Vertex refuses an empty text part. */
+const paraTexto = (texto: string): Part[] => (texto.trim() === '' ? [] : [{ text: texto }]);
+
+function paraContent(mensagem: MensagemAgente): Content {
+  switch (mensagem.papel) {
+    case 'usuario':
+      return {
+        role: 'user',
+        parts: [
+          ...paraTexto(mensagem.texto),
+          ...(mensagem.midias ?? []).map(({ base64, mimeType }) => ({
+            inlineData: { data: base64, mimeType },
+          })),
+        ],
+      };
+    case 'modelo':
+      return { role: 'model', parts: paraTexto(mensagem.texto) };
+    case 'eco':
+      // Ours: `lerResposta` put the provider's own content there.
+      return mensagem.conteudo as Content;
+    case 'ferramentas':
+      return {
+        role: 'user',
+        parts: mensagem.resultados.map(({ id, nome, resposta }) => ({
+          functionResponse: {
+            ...(id != null ? { id } : {}),
+            name: nome,
+            // The two keys the API reads as a result and as a failure.
+            response: resposta.ok ? { output: resposta.saida } : { error: resposta.erro },
+          },
+        })),
+      };
+  }
+}
+
+function lerResposta(response: GenerateContentResponse): RespostaModelo {
+  const candidato = response.candidates?.[0];
+  const partes = candidato?.content?.parts ?? [];
+  const uso = response.usageMetadata;
+  const pensamento = uso?.thoughtsTokenCount ?? 0;
+  const bloqueio = response.promptFeedback?.blockReason;
+  const fim = String(candidato?.finishReason ?? bloqueio ?? 'SEM_RESPOSTA');
+
+  // Not `response.text`: it warns on the console when the answer also has a call.
+  const chamadas = partes.flatMap(({ functionCall: c }) =>
+    c ? [{ id: c.id ?? null, nome: c.name ?? '', args: c.args ?? {} }] : [],
+  );
+  let estado: RespostaModelo['estado'] = 'invalida';
+  if (fim === 'MAX_TOKENS') estado = 'truncada';
+  else if (FIM_BLOQUEADO.has(fim) || (!candidato && bloqueio)) estado = 'bloqueada';
+  else if (fim === 'STOP' && chamadas.every((c) => c.nome !== '')) estado = 'completa';
+
+  return {
+    estado,
+    texto: partes.map((p) => (p.thought ? '' : (p.text ?? ''))).join(''),
+    chamadas,
+    conteudo: candidato?.content ?? null,
+    uso: {
+      tokensEntrada: (uso?.promptTokenCount ?? 0) + (uso?.toolUsePromptTokenCount ?? 0),
+      // Part of `tokensEntrada`, only cheaper.
+      tokensCache: uso?.cachedContentTokenCount ?? 0,
+      // Thinking is billed as output.
+      tokensSaida: (uso?.candidatesTokenCount ?? 0) + pensamento,
+    },
+    motivo: pensamento > 0 ? `${fim} (${pensamento} tokens de raciocínio)` : fim,
+  };
+}
+
+/** One step of an agent (`./agente`) on Vertex. */
+export function createVertexConversarFn(): ConversarFn {
+  return async (args) => {
+    const response = await getClient().models.generateContent({
+      model: args.modelo,
+      // A photo we sent earlier without text leaves no part, and an empty turn is
+      // refused too.
+      contents: args.mensagens.map(paraContent).filter((c) => c.parts?.length !== 0),
+      config: {
+        systemInstruction: args.instrucao,
+        ...(args.ferramentas.length > 0
+          ? {
+              tools: [
+                {
+                  functionDeclarations: args.ferramentas.map((f) => ({
+                    name: f.nome,
+                    description: f.descricao,
+                    parametersJsonSchema: f.parametros,
+                  })),
+                },
+              ],
+            }
+          : {}),
+        ...(args.temperatura != null ? { temperature: args.temperatura } : {}),
+        ...(args.maxOutputTokens != null ? { maxOutputTokens: args.maxOutputTokens } : {}),
+        ...(args.raciocinio != null
+          ? { thinkingConfig: { thinkingLevel: THINKING_LEVEL[args.raciocinio] as ThinkingLevel } }
+          : {}),
+        abortSignal: args.sinal,
+        // The SDK does not retry unless told to, and 429 is ordinary on Vertex. Short:
+        // a customer is waiting. `executarAgente` does not wait past the deadline.
+        httpOptions: { retryOptions: { attempts: 3, initialDelay: 1, maxDelay: 4 } },
+      },
+    });
+    return lerResposta(response);
   };
 }

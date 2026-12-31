@@ -9,6 +9,7 @@
 export {
   AiNotConfiguredError,
   AiUnparseableAnswerError,
+  createVertexConversarFn,
   createVertexGenerateFn,
   createVertexListModelsFn,
   pesquisarComVertex,
@@ -19,6 +20,25 @@ export {
   type GenerateFn,
   type ListModelsFn,
 } from './provider';
+
+export {
+  executarAgente,
+  ferramentaIa,
+  FerramentaRecusouError,
+  novoRegistroAgente,
+  FERRAMENTA_DESCONHECIDA,
+  MAX_CHAMADAS_FERRAMENTA,
+  MAX_CHAMADAS_MODELO,
+  type ConversarArgs,
+  type ConversarFn,
+  type DeclaracaoFerramenta,
+  type FerramentaIa,
+  type MensagemAgente,
+  type Raciocinio,
+  type RegistroAgente,
+  type RespostaModelo,
+  type ResultadoAgente,
+} from './agente';
 
 export { getAiModelosCached, modelosParaValidacao, __resetAiModelosCache } from './modelosCache';
 
