@@ -6,7 +6,10 @@ import {
   bloqueioEnvioAviso,
   bloqueioEnvioResposta,
   bloqueioRespostaSozinha,
+  bloqueioSugestao,
   bloqueioTurno,
+  comEsperaDePessoa,
+  esperaPessoaDesde,
   modoEfetivo,
   type ContextoEnvioIa,
   type ConversaParaIa,
@@ -18,6 +21,7 @@ import {
   estadoConversaSchema,
   origemConversaSchema,
 } from './conversa';
+import { ESTADO_TURNO_IA } from './turnoIa';
 
 const AGORA = 1_800_000_000_000;
 const { desligada, sombra, sugestao, automatica } = MODO_ATENDIMENTO_IA;
@@ -35,6 +39,7 @@ const sessao = {
   motivo: null,
   resumo: null,
   iniciadoEm: AGORA - 60_000,
+  aguardandoPessoaDesde: null,
 } as const satisfies NonNullable<ConversaParaIa['atendimentoIa']>;
 
 function conversa(extra: Partial<ConversaParaIa> = {}): ConversaParaIa {
@@ -330,5 +335,50 @@ describe('bloqueioEnvioAviso', () => {
     ],
   ])('refuses %s', (_, extra, motivo) => {
     expect(bloqueioEnvioAviso(envioAviso(extra))).toBe(motivo);
+  });
+});
+
+describe('bloqueioSugestao', () => {
+  const turno = { sessaoId: 's1', estado: ESTADO_TURNO_IA.sugerido };
+
+  it('does not mind who attends, nor a person having taken the conversa', () => {
+    for (const estadoConversa of [ESTADO_CONVERSA.naoRespondido, ESTADO_CONVERSA.emResposta])
+      expect(bloqueioSugestao(conversa({ estadoConversa, iaPausadaEm: AGORA }), turno)).toBeNull();
+  });
+
+  it.each<[string, Partial<ConversaParaIa>, object]>([
+    ['outroCanal', { origem: ORIGEM_CONVERSA.mercadoLivrePedido }, {}],
+    ['semSessao', { atendimentoIa: null }, {}],
+    ['outraSessao', {}, { sessaoId: 's0' }],
+    [
+      'sessaoParada',
+      { atendimentoIa: { ...sessao, status: STATUS_SESSAO_IA.aguardandoHumano } },
+      {},
+    ],
+    ['conversaFechada', { estadoConversa: ESTADO_CONVERSA.atendimentoFinalizado }, {}],
+    ['semSugestao', {}, { estado: ESTADO_TURNO_IA.publicado }],
+    ['semSugestao', {}, { estado: ESTADO_TURNO_IA.sombra }],
+  ])('%s', (motivo, extraConversa, extraTurno) => {
+    expect(bloqueioSugestao(conversa(extraConversa), { ...turno, ...extraTurno })).toBe(motivo);
+  });
+});
+
+describe('the wait for a person', () => {
+  it('counts from the first thing that waited, and never in shadow mode', () => {
+    const esperando = comEsperaDePessoa({ ...sessao, modo: sugestao }, AGORA);
+    expect(esperando.aguardandoPessoaDesde).toBe(AGORA);
+    expect(comEsperaDePessoa(esperando, AGORA + 1).aguardandoPessoaDesde).toBe(AGORA);
+    expect(comEsperaDePessoa({ ...sessao, modo: sombra }, AGORA).aguardandoPessoaDesde).toBeNull();
+  });
+
+  it('ends for the queue as soon as a person enters', () => {
+    const atendimentoIa = { ...sessao, aguardandoPessoaDesde: AGORA };
+    expect(esperaPessoaDesde(conversa({ atendimentoIa }))).toBe(AGORA);
+    expect(esperaPessoaDesde(conversa())).toBeNull();
+    for (const estadoConversa of [
+      ESTADO_CONVERSA.emResposta,
+      ESTADO_CONVERSA.atendimentoFinalizado,
+    ])
+      expect(esperaPessoaDesde(conversa({ atendimentoIa, estadoConversa }))).toBeNull();
   });
 });

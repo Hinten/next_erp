@@ -16,7 +16,7 @@ import {
 import { notifications } from '@mantine/notifications';
 import { IconInfoCircle, IconLogin2, IconPaperclip, IconSend } from '@tabler/icons-react';
 import { FirebaseError } from 'firebase/app';
-import { setDoc, writeBatch } from 'firebase/firestore';
+import { setDoc } from 'firebase/firestore';
 import {
   FILETYPE,
   ORIGEM_CONVERSA,
@@ -49,7 +49,8 @@ import {
   MercadoLivreClientNetworkError,
   useMercadoLivreClient,
 } from '@/lib/mercado-livre/client';
-import { enterConversa, resolveActor } from '@/lib/chat/conversaActions';
+import { resolveActor } from '@/lib/chat/conversaActions';
+import { entrarNaConversa } from '@/lib/chat/entrarNaConversa';
 import { clearDraft, getDraft, setDraft } from '@/lib/chat/draft';
 import { getSendKey, sendKeyAction, setSendKey, type SendKey } from '@/lib/chat/sendKey';
 import { buildMediaMensagem, buildTextMensagem, makeOptimistic } from '@/lib/chat/mensagemWrite';
@@ -189,16 +190,8 @@ function EntrarNaConversa({ conversaId }: { conversaId: string }) {
     const actor = resolveActor(user);
     if (!actor) return;
     setEntering(true);
-    const db = getFirebaseFirestore();
-    const now = Date.now();
-    const batch = writeBatch(db);
-    // The shared `enterConversa` writer: a converter-stripped conversa patch
-    // (usuarios arrayUnion + estado emResposta + bumped ultima_modificacao) plus
-    // the entry event (tipo 'e', excluded from the #529 sender). Same impl the
-    // ConversaActionsMenu drives, so both surfaces write identical events.
-    enterConversa({ batch, db, conversaId, actor, now });
     try {
-      await batch.commit();
+      await entrarNaConversa(actor, conversaId);
     } catch (err) {
       if (err instanceof FirebaseError) {
         notifications.show({ color: 'red', title: 'Falha ao entrar', message: err.message });

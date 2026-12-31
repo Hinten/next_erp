@@ -32,7 +32,7 @@ const MODOS = [
   {
     value: MODO_ATENDIMENTO_IA.sugestao,
     label: 'Sugestão',
-    faz: 'A IA sugere a resposta e uma pessoa envia.',
+    faz: 'A IA sugere a resposta dentro da conversa. O cliente só recebe o que uma pessoa enviar.',
   },
   {
     value: MODO_ATENDIMENTO_IA.automatica,

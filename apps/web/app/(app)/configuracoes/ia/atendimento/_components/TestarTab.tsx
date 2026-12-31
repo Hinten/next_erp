@@ -31,7 +31,8 @@ import { useIntegracoes } from '@/lib/data/useIntegracoes';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { queryRetry } from '@/lib/query/queryRetry';
 import { useWhatsappClient } from '@/lib/whatsapp/client';
-import { ehErroDoWhatsapp, emDolar, rotuloDoMotivo } from './campos';
+import { rotuloDoMotivo } from '@/lib/chat/atendimentoIa';
+import { ehErroDoWhatsapp, emDolar } from './campos';
 import { nome, useVersoesPrompt } from './useVersoesPrompt';
 
 interface Rodada {

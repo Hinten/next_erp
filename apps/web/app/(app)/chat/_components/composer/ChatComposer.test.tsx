@@ -414,7 +414,12 @@ describe('ChatComposer — "Entrar na conversa" gate', () => {
 
     // Raw patch: only the intended keys (converter stripped — no default clobber),
     // usuarios via arrayUnion, estado → emResposta (1), a bumped ultima_modificacao.
-    expect(Object.keys(patch).sort()).toEqual(['estadoConversa', 'ultima_modificacao', 'usuarios']);
+    expect(Object.keys(patch).sort()).toEqual([
+      'estadoConversa',
+      'iaPausadaEm',
+      'ultima_modificacao',
+      'usuarios',
+    ]);
     expect(patch.estadoConversa).toBe(1);
     expect(patch.usuarios).toEqual({ __arrayUnion: 'op1' });
     expect(typeof patch.ultima_modificacao).toBe('number');

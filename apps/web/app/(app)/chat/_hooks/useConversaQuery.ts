@@ -10,6 +10,7 @@ import {
   paginate,
   whereArrayContains,
   whereEqual,
+  whereOp,
 } from '@delfrance/data';
 import { mapSnapshotRows, useSnapshotWithDocs, type SnapshotRow } from '@delfrance/data/hooks';
 import type { Conversa } from '@delfrance/schemas';
@@ -41,12 +42,12 @@ export interface UseConversaQueryResult {
 }
 
 /** Map a declarative spec to a real `QueryConstraint` (the impure seam). */
-function specToConstraint(spec: ConstraintSpec): QueryConstraint {
+export function specToConstraint(spec: ConstraintSpec): QueryConstraint {
   switch (spec.kind) {
     case 'where':
-      return spec.op === 'array-contains'
-        ? whereArrayContains(spec.field, spec.value)
-        : whereEqual(spec.field, spec.value);
+      if (spec.op === 'array-contains') return whereArrayContains(spec.field, spec.value);
+      if (spec.op === '>') return whereOp(spec.field, '>', spec.value);
+      return whereEqual(spec.field, spec.value);
     case 'orderBy':
       return orderByField(spec.field, spec.direction);
     case 'limit':

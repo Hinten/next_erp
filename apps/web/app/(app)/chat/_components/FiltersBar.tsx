@@ -56,6 +56,7 @@ export function FiltersBar({ filters }: { filters: ConversaFiltersState }) {
   // cliente when one of these changes; disabling them here means an operator
   // never loses their filter by surprise.
   const exclusivo = filters.clienteRef != null;
+  const filaIa = filters.tab === 'ia';
   const dicaExclusiva = exclusivo
     ? 'Indisponível com um filtro de cliente ativo — remova o cliente para usar.'
     : null;
@@ -63,15 +64,19 @@ export function FiltersBar({ filters }: { filters: ConversaFiltersState }) {
   return (
     <Stack gap="xs">
       <Group gap="xs" grow>
-        <Tooltip label={dicaExclusiva} disabled={!exclusivo} withArrow>
+        <Tooltip
+          label={dicaExclusiva ?? 'Esta fila mostra primeiro quem espera há mais tempo.'}
+          disabled={!exclusivo && !filaIa}
+          withArrow
+        >
           <Select
             size="xs"
             label="Ordenar"
-            data={ordemData}
-            value={filters.ordem}
+            data={filaIa ? [{ value: 'espera', label: 'Maior espera' }] : ordemData}
+            value={filaIa ? 'espera' : filters.ordem}
             onChange={(v) => v && filters.setOrdem(v as ConversaOrdem)}
             allowDeselect={false}
-            disabled={exclusivo}
+            disabled={exclusivo || filaIa}
             comboboxProps={{ withinPortal: true }}
           />
         </Tooltip>

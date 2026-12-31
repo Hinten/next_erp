@@ -26,8 +26,12 @@
  * from this customer.
  */
 
-/** The three inbox tabs (legacy `MenuLateral` TabBar, sans the comentários tab). */
-export type ConversaTab = 'atendimento' | 'pendentes' | 'todas';
+/**
+ * The inbox tabs: the three of the legacy `MenuLateral`, and `ia`, the chats the AI
+ * attendant left for a person (`esperaPessoaDesde` in `@delfrance/schemas` is the same
+ * rule for one conversa).
+ */
+export type ConversaTab = 'atendimento' | 'ia' | 'pendentes' | 'todas';
 
 /** Ordering options (legacy `ORDERING`), keyed for the URL `ordem` param. */
 export type ConversaOrdem =
@@ -37,7 +41,7 @@ export type ConversaOrdem =
   | 'cadastro_asc' // data_cadastro asc  (legacy `mais_antigas`)
   | 'cadastro_desc'; // data_cadastro desc (legacy `mais_recentes`)
 
-export const CONVERSA_TABS: readonly ConversaTab[] = ['atendimento', 'pendentes', 'todas'];
+export const CONVERSA_TABS: readonly ConversaTab[] = ['atendimento', 'ia', 'pendentes', 'todas'];
 
 export const CONVERSA_ORDENS: readonly ConversaOrdem[] = [
   'ultima',
@@ -57,6 +61,7 @@ export const ORDEM_LABELS: Record<ConversaOrdem, string> = {
 
 export const TAB_LABELS: Record<ConversaTab, string> = {
   atendimento: 'Atendimento',
+  ia: 'IA',
   pendentes: 'Pendentes',
   todas: 'Todas',
 };
@@ -64,12 +69,15 @@ export const TAB_LABELS: Record<ConversaTab, string> = {
 /** Default ordering per tab (legacy `TabAtendimentoHits.order` defaults). */
 export const DEFAULT_ORDEM: Record<ConversaTab, ConversaOrdem> = {
   atendimento: 'ultima',
+  // Never used: that queue has one order, the longest wait first.
+  ia: 'ultima',
   pendentes: 'prazo_asc',
   todas: 'ultima',
 };
 
 export const ESTADO_CONVERSA_NAO_RESPONDIDO = 0;
 export const ESTADO_CONVERSA_EM_RESPOSTA = 1;
+export const CAMPO_ESPERA_IA = 'atendimentoIa.aguardandoPessoaDesde';
 
 /** The integracao outer-ref format written by the pipeline (`documents/integracao/<id>`). */
 export function integracaoOuterRefFor(integracaoId: string): string {
@@ -100,6 +108,8 @@ export interface ConversaQueryInput extends ConversaFilterInput {
   ordem: ConversaOrdem;
   /** Current operator uid — required for the Atendimento tab's membership filter. */
   uid?: string | null;
+  /** The `ia` tab the other way round, for the alert: only the newest waits are news. */
+  esperaMaisNovaPrimeiro?: boolean;
   /** Page size (default 200 for the live page-1 listener). */
   limit?: number;
 }
@@ -107,6 +117,7 @@ export interface ConversaQueryInput extends ConversaFilterInput {
 export type ConstraintSpec =
   | { kind: 'where'; op: '=='; field: string; value: unknown }
   | { kind: 'where'; op: 'array-contains'; field: string; value: unknown }
+  | { kind: 'where'; op: '>'; field: string; value: number }
   | { kind: 'orderBy'; field: string; direction: 'asc' | 'desc' }
   | { kind: 'limit'; value: number };
 
@@ -141,7 +152,7 @@ export function conversaConstraintSpecs(input: ConversaQueryInput): ConstraintSp
       field: 'estadoConversa',
       value: ESTADO_CONVERSA_EM_RESPOSTA,
     });
-  } else if (input.tab === 'pendentes') {
+  } else if (input.tab === 'pendentes' || input.tab === 'ia') {
     specs.push({
       kind: 'where',
       op: '==',
@@ -149,6 +160,8 @@ export function conversaConstraintSpecs(input: ConversaQueryInput): ConstraintSp
       value: ESTADO_CONVERSA_NAO_RESPONDIDO,
     });
   }
+  // Leaves out the chats where the field is null or missing.
+  if (input.tab === 'ia') specs.push({ kind: 'where', op: '>', field: CAMPO_ESPERA_IA, value: 0 });
   // 'todas' has no estado filter.
 
   // ── Composable filters ────────────────────────────────────────────────────
@@ -168,7 +181,13 @@ export function conversaConstraintSpecs(input: ConversaQueryInput): ConstraintSp
   }
 
   // ── Ordering + limit ──────────────────────────────────────────────────────
-  const order = ORDER_SPEC[input.ordem];
+  const order =
+    input.tab === 'ia'
+      ? ({
+          field: CAMPO_ESPERA_IA,
+          direction: input.esperaMaisNovaPrimeiro ? 'desc' : 'asc',
+        } as const)
+      : ORDER_SPEC[input.ordem];
   specs.push({ kind: 'orderBy', field: order.field, direction: order.direction });
   specs.push({ kind: 'limit', value: input.limit ?? CONVERSA_PAGE_SIZE });
 

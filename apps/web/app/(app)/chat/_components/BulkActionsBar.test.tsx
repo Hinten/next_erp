@@ -98,6 +98,22 @@ describe('BulkActionsBar', () => {
     expect(onApplied).toHaveBeenCalled();
   });
 
+  it('a new estado takes the conversas from the AI', async () => {
+    wrap(<BulkActionsBar selectedIds={['c1']} onApplied={vi.fn()} />);
+    fireEvent.click(screen.getByPlaceholderText('Alterar estado…'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Em Espera', hidden: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar' }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Confirmar' }));
+    });
+    const [patch] = batchSet.mock.calls.map((c) => c[1] as Record<string, unknown>);
+    expect(Object.keys(patch!).sort()).toEqual([
+      'estadoConversa',
+      'iaPausadaEm',
+      'ultima_modificacao',
+    ]);
+  });
+
   it('chunks selections so no batch exceeds the 500-op ceiling', async () => {
     // 200 conversas × up to 3 ops each = 600 ops → must split across batches.
     const many = Array.from({ length: 200 }, (_, i) => `c${i}`);

@@ -35,6 +35,11 @@ import { writeEvent } from './writeEvent';
  *   include → `${target.displayName} entrou na conversa.` (trailing period; provider:1356)
  *   transfer→ leave(me) + include(target)
  *
+ * ── Taking the conversa from the AI ────────────────────────────────────────────
+ * Every action that says a person has it (enter, leave, finish, transfer, include)
+ * also writes `iaPausadaEm`, so the AI attendant does not answer alone. Renaming and
+ * colouring do not. Nobody may compare that time: it is this computer's clock.
+ *
  * The user-vs-system branch mirrors legacy exactly: the provider passes the
  * acting user to the event ONLY when `conversa.containsUserUid(me)` — a
  * non-participant renaming/tagging/closing writes the anonymous system string.
@@ -103,7 +108,11 @@ export function enterConversa(ctx: ActionBase): void {
     ctx.batch,
     ctx.db,
     ctx.conversaId,
-    { usuarios: arrayUnion(ctx.actor.uid), estadoConversa: ESTADO_CONVERSA.emResposta },
+    {
+      usuarios: arrayUnion(ctx.actor.uid),
+      estadoConversa: ESTADO_CONVERSA.emResposta,
+      iaPausadaEm: ctx.now,
+    },
     ctx.now,
   );
   writeEvent(
@@ -124,7 +133,10 @@ export function enterConversa(ctx: ActionBase): void {
  */
 export function leaveConversa(ctx: ActionBase & { usuarios: string[] | null }): void {
   const remaining = (ctx.usuarios ?? []).filter((u) => u !== ctx.actor.uid);
-  const patch: Record<string, unknown> = { usuarios: arrayRemove(ctx.actor.uid) };
+  const patch: Record<string, unknown> = {
+    usuarios: arrayRemove(ctx.actor.uid),
+    iaPausadaEm: ctx.now,
+  };
   // Empty after leaving → back to naoRespondido (0), matching legacy.
   if (remaining.length === 0) patch.estadoConversa = ESTADO_CONVERSA.naoRespondido;
   patchConversa(ctx.batch, ctx.db, ctx.conversaId, patch, ctx.now);
@@ -150,6 +162,7 @@ export function finishConversa(ctx: ActionBase & { usuarios: string[] | null }):
   const participant = isParticipant(ctx.usuarios, ctx.actor.uid);
   const patch: Record<string, unknown> = {
     estadoConversa: ESTADO_CONVERSA.atendimentoFinalizado,
+    iaPausadaEm: ctx.now,
   };
   if (participant) patch.usuarios = arrayRemove(ctx.actor.uid);
   patchConversa(ctx.batch, ctx.db, ctx.conversaId, patch, ctx.now);
@@ -188,7 +201,7 @@ export function transferConversa(
     ctx.batch,
     ctx.db,
     ctx.conversaId,
-    { usuarios: next, estadoConversa: ESTADO_CONVERSA.emResposta },
+    { usuarios: next, estadoConversa: ESTADO_CONVERSA.emResposta, iaPausadaEm: ctx.now },
     ctx.now,
   );
   if (wasParticipant) {
@@ -221,7 +234,11 @@ export function includeAtendente(ctx: ActionBase & { target: ActionActor }): voi
     ctx.batch,
     ctx.db,
     ctx.conversaId,
-    { usuarios: arrayUnion(ctx.target.uid), estadoConversa: ESTADO_CONVERSA.emResposta },
+    {
+      usuarios: arrayUnion(ctx.target.uid),
+      estadoConversa: ESTADO_CONVERSA.emResposta,
+      iaPausadaEm: ctx.now,
+    },
     ctx.now,
   );
   writeEvent(

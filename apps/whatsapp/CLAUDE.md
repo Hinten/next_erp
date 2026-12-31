@@ -552,8 +552,9 @@ backend. Deploy of the App Hosting backend is **manual and coordinated**
 ```
 processMessages (same transaction as the mensagem)  → conversa/controleIa/atual: seq + 1, prazoTurno
   → queue processarTurnoIa, 8 s later               → lease → audio → model + tools
-  → closing transaction                             → turnosIa (shadow) | a person
-varrerAtendimentoIa, every 5 min                    → a person, for a turn that never closed
+  → closing transaction                             → turnosIa (shadow, suggestion) | a person
+varrerAtendimentoIa, every 5 min                    → a person, for a turn that never closed;
+                                                      the bell, for a chat that waits too long
 ```
 
 - **A session starts only in `prepararSessaoIa`** (`lib/ia/sessao.ts`): when a conversa is
@@ -567,6 +568,16 @@ varrerAtendimentoIa, every 5 min                    → a person, for a turn tha
   answer. A turn never ends in silence: limit, failure or doubt calls a person.
 - **Shadow writes only** the turn log, the counters, the transcription of a voice note and
   the status of the session. It sends nothing and does not touch what operators see.
+- **A suggestion is a message of the person who sends it** (`lib/ia/sugestao.ts`): it carries
+  their `user_id` and only the turn's id (`sugestaoIa`), never `autorIa`. So the model does
+  not introduce itself there, and code adds no "assistente virtual".
+- **One suggestion is open at a time, `controleIa.sugestaoId`.** A newer answer, a message a
+  person typed, "Descartar" and "Trocar cliente" end it. What a person types ends it in the
+  claim that sends it (`claimOutbound`), not when it is written: it may never leave.
+- **`atendimentoIa.aguardandoPessoaDesde`** is the chat queue, the sound and the bell. It is
+  set by a suggestion and by a hand-over, never while the account is in shadow mode, and
+  cleared by an answer. A refused send (`failMensagem`) sets it again (`voltarAEsperar`).
+  Entering a conversa is enough to leave the queue (`esperaPessoaDesde`).
 - A customer's text is masked before it reaches Google and before it reaches the log. Logs
   of the function carry ids and codes only.
 - **`scripts/avaliar-atendente.ts`** runs that same turn (`gerarTurno`, the real tools, the

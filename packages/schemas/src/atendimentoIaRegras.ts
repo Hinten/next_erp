@@ -1,4 +1,4 @@
-import type { AutorIa, ModoAtendimentoIa } from './atendimentoIa';
+import type { AtendimentoIaConversa, AutorIa, ModoAtendimentoIa } from './atendimentoIa';
 import {
   MODO_ATENDIMENTO_IA,
   modoAtendimentoIaSchema,
@@ -8,7 +8,7 @@ import {
 import type { ConfigAtendimentoIa } from './configAtendimentoIa';
 import { ESTADO_CONVERSA, ORIGEM_CONVERSA, type Conversa, type EstadoConversa } from './conversa';
 import { idFromRefOrNull } from './shared/outerRef';
-import type { ControleIa } from './turnoIa';
+import { ESTADO_TURNO_IA, type ControleIa, type TurnoIa } from './turnoIa';
 
 /**
  * Whether the AI may act on a conversa: the only place that decides it.
@@ -36,7 +36,8 @@ export type BloqueioIa =
   | 'tipoErrado'
   | 'mensagemNova'
   | 'outroCliente'
-  | 'vencida';
+  | 'vencida'
+  | 'semSugestao';
 
 /** An answer older than this may no longer fit the conversation. */
 export const VALIDADE_RESPOSTA_IA_MS = 2 * 60 * 1000;
@@ -170,3 +171,45 @@ export function bloqueioEnvioAviso(ctx: ContextoEnvioIa): BloqueioIa | null {
   if (pessoaAssumiu(conversa)) return 'pessoaAtendendo';
   return bloqueioAutor(ctx);
 }
+
+/**
+ * May a person still send this suggestion? Also asked by the browser, to show it. Not
+ * about the settings: once a person decides, turning the AI off changes nothing.
+ */
+export function bloqueioSugestao(
+  conversa: ConversaParaIa,
+  turno: Pick<TurnoIa, 'estado' | 'sessaoId'>,
+): BloqueioIa | null {
+  if (conversa.origem !== ORIGEM_CONVERSA.whatsapp) return 'outroCanal';
+  const sessao = conversa.atendimentoIa;
+  if (!sessao) return 'semSessao';
+  if (sessao.sessaoId !== turno.sessaoId) return 'outraSessao';
+  // "Trocar cliente" stops the session: the text may state the other person's data.
+  if (sessao.status !== STATUS_SESSAO_IA.ativa) return 'sessaoParada';
+  if (!ESTADOS_ABERTOS.has(conversa.estadoConversa)) return 'conversaFechada';
+  if (turno.estado !== ESTADO_TURNO_IA.sugerido) return 'semSugestao';
+  return null;
+}
+
+/**
+ * The session, now with something waiting for a person. A shadow session stays as it is:
+ * nobody may notice it. The first thing that waits sets the time.
+ */
+export function comEsperaDePessoa(
+  sessao: AtendimentoIaConversa,
+  agora: number,
+): AtendimentoIaConversa {
+  if (sessao.modo === MODO_ATENDIMENTO_IA.sombra) return sessao;
+  return { ...sessao, aguardandoPessoaDesde: sessao.aguardandoPessoaDesde ?? agora };
+}
+
+/**
+ * Since when this conversa waits for a person because of the AI, or null. Entering or
+ * closing it is enough to leave the queue; leaving it without an answer brings it back.
+ */
+export const esperaPessoaDesde = (
+  conversa: Pick<Conversa, 'atendimentoIa' | 'estadoConversa'>,
+): number | null =>
+  conversa.estadoConversa === ESTADO_CONVERSA.naoRespondido
+    ? (conversa.atendimentoIa?.aguardandoPessoaDesde ?? null)
+    : null;

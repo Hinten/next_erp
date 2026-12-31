@@ -1,9 +1,4 @@
-import {
-  FieldValue,
-  type Firestore,
-  type Transaction,
-  type UpdateData,
-} from 'firebase-admin/firestore';
+import { FieldValue, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import { createVertexConversarFn, type ConversarFn } from '@delfrance/ai/admin';
 import {
   ferramentasDeCatalogo,
@@ -20,16 +15,19 @@ import {
 } from '@delfrance/data/admin/collections';
 import {
   bloqueioTurno,
+  comEsperaDePessoa,
   CONFIG_ATENDIMENTO_IA_WHATSAPP_DOC_ID,
   ESTADO_TURNO_IA,
   expiraEmApos,
   idFromRefOrNull,
   modoEfetivo,
+  MODO_ATENDIMENTO_IA,
   MOTIVO_TRANSFERENCIA_IA,
   PROMPT_PADRAO_ATENDIMENTO_IA,
   RETENCAO_TURNO_IA_DIAS,
   STATUS_SESSAO_IA,
   versaoPromptIaSchema,
+  type AtendimentoIaConversa,
   type ConfigAtendimentoIa,
   type ControleIa,
   type Conversa,
@@ -42,7 +40,8 @@ import { agendarTurnoIa, type AgendarTurnoIa, type TarefaTurnoIa } from './fila'
 import { AUDIO_NAO_TRANSCRITO, lerHistorico, type MensagemLida } from './historico';
 import { contadoresDeTurnos, expiraContador, gastoHoje, somarGasto } from './limites';
 import { escolherModelo } from './modelo';
-import { controleIaRef, lerConfigIa, PRAZO_TURNO_MS } from './sessao';
+import { controleIaRef, lerConfigIa, mudarControle, mudarTurno, PRAZO_TURNO_MS } from './sessao';
+import { lerSugestaoAberta } from './sugestao';
 import { transcreverAudio, type BaixarArquivo } from './transcricao';
 import {
   gerarTurno,
@@ -103,37 +102,26 @@ async function lerEstado(
   };
 }
 
-const mudarControle = (
-  tx: Transaction,
-  db: Firestore,
-  conversaId: string,
-  patch: Partial<ControleIa>,
-) => tx.update(controleIaRef(db, conversaId), controleIaCollection.parseMerge(patch));
-
-const mudarTurno = (
-  tx: Transaction,
-  db: Firestore,
-  conversaId: string,
-  turnoId: string,
-  patch: Partial<TurnoIa>,
-) =>
-  tx.update(
-    turnoIaCollection.docRef(db, { conversaId }, turnoId),
-    turnoIaCollection.parseMerge(patch) as UpdateData<TurnoIa>,
-  );
-
 /** The session goes to a person. ⚠️ Only for a session read in this transaction as `ativa`. */
 export function chamarPessoa(
   tx: Transaction,
   db: Firestore,
   conversaId: string,
-  sessao: NonNullable<Conversa['atendimentoIa']>,
-  { motivo, resumo }: Pick<NonNullable<Conversa['atendimentoIa']>, 'motivo' | 'resumo'>,
+  { config, conversa }: { config: ConfigAtendimentoIa | null; conversa: Conversa },
+  { motivo, resumo, agora }: Pick<AtendimentoIaConversa, 'motivo' | 'resumo'> & { agora: number },
 ): void {
+  const sessao = conversa.atendimentoIa!;
+  // ⚠️ By the mode of now: an account lowered to shadow has open sessions of a higher one.
+  const emSombra = modoEfetivo({ config, conversa }) === MODO_ATENDIMENTO_IA.sombra;
   tx.update(
     conversaCollection.docRef(db, {}, conversaId),
     conversaCollection.parseMerge({
-      atendimentoIa: { ...sessao, status: STATUS_SESSAO_IA.aguardandoHumano, motivo, resumo },
+      atendimentoIa: {
+        ...(emSombra ? sessao : comEsperaDePessoa(sessao, agora)),
+        status: STATUS_SESSAO_IA.aguardandoHumano,
+        motivo,
+        resumo,
+      },
     }),
   );
 }
@@ -227,7 +215,7 @@ function abrirTurno(
       }),
     );
     if (estourou) {
-      chamarPessoa(tx, db, conversaId, sessao, { motivo, resumo: null });
+      chamarPessoa(tx, db, conversaId, { config, conversa }, { motivo, resumo: null, agora });
       mudarControle(tx, db, conversaId, {
         seqAtendida: controle.seq,
         prazoTurno: null,
@@ -263,10 +251,12 @@ export async function lerPrompt(
   return lida.success ? lida.data.prompt : null;
 }
 
+type Transferencia = Extract<ResultadoTurno, { fim: 'transferir' }>;
+
 const transferir = (
   motivo: keyof typeof MOTIVO_TRANSFERENCIA_IA,
   detalhe: string,
-): ResultadoTurno => ({ fim: 'transferir', motivo, resumo: null, detalhe });
+): Transferencia => ({ fim: 'transferir', motivo, resumo: null, detalhe });
 
 /** What survives a turn that breaks. */
 interface RegistroDoTurno extends RegistroTurno {
@@ -275,7 +265,8 @@ interface RegistroDoTurno extends RegistroTurno {
 }
 
 type Resultado =
-  | ResultadoTurno
+  | Transferencia
+  | (Extract<ResultadoTurno, { fim: 'resposta' }> & { imagemArquivoId: string | null })
   /** Nothing of the customer's to answer. */
   | { fim: 'semPergunta' }
   /** The provider failed. */
@@ -322,7 +313,7 @@ async function gerar(
       else
         await controleIaRef(db, conversaId).update('audiosIlegiveis', FieldValue.arrayUnion(m.id));
     }
-    return await gerarTurno({
+    const resultado = await gerarTurno({
       conversar: deps.conversar,
       ferramentas: {
         ...ferramentasDeCatalogo({
@@ -352,7 +343,12 @@ async function gerar(
       agora,
       sinal,
       registro,
+      // Shadow shows what the AI would say by itself; a suggestion goes out as the person's.
+      apresentar: modoEfetivo({ config, conversa }) === MODO_ATENDIMENTO_IA.sombra,
     });
+    return resultado.fim === 'resposta'
+      ? { ...resultado, imagemArquivoId: memoria.imagem?.arquivoId ?? null }
+      : resultado;
   } catch (err) {
     const falha = falhaDoProvedor(err, sinal);
     if (!falha) throw err;
@@ -362,6 +358,14 @@ async function gerar(
       tentarDeNovo: !(falha instanceof ConfigIaRecusadaError),
     };
   }
+}
+
+/** Who the customer proved to be, when the conversa is linked to somebody else. */
+function outroCliente(conversa: Conversa, { confirmacao }: ControleIa): string | null {
+  const daConversa = idFromRefOrNull(conversa.clienteOuterRef);
+  if (!confirmacao || confirmacao.clienteDaConversaId !== daConversa) return null;
+  const { clienteIds } = confirmacao;
+  return daConversa !== null && clienteIds.includes(daConversa) ? null : (clienteIds[0] ?? null);
 }
 
 /**
@@ -383,6 +387,7 @@ function concluirTurno(
     // The conversa was deleted, and the turn with it.
     if (!estado) return { desfecho: { fim: 'nada', porque: 'semSessao' }, seguinte: null };
     const { conversa, controle, config } = estado;
+    const fecharSugestao = await lerSugestaoAberta(tx, db, conversaId, controle);
     const fechar = (
       patch: Partial<TurnoIa> & Pick<TurnoIa, 'estado'>,
       seguinte: [TarefaTurnoIa, number?] | null = null,
@@ -404,7 +409,11 @@ function concluirTurno(
       controle.lease?.id !== turnoId ||
       sessao?.sessaoId !== sessaoId
     )
-      return fechar({ estado: ESTADO_TURNO_IA.descartado, detalhe: 'outraSessao' });
+      // Without the lease in the same session: a person answered, or it took too long.
+      return fechar({
+        estado: ESTADO_TURNO_IA.descartado,
+        detalhe: controle.sessaoId === sessaoId ? 'semLease' : 'outraSessao',
+      });
 
     const bloqueio = bloqueioTurno({ config, conversa });
     if (bloqueio) {
@@ -436,14 +445,30 @@ function concluirTurno(
     }
 
     if (resultado.fim === 'resposta' || resultado.fim === 'semPergunta') {
+      const sugere =
+        resultado.fim === 'resposta' &&
+        modoEfetivo({ config, conversa }) !== MODO_ATENDIMENTO_IA.sombra;
       mudarControle(tx, db, conversaId, {
         seqAtendida: seq,
         prazoTurno: chegouMais ? agora + PRAZO_TURNO_MS : null,
         lease: null,
+        ...(sugere ? { sugestaoId: turnoId } : {}),
       });
+      if (sugere) {
+        fecharSugestao({ estado: ESTADO_TURNO_IA.descartado, detalhe: 'mensagemNova' });
+        tx.update(
+          conversaCollection.docRef(db, {}, conversaId),
+          conversaCollection.parseMerge({ atendimentoIa: comEsperaDePessoa(sessao, agora) }),
+        );
+      }
       return fechar(
         resultado.fim === 'resposta'
-          ? { estado: ESTADO_TURNO_IA.sombra, resposta: resultado.texto }
+          ? {
+              estado: sugere ? ESTADO_TURNO_IA.sugerido : ESTADO_TURNO_IA.sombra,
+              resposta: resultado.texto,
+              imagemArquivoId: resultado.imagemArquivoId,
+              outroClienteId: outroCliente(conversa, controle),
+            }
           : { estado: ESTADO_TURNO_IA.descartado, detalhe: 'semPergunta' },
         // The task of the newer message found this turn running and left.
         chegouMais ? [{ ...proxima, imediata: false }] : null,
@@ -455,7 +480,7 @@ function concluirTurno(
       resultado.fim === 'transferir'
         ? resultado
         : { motivo: MOTIVO_TRANSFERENCIA_IA.falhaTecnica, resumo: null };
-    chamarPessoa(tx, db, conversaId, sessao, { motivo, resumo });
+    chamarPessoa(tx, db, conversaId, { config, conversa }, { motivo, resumo, agora });
     mudarControle(tx, db, conversaId, {
       seqAtendida: controle.seq,
       prazoTurno: null,
@@ -470,9 +495,27 @@ function concluirTurno(
 }
 
 /**
- * One turn of the attendant, asked for by a customer message. In shadow mode, the only one
- * there is today, it ends in the turn log: nothing is sent, and no mensagem or pedido is
- * created.
+ * The conversation up to the last thing the customer said.
+ *
+ * What the shop said after that is left out in shadow mode (`devidas` null): a person's
+ * answer is what this one is compared with. Otherwise it goes before the messages this turn
+ * still owes an answer to. Its time is later than theirs, but it did not answer them: "Enviar
+ * mesmo assim", or a reply that left while the newest message was still being stored.
+ */
+export function ateOCliente<T extends { de: string }>(lidas: T[], devidas: number | null): T[] {
+  const fim = lidas.map((m) => m.de).lastIndexOf('cliente') + 1;
+  const ate = lidas.slice(0, fim);
+  if (devidas === null || fim === 0 || fim === lidas.length) return ate;
+  let i = fim;
+  // Never across another answer of the shop, and always with one message left to answer.
+  for (let n = Math.max(1, devidas); n > 0 && i > 0 && ate[i - 1]!.de === 'cliente'; n--) i--;
+  return [...ate.slice(0, i), ...lidas.slice(fim), ...ate.slice(i)];
+}
+
+/**
+ * One turn of the attendant, asked for by a customer message. In shadow mode it ends in the
+ * turn log: nothing is sent, and nobody in the chat notices. In suggestion mode the answer
+ * waits there for a person (`sugestao.ts`), who sends it or writes another.
  *
  * Throws only what nobody foresaw. The lease then ends by itself, and the retry of the
  * queue or the sweep (`varrer.ts`) takes over.
@@ -496,10 +539,12 @@ export async function processarTurnoIa(
     ...novoRegistroTurno(),
     modelo: aberto.controle.modelo,
   };
-  // What a person already answered does not matter here: the answer is only for comparing,
-  // so it stops at the last thing the customer said.
-  const lidas = await lerHistorico(db, tarefa.conversaId, aberto.sessao.iniciadoEm);
-  const mensagens = lidas.slice(0, lidas.map((m) => m.de).lastIndexOf('cliente') + 1);
+  const mensagens = ateOCliente(
+    await lerHistorico(db, tarefa.conversaId, aberto.sessao.iniciadoEm),
+    modoEfetivo(aberto) === MODO_ATENDIMENTO_IA.sombra
+      ? null
+      : aberto.seq - aberto.controle.seqAtendida,
+  );
   const pendentes = mensagens.slice(mensagens.map((m) => m.de).lastIndexOf('loja') + 1);
   let resultado: Resultado;
   try {

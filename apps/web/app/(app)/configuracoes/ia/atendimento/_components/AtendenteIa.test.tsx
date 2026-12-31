@@ -137,9 +137,10 @@ it('says what an account still needs, and offers only the modes that work', asyn
   await abrir();
   expect(screen.getByText('sem lista de preços')).toBeTruthy();
   fireEvent.click(screen.getByRole('combobox', { name: 'Modo' }));
-  const sugestao = await screen.findByRole('option', { name: /Sugestão/, hidden: true });
-  expect(sugestao.textContent).toContain('(em breve)');
-  expect(sugestao.getAttribute('data-combobox-disabled')).toBe('true');
+  const automatica = await screen.findByRole('option', { name: /Automática/, hidden: true });
+  expect(automatica.textContent).toContain('(em breve)');
+  expect(automatica.getAttribute('data-combobox-disabled')).toBe('true');
+  expect(screen.getByRole('option', { name: 'Sugestão', hidden: true })).toBeTruthy();
 });
 
 it('turns an edit into a draft, and publishes only what was saved', async () => {

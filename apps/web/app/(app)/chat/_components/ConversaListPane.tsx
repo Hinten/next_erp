@@ -26,6 +26,7 @@ import { useChatBadges } from '../_hooks/useChatBadges';
 import { ConversaTile } from './ConversaTile';
 import { FiltersBar } from './FiltersBar';
 import { BulkActionsBar } from './BulkActionsBar';
+import { BotaoSomFilaIa } from './BotaoSomFilaIa';
 import { GlobalSearchPane } from './search/GlobalSearchPane';
 
 /**
@@ -75,8 +76,7 @@ export function ConversaListPane({ activeId }: { activeId?: string }) {
 
   const selectedIds = useMemo(() => [...selected], [selected]);
 
-  const badgeFor = (tab: ConversaTab): string | null =>
-    tab === 'atendimento' ? badges.atendimento : tab === 'pendentes' ? badges.pendentes : null;
+  const badgeFor = (tab: ConversaTab): string | null => (tab === 'todas' ? null : badges[tab]);
 
   // Search mode is driven by the PRESENCE of the `busca` param (even empty), so
   // the cross-conversation search survives navigating into a thread and back.
@@ -102,6 +102,9 @@ export function ConversaListPane({ activeId }: { activeId?: string }) {
               <Tabs.Tab
                 key={tab}
                 value={tab}
+                // Four tabs and two badges on one line of this narrow pane.
+                px={6}
+                fz={13}
                 rightSection={
                   badge ? (
                     <Badge size="xs" circle color="orange" variant="filled">
@@ -140,6 +143,7 @@ export function ConversaListPane({ activeId }: { activeId?: string }) {
               <IconSearch size={18} />
             </ActionIcon>
           </Tooltip>
+          <BotaoSomFilaIa />
         </Group>
         {selectionMode && (
           <Checkbox
@@ -169,7 +173,7 @@ export function ConversaListPane({ activeId }: { activeId?: string }) {
 
         {!loading && rows.length === 0 && (
           <Text c="dimmed" size="sm" ta="center" py="xl">
-            Nenhuma conversa.
+            {filters.tab === 'ia' ? 'Nenhum cliente esperando uma pessoa.' : 'Nenhuma conversa.'}
           </Text>
         )}
 

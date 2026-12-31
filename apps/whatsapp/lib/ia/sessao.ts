@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import type { Firestore, Transaction } from 'firebase-admin/firestore';
+import type { Firestore, Transaction, UpdateData } from 'firebase-admin/firestore';
 import {
   configAtendimentoIaCollection,
   controleIaCollection,
   conversaCollection,
   mensagemCollection,
+  turnoIaCollection,
 } from '@delfrance/data/admin/collections';
 import {
   CONFIG_ATENDIMENTO_IA_WHATSAPP_DOC_ID,
@@ -18,6 +19,7 @@ import {
   type ConfigAtendimentoIa,
   type ControleIa,
   type Conversa,
+  type TurnoIa,
 } from '@delfrance/schemas';
 import { mensagemDoOperador } from '@/lib/whatsapp/autoria';
 import { sha256Hex } from '@/lib/whatsapp/ids';
@@ -55,17 +57,36 @@ export async function lerConfigIa(
 export const controleIaRef = (db: Firestore, conversaId: string) =>
   controleIaCollection.docRef(db, { conversaId }, CONTROLE_IA_DOC_ID);
 
+export const mudarControle = (
+  tx: Transaction,
+  db: Firestore,
+  conversaId: string,
+  patch: Partial<ControleIa>,
+) => tx.update(controleIaRef(db, conversaId), controleIaCollection.parseMerge(patch));
+
+export const mudarTurno = (
+  tx: Transaction,
+  db: Firestore,
+  conversaId: string,
+  turnoId: string,
+  patch: Partial<TurnoIa>,
+) =>
+  tx.update(
+    turnoIaCollection.docRef(db, { conversaId }, turnoId),
+    turnoIaCollection.parseMerge(patch) as UpdateData<TurnoIa>,
+  );
+
 /** The same conversa always gets the same answer, so the share is of customers. */
 export const sorteada = (conversaId: string, percentual: number) =>
   Number.parseInt(sha256Hex(conversaId).slice(0, 8), 16) % 100 < percentual;
 
-/** Did a person write just before `ate`? Then the session starts with a person. */
+/** Did a person write just before `ate`, or send a template days before? Then it is theirs. */
 async function atendenteRecente(
   tx: Transaction,
   db: Firestore,
   conversaId: string,
   ate: number,
-): Promise<boolean> {
+): Promise<'agora' | 'modelo' | null> {
   const { docs } = await tx.get(
     mensagemCollection
       .ref(db, { conversaId })
@@ -73,16 +94,15 @@ async function atendenteRecente(
       .orderBy('timestamp', 'desc')
       .limit(MAX_LIDAS),
   );
-  return (
+  const dePessoa = docs
+    .map((d) => mensagemCollection.parseRead(d.data()))
+    .filter(mensagemDoOperador);
+  if (
     docs.length >= MAX_LIDAS ||
-    docs
-      .map((d) => mensagemCollection.parseRead(d.data()))
-      .some(
-        (m) =>
-          mensagemDoOperador(m) &&
-          (m.whatsappTemplate != null || (m.timestamp ?? 0) >= ate - ATENDENTE_RECENTE_MS),
-      )
-  );
+    dePessoa.some((m) => (m.timestamp ?? 0) >= ate - ATENDENTE_RECENTE_MS)
+  )
+    return 'agora';
+  return dePessoa.some((m) => m.whatsappTemplate != null) ? 'modelo' : null;
 }
 
 export interface SessaoNova {
@@ -127,7 +147,7 @@ export async function prepararSessaoIa(
   )
     return { atendimentoIa: null, gravarControle: () => {} };
 
-  const comPessoa = reaberta && (await atendenteRecente(tx, db, conversaId, mensagemEm));
+  const comPessoa = reaberta ? await atendenteRecente(tx, db, conversaId, mensagemEm) : null;
   const sessaoId = randomUUID();
   return {
     atendimentoIa: {
@@ -136,6 +156,9 @@ export async function prepararSessaoIa(
       modo: conta.modo,
       motivo: comPessoa ? MOTIVO_TRANSFERENCIA_IA.atendenteRecente : null,
       resumo: null,
+      // Whoever wrote just now is still there. Whoever sent a template days ago is not.
+      aguardandoPessoaDesde:
+        comPessoa === 'modelo' && conta.modo !== MODO_ATENDIMENTO_IA.sombra ? Date.now() : null,
       iniciadoEm: mensagemEm,
     },
     // A whole new document: nobody is confirmed and nothing is pending in a new session.
@@ -193,6 +216,7 @@ export async function prepararContagemIa(
           seq,
           // Of the FIRST message that waits: writing more does not move it.
           prazoTurno: controle.prazoTurno ?? agora + PRAZO_TURNO_MS,
+          contadaEm: agora,
         }),
       );
       return { conversaId, sessaoId: controle.sessaoId, seq, imediata: false, falhas: 0 };

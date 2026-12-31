@@ -17,7 +17,13 @@ const POR_PAGINA = 20;
 /** Enough to pass the customer's own next messages and reach the answer. */
 const MAX_DEPOIS = 30;
 /** What reached a decision. A turn that failed or was overtaken has nothing to compare. */
-const ESTADOS = [ESTADO_TURNO_IA.sombra, ESTADO_TURNO_IA.transferido];
+const ESTADOS = [
+  ESTADO_TURNO_IA.sombra,
+  ESTADO_TURNO_IA.sugerido,
+  ESTADO_TURNO_IA.publicado,
+  ESTADO_TURNO_IA.recusado,
+  ESTADO_TURNO_IA.transferido,
+];
 
 /** What a person wrote after the messages the AI answered, up to the customer's next word or
  * the end of that attendance. */

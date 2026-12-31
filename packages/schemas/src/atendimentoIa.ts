@@ -128,6 +128,12 @@ export const atendimentoIaConversaSchema = z.object({
   /** Why a person has to continue; null while the AI attends. */
   motivo: motivoTransferenciaIaSchema.nullable().default(null),
   resumo: resumoSessaoIaSchema.nullable().default(null),
+  /**
+   * Since when something of the AI waits for a person: a suggestion or a hand-over. Null in
+   * shadow mode, and once a person answered. ⚠️ Read it with `esperaPessoaDesde`: somebody
+   * may be attending already.
+   */
+  aguardandoPessoaDesde: millisSinceEpoch().nullable().default(null),
   iniciadoEm: millisSinceEpoch(),
 });
 export type AtendimentoIaConversa = z.infer<typeof atendimentoIaConversaSchema>;
@@ -160,3 +166,13 @@ export const autorIaSchema = z.object({
   tipo: tipoMensagemIaSchema,
 });
 export type AutorIa = z.infer<typeof autorIaSchema>;
+
+/**
+ * `mensagem.sugestaoIa` — the suggestion a person sent. Server-owned. The author is that
+ * person (`user_id`), so none of the rules about what the AI may send apply to it.
+ */
+export const sugestaoIaSchema = z.object({
+  turnoId: z.string().min(1),
+  /** The person changed the text, or left the picture out. */
+  editada: z.boolean(),
+});

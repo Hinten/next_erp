@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Firestore } from 'firebase-admin/firestore';
 import {
   clienteCollection,
+  controleIaCollection,
   conversaCollection,
   integracaoCollection,
   mensagemCollection,
@@ -11,6 +12,7 @@ import {
   whatsappVinculoCollection,
 } from '@delfrance/data/admin/collections';
 import {
+  comEsperaDePessoa,
   ESTADO_ENVIO,
   MOTIVO_TRANSFERENCIA_IA,
   ORIGEM_CONVERSA,
@@ -19,6 +21,7 @@ import {
   idFromRefOrNull,
   nomeDoContato,
 } from '@delfrance/schemas';
+import { controleIaRef } from '@/lib/ia/sessao';
 import {
   conversaWhatsappKey,
   identidadeRoteiaCliente,
@@ -204,6 +207,16 @@ export async function trocarClienteWhatsapp(
         );
     }
 
+    const controleSnap = await tx.get(controleIaRef(db, conversaId));
+    const controle = controleSnap.exists
+      ? controleIaCollection.parseRead(controleSnap.data())
+      : null;
+    // A turn that is running ends with the session, and its customer would wait for nobody.
+    const semResposta =
+      controle !== null &&
+      controle.sessaoId === conversa.atendimentoIa?.sessaoId &&
+      controle.seq > controle.seqAtendida;
+
     mover.forEach(({ snap, identidade }) => {
       tx.set(
         snap.ref,
@@ -233,7 +246,9 @@ export async function trocarClienteWhatsapp(
       ...(conversa.atendimentoIa?.status === STATUS_SESSAO_IA.ativa
         ? {
             atendimentoIa: {
-              ...conversa.atendimentoIa,
+              ...(semResposta
+                ? comEsperaDePessoa(conversa.atendimentoIa, now)
+                : conversa.atendimentoIa),
               status: STATUS_SESSAO_IA.aguardandoHumano,
               motivo: MOTIVO_TRANSFERENCIA_IA.clienteTrocado,
             },

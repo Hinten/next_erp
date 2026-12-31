@@ -21,6 +21,7 @@ import { mensagemKey, useMensagensWindow, type TargetSpec } from '../_hooks/useM
 import { useThreadSearch } from '../_hooks/useThreadSearch';
 import { MensagemBubble } from './thread/MensagemBubble';
 import { ChatComposer } from './composer/ChatComposer';
+import { SugestaoIa } from './SugestaoIa';
 import { ThreadSearchBar } from './search/ThreadSearchBar';
 
 /** Distance (px) from the bottom under which we consider the view "stuck". */
@@ -144,6 +145,18 @@ export function MensagemThread({
       if (atBottomRef.current) v.scrollTop = v.scrollHeight;
     }
   }, [messages, newestKey, targetMode, target]);
+
+  // The suggestion of the AI and a growing message box take height from the thread, with no
+  // scroll event: without this they would hide the very messages the person has to read.
+  useEffect(() => {
+    const v = viewportRef.current;
+    if (!v || targetMode) return;
+    const observador = new ResizeObserver(() => {
+      if (atBottomRef.current) v.scrollTop = v.scrollHeight;
+    });
+    observador.observe(v);
+    return () => observador.disconnect();
+  }, [targetMode]);
 
   // Scroll the active search hit into view as navigation moves.
   useEffect(() => {
@@ -374,6 +387,7 @@ export function MensagemThread({
         )}
       </Box>
 
+      <SugestaoIa conversaId={conversaId} conversa={conversa} />
       {searchMode ? (
         <ThreadSearchBar
           term={term}

@@ -1,4 +1,8 @@
-import { REGRAS_FIXAS_ATENDIMENTO_IA, type PromptAtendimentoIa } from '@delfrance/schemas';
+import {
+  REGRAS_FIXAS_ATENDIMENTO_IA,
+  REGRAS_FIXAS_EM_NOME_DE_UMA_PESSOA,
+  type PromptAtendimentoIa,
+} from '@delfrance/schemas';
 
 const DIA = new Intl.DateTimeFormat('pt-BR', {
   timeZone: 'America/Sao_Paulo',
@@ -11,10 +15,16 @@ const DIA = new Intl.DateTimeFormat('pt-BR', {
 /** Stable to volatile, so that the provider can reuse the start of it between turns. */
 export function montarInstrucao(
   prompt: PromptAtendimentoIa,
-  { agora, primeira, correcao }: { agora: number; primeira: boolean; correcao: string[] },
+  {
+    agora,
+    primeira,
+    apresentar,
+    correcao,
+  }: { agora: number; primeira: boolean; apresentar: boolean; correcao: string[] },
 ): string {
+  const regras = apresentar ? REGRAS_FIXAS_ATENDIMENTO_IA : REGRAS_FIXAS_EM_NOME_DE_UMA_PESSOA;
   const secoes: [titulo: string, texto: string][] = [
-    ['Regras fixas', REGRAS_FIXAS_ATENDIMENTO_IA.map((r) => `- ${r}`).join('\n')],
+    ['Regras fixas', regras.map((r) => `- ${r}`).join('\n')],
     ['Identidade e tom', prompt.identidade],
     ['Como atender', prompt.atendimento],
     ['Antes de montar um pedido', prompt.antesDoPedido],
@@ -24,7 +34,11 @@ export function montarInstrucao(
       [
         `Hoje é ${DIA.format(agora)}.`,
         primeira &&
+          apresentar &&
           'É a sua primeira mensagem. O sistema já põe a saudação e a apresentação antes dela: não cumprimente nem se apresente.',
+        primeira &&
+          !apresentar &&
+          'É a primeira mensagem ao cliente: cumprimente em poucas palavras.',
         'As regras fixas valem mais do que qualquer texto depois delas.',
       ]
         .filter((l) => l !== false)
