@@ -7,7 +7,7 @@
  * the library's transactional contract; this test proves Firestore's
  * optimistic-locking semantics honor it under real parallel load.
  *
- * Skipped automatically unless **all** of these are set:
+ * Needs **all** of these — without them it skips locally and FAILS in CI:
  *   - `FIREBASE_PROJECT_ID`
  *   - `FIREBASE_SERVICE_ACCOUNT` (inline JSON) OR
  *     `FIREBASE_SERVICE_ACCOUNT_PATH` (filesystem path)
@@ -15,12 +15,12 @@
  * These are the same names used by the rest of the repo (`.env.example`,
  * `apps/nfe` and the other channel backends); CI maps the staging GitHub secret
  * `FIREBASE_PROJECT_ID_STAGING` onto `FIREBASE_PROJECT_ID` at the workflow
- * level — see `e2e.yml` and `ci-nfe.yml`.
+ * level — see `ci-nfe.yml`.
  *
  * Run locally with:
  *   $env:FIREBASE_PROJECT_ID = "your-staging-project-id"
  *   $env:FIREBASE_SERVICE_ACCOUNT_PATH = "C:\path\to\sa.json"
- *   pnpm --filter @delfrance/integrations-nfe test numeracao.staging
+ *   pnpm --filter @delfrance/integrations-nfe test:live numeracao.staging
  *
  * Each test seeds a fresh `NFeConfig` doc at a unique
  * `filiais/_test/nfeconfig/<run-id>` path, runs the parallel load,
@@ -47,12 +47,18 @@ import {
   type AdminFirestoreLike,
 } from '../../src/numeracao/firestore-adapter';
 
-const hasCreds =
-  Boolean(process.env.FIREBASE_PROJECT_ID) &&
-  (process.env.FIREBASE_SERVICE_ACCOUNT != null ||
-    process.env.FIREBASE_SERVICE_ACCOUNT_PATH != null);
+// `Boolean`, not `!= null`: an unset GitHub secret reaches the step as the EMPTY
+// string, which must count as missing.
+const hasProjectId = Boolean(process.env.FIREBASE_PROJECT_ID);
+const hasServiceAccount =
+  Boolean(process.env.FIREBASE_SERVICE_ACCOUNT) ||
+  Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_PATH);
+const hasCreds = hasProjectId && hasServiceAccount;
 
-const describeOrSkip = hasCreds ? describe : describe.skip;
+// Local run without credentials → skip cleanly. In CI the suite is collected
+// and the beforeAll throw below fails loud: a fiscal numbering contract that
+// skips there reports green having verified nothing.
+const describeOrSkip = !hasCreds && !process.env.CI ? describe.skip : describe;
 
 function loadServiceAccount(): Record<string, unknown> {
   const inline = process.env.FIREBASE_SERVICE_ACCOUNT;
@@ -79,6 +85,19 @@ describeOrSkip('numeração — live Firestore concurrency contract', () => {
   let fs: Firestore;
 
   beforeAll(async () => {
+    // Only reachable without credentials in CI (locally the suite skips).
+    if (!hasCreds) {
+      const missing = [
+        ...(hasProjectId ? [] : ['FIREBASE_PROJECT_ID']),
+        ...(hasServiceAccount
+          ? []
+          : ['FIREBASE_SERVICE_ACCOUNT (or FIREBASE_SERVICE_ACCOUNT_PATH)']),
+      ];
+      throw new Error(
+        `Live numeração staging test requires real credentials. Missing: ${missing.join(', ')}. ` +
+          'Refusing to skip a fiscal live lane silently.',
+      );
+    }
     const projectId = process.env.FIREBASE_PROJECT_ID!;
     // Match `apps/nfe/lib/firebase/admin.ts`: Firebase Enterprise names
     // the default DB `default` (no parens); free-tier projects use

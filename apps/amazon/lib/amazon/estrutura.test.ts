@@ -2285,7 +2285,7 @@ describe('lib/amazon layout', () => {
 
   // PR 3-e. The two configs PARTITION the app's tests by suffix, and a drift is
   // silent both ways: an emulator suite the offline config collects skips for
-  // lack of its emulator host and reports green in `CI test`, and one neither
+  // lack of its emulator host and reports green in `CI test channels`, and one neither
   // config collects runs nowhere. The emulator config runs only in ci-amazon.yml.
   // An app-wide directory walk (like the getFunctions( scan): CI headroom, not a budget.
   it(

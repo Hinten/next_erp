@@ -8,7 +8,7 @@ description: >-
   `protect-main` ruleset, or when deciding what should trigger a lane. Covers
   the `changes` scope job and `.github/scripts/e2e-affected.mjs` (--roots,
   --self, --only-paths, --kind), the unskippable `gate` job and its
-  required/optional guard manifest, the eighteen pinnable check names, the
+  required/optional guard manifest, the nineteen pinnable check names, the
   `ci-lane-gates.test.js` backstop, and the three GitHub behaviours that make
   naive CI silently green — a non-matching `paths:` publishing no check at all,
   a `skipped` job satisfying a required check, and check-run names carrying no
@@ -46,7 +46,7 @@ Everything here exists because of these. None is obvious, all three bite.
    repo-wide — three lanes once published an identical
    `Lint / typecheck / unit / build (offline)`.
 
-## The eighteen pinnable checks
+## The nineteen pinnable checks
 
 | lane | gate | roots |
 | --- | --- | --- |
@@ -64,14 +64,15 @@ Everything here exists because of these. None is obvious, all three bite.
 | ci.yml | `CI typecheck` | — (full graph) |
 | ci.yml | `CI lint` | — (full graph) |
 | ci.yml | `CI format check` | — (whole repo) |
-| ci.yml | `CI test` | — (full graph minus the eight lane-owned workspaces, minus `web`) |
+| ci.yml | `CI test` | — (full graph minus the eight lane-owned workspaces, minus `web`, minus the three channel apps) |
+| ci.yml | `CI test channels` | — (`@delfrance/{shopee,loja-integrada,amazon}-app`, their unit `test` scripts) |
 | ci.yml | `CI test web 1of2` | — (`@delfrance/web`, `vitest --shard=1/2`) |
 | ci.yml | `CI test web 2of2` | — (`@delfrance/web`, `vitest --shard=2/2`) |
 | ci.yml | `CI build` | — (full graph) |
 
-`ci.yml` needs no gate: it has no `paths:` and **none of its seven jobs carries an
+`ci.yml` needs no gate: it has no `paths:` and **none of its eight jobs carries an
 `if:`**, so each is already unskippable and directly pinnable. That property is
-the whole reason it can stay gateless — adding an `if:` to any of the seven would
+the whole reason it can stay gateless — adding an `if:` to any of the eight would
 make it skippable, and behaviour 2 above turns a skippable pinned check into a
 permanent free pass.
 
@@ -83,11 +84,27 @@ executed. Nothing at runtime can see that, so `ci-lane-gates.test.js` asserts th
 numerators are exactly 1..N for one N, that web is excluded from `CI test`, and
 that at least two `--shard=` commands exist at all.
 
-⚠️ **Sixteen of the seventeen are REQUIRED.** `protect-main` (id `16348427`) has
+⚠️ **`CI test` and `CI test channels` are a PARTITION too, by workspace.**
+`CI test channels` (job `test-channels`) runs the unit `test` script of the three
+channel apps and `CI test` excludes exactly those three. It has no `if:`, so the
+suites run on every PR and every push to `main`, as they did inside `CI test`;
+the channel lanes still run only `test:tasks` and still own no exclusion. A name
+dropped from the job while `CI test` still excludes it runs NOWHERE, and an
+exclusion dropped while the job still names it runs twice — green either way.
+Assertion 5f reads `CI test`'s exclusions, the job's names (and its `--dry=json`
+guard's), the shard package and every lane's `turbo run test --filter`, and
+fails unless each workspace with a `test` script has exactly one owner
+(`@delfrance/rules-gen` is the one declared duplicate, `TEST_RUN_TWICE`).
+See "`CI test channels`" below for why the job exists.
+
+⚠️ **Sixteen of the nineteen are REQUIRED.** `protect-main` (id `16348427`) has
 carried a `required_status_checks` rule since #1052 (closed 2026-08-24):
 `strict_required_status_checks_policy: false`, every context on
 `integration_id: 15368`, `bypass_actors: []`. `CI gate (shopee)` joined it on
-2026-10-19; only `CI gate (loja-integrada)` is pinnable but not required. So
+2026-10-19. Three are pinnable but not required (ruleset read on 2026-12-31):
+`CI gate (loja-integrada)`, `CI gate (amazon)` and `CI test channels` — the last
+is new, and the owner adds it once it has published on `main`. Until then a red
+`CI test channels` shows on the PR and does not block the merge. So
 **renaming a required check needs the RULESET changed BEFORE the renaming PR
 merges, never after**: that PR's own run publishes only the new name, the
 ruleset waits for the old one, and with no bypass the PR can never merge. The
@@ -126,6 +143,37 @@ path (root config, `firestore.rules`), an API error, a truncated file list, a
 non-`pull_request` event — all run it. Only two things skip: a path attributed to
 a workspace outside the closure, and a short inert list (`*.md`, `.claude/`,
 `.changeset/`, `.vscode/`, `LICENSE`, …).
+
+⚠️ **Two inert entries are code, not documentation**, and each holds only while
+no lane executes what it skips: `.codex/`, and every `*.test.js` under
+`packages/config-eslint/rules/` (the backstops — collected by that workspace's
+own vitest config, which only `ci.yml`'s always-on `CI test` runs). The rule
+SOURCES and the helpers in `rules/lib/` stay attributable: every workspace lints
+with the former and index tests across the repo import the latter. ⚠️ That is
+the conservative direction, not a lane input. No lane runs ESLint (the domain
+lanes dropped their lint steps; `ci.yml`'s `CI lint` is the only one), and the
+seven tests that import `rules/lib/required-index.js` are unit suites `ci.yml`
+runs, so a rule-source edit runs eleven lanes it cannot affect. Nothing pins
+either fact, which is why the pattern stops at the test files. Inert is
+decided per path and can only fail to trigger, so a workflow or a rule source
+edited together with a backstop still runs its lane. `e2e-affected.test.js` pins
+the pattern, the near-misses and the premise: no workflow names either
+workspace, and every `--filter` in `ci.yml` is one whole package name (`CI test`
+runs these suites only by not filtering them out, so a filter that dropped them
+would leave a backstop-only PR running them nowhere).
+
+⚠️ **The walk sees `workspace:*` specs and nothing else**, so a relative import
+into another workspace is an edge it cannot see: the importer's lanes skip when
+the imported file changes. Seven app manifests imported `tools/deploy-env` that
+way, and a change to it skipped nine of the eleven lanes — six of those nine
+build a functions bundle with it.
+`cross-workspace-relative-imports.test.js` fails on an undeclared one; the fix is
+a `devDependencies` line (never `dependencies` — `apps/functions`' block ships in
+a deploy artifact), or a reasoned row in that test's allow-list when declaring
+the edge would drag an app into another lane's closure. The same test fails when
+a workspace file imports an inert path. ⚠️ It reads import syntax only: a path
+handed to `readFileSync`, `new URL(…, import.meta.url)` or `vi.mock` is an edge
+neither it nor the walk can see.
 
 ⚠️ **`--self` exists because `.github/**` as "unattributable therefore run" was
 far too broad** — any workflow edit ran every lane (17 of 30 PRs in a sample).
@@ -205,7 +253,9 @@ all, given that some NF-e defects only surface against the real SEFAZ server.
 `if: always()` and **nothing else**. Any other condition and it goes green in
 exactly the cases it exists to report on (behaviour 2 above).
 
-Multi-job lanes carry a manifest, one row per certified job:
+Every gate carries a manifest, one row per certified job — a one-job lane
+included (assertion 9 refuses a gate without one; `e2e-cadastros` was the last
+on the older single-job shape, until it was sharded):
 
 ```
 <result env var>|required|<published check-run name>
@@ -304,6 +354,22 @@ verdict file toward **running** the live suites, never toward skipping them.
 even after its upstream FAILED. Downstream jobs inherit the skip transitively
 through `needs:` — that is both sufficient and safer. The backstop encodes this.
 
+⚠️ **That is a rule for a job that really is downstream — do not make a job
+downstream to get the skip.** `ci-storage`'s emulator job used to
+`needs: [changes, storage-build-test]` with no `if:`, although it consumed
+nothing the offline job produced (it installs and builds on its own runner). On
+run `52774792154` the edge cost it 87 s of offline work plus a second 78 s runner
+queue in front of a 188 s suite. It is now a SIBLING, the shape
+`ci-mercado-livre.yml`'s three jobs use: `needs: [changes]` plus its own
+`if: ${{ needs.changes.outputs.run_e2e == 'true' }}`. The `if:` is what replaces
+the inherited skip, so it is not optional (assertion 10 fails a suite job that
+neither reads `run_e2e` nor needs a sibling that does), and the gate needs no
+change: it reds on any `changes` result but `success` before it reads a suite
+job, and judges each `required` row on its own. The price is fail-fast — a red
+unit suite no longer stops the emulator run from starting. The same job now sets
+`REQUIRE_EMULATOR: '1'` in its own env (assertion 18b): with neither it nor `CI`
+set and no emulator host, 24 of the suite's 29 files skip themselves.
+
 ⚠️ **Never locate a job by substring.** `ci-nfe` once used
 `select(.name | test("Live SEFAZ"))`; renaming the job would have made the grep
 match nothing, take its `exit 0` branch, and the 🛡️ Consumo Indevido comment
@@ -357,7 +423,7 @@ Prettier-formatted and its indentation is not machine-guaranteed.
 
 Everything above is about a PR. `main` is a separate question, and the answer is
 **not** "nothing" — it is `ci.yml`'s `push: branches: [master, main]` (full graph,
-unfiltered) plus the seven domain lanes' path-filtered `push:` nets. They work: on
+unfiltered) plus the eight domain lanes' path-filtered `push:` nets. They work: on
 2026-08-20 `ci.yml` caught the #1109/#1114 merge-skew break four minutes after the
 merge — run `32373838109`, `Lint`, 13:21 UTC.
 
@@ -368,7 +434,7 @@ reported `skipped`. The break was rediscovered 51 minutes later by #1158, a PR
 that had touched nothing related — and #1158's author had no way to know the
 failing check was not theirs.
 
-`main-red-alert.yml` is that audience. `workflow_run` on the eight trunk-verifying
+`main-red-alert.yml` is that audience. `workflow_run` on the nine trunk-verifying
 workflows → one standing issue per workflow, labelled `main-red`, commented on for
 each new failure and closed on the next green run of the same workflow. Three
 things about it are load-bearing:
@@ -391,7 +457,7 @@ things about it are load-bearing:
   input so it can be rehearsed against a real past run afterwards.
 
 What it does **not** cover: `ci.yml` excludes eight workspaces from `turbo run test`
-and the seven domain lanes' `push:` triggers are path-filtered, so a merge-skew break
+and the eight domain lanes' `push:` triggers are path-filtered, so a merge-skew break
 inside a lane-owned suite still runs nowhere on `main`. Same mechanism as #1167, one
 surface further in.
 
@@ -494,7 +560,7 @@ other than GET, on purpose.
 
 Order matters. Merge first, let the gates publish, **then** pin. That is the
 order for a NEW gate; RENAMING a required one is the reverse — the ruleset
-changes first (see "The seventeen pinnable checks" above).
+changes first (see "The nineteen pinnable checks" above).
 
 Read the names back from the merged PR's **head SHA**, not from `main` — the e2e
 lanes have no `push:` trigger and the domain lanes' `push:` keeps a narrow
@@ -535,12 +601,25 @@ mitigates the staleness it leaves.
   asserts `'2'`; `NFE_AMBIENTE` (accepts `'producao'`, defaults `'homologacao'`)
   is set in no workflow and is neither a repo variable nor a secret; the offline
   job excludes the live suites so it never opens a socket.
+- **The NF-e live suites have their own vitest config.** Both NF-e
+  `vitest.config.ts` files exclude `*.homologacao.test.ts` / `*.staging.test.ts`;
+  only `test:live` (`vitest.live.config.ts`) collects them, so a local
+  `turbo run test` with credentials in `.env.local` no longer transmits at SEFAZ.
+  ⚠️ Version skew again: a PR head older than that config has no `test:live`
+  (pnpm exits 1 on a missing script), so every live command in `ci-nfe.yml` is
+  an `if [ -f <workspace>/vitest.live.config.ts ]` pair — `test:live X`, else
+  the head's own `test X` — and the offline step keeps its `-- --exclude` args
+  for the same heads. `nfe-epec-scheduled.yml` runs from one ref and calls
+  `test:live` directly. `ci-nfe-sefaz-probe.test.js` pins the pairs.
 - **`ci.yml` excludes eight workspaces** from `turbo run test` —
   `@delfrance/{nfe-app,integrations-nfe,melhor-envio-app,integrations-freight-br,storage,functions,mercado-livre-app,integrations-mercado-livre}`
   — each owned by exactly one domain lane. If that lane skips, those tests run
   nowhere. That is why the domain lanes matter and why their scope must be derived.
   An exclusion is a **promise** that the owning lane runs them; never add a filter
-  without an owner on the other side.
+  without an owner on the other side. (`CI test`'s own filter list is twelve
+  names long: the other four — `@delfrance/web` and the three channel apps —
+  are owned by ci.yml's always-on shard and `test-channels` jobs, so they leave
+  that job without leaving the workflow.) Assertion 5f checks every owner.
 - **A lane's `test` script is not always `test`.** `ci-mercado-livre` needs four
   jobs because `apps/mercado-livre` splits its suite across four vitest configs,
   disjoint by filename suffix: `vitest.config.ts` (`ML offline (unit)`, required)
@@ -553,6 +632,66 @@ mitigates the staleness it leaves.
   `packages/config-eslint/rules/vitest-config-partition.test.js` reds one (or one
   two configs collect), in every workspace, since Shopee's step 22. When adding
   a lane, read the workspace's scripts — do not assume `turbo run test` covers it.
+
+### The domain lanes do not lint, typecheck or run `next build`
+
+`ci-nfe`, `ci-freight`, `ci-storage` and `ci-rules` used to open their offline
+job with `turbo run lint` and `turbo run typecheck` filtered to their own
+workspaces, and NF-e and freight ended it with the app's `next build`. Every one
+was a filtered copy of a task `ci.yml`'s `CI lint`, `CI typecheck` and `CI build`
+run over the full graph, with no `if:`, on the same commit and the same events
+(`@delfrance/schemas` in three of the four lanes, on top of `ci.yml`). Sampled on one
+green run each: NF-e 23 + 15 + 15 s, freight 12 + 10 + 16 s, rules 23 + 14 s,
+storage 24 + 17 s. They are gone; the lanes keep their unit suites, the
+`gen:nfe-types` and ruleset drift checks, and the functions bundle build.
+
+- ⚠️ **`ci.yml` is now the only place those workspaces are linted and
+  typechecked, and the two Next.js apps built.** A `--filter` on one of its
+  three commands would be an exclusion with no owner; assertion 5b2 pins each as
+  exactly `pnpm turbo run <task>`, in a step with no `if:` and no
+  `continue-on-error` (either leaves the job green without the task).
+- ⚠️ **The four job names still say `lint + typecheck`** (`NFe offline (lint +
+  typecheck + unit + build)` and its siblings). They were kept so no published
+  check-run name changed; each job carries a note saying what it really runs.
+- A lint, type or build error no longer holds back the jobs that `needs:` an
+  offline job — `nfe-live` included. A red unit suite or drift check still does.
+- A manual `workflow_dispatch` of a lane starts no `ci.yml` run, so it lints,
+  typechecks and builds nothing.
+
+### Caches: restore everywhere, save where everyone can read it
+
+`actions/cache` skips its save only on an EXACT key hit. A key ending in the
+commit SHA never hits, so the step saves a new entry on every run — and Actions
+scopes an entry to the branch that wrote it plus the default branch, so one
+written by a pull request is readable by that pull request alone. `CI build`'s
+Next.js cache was keyed that way: 746,520,204 bytes saved on run `53023781285`,
+and of 14 consecutive green runs sampled on 2026-12-31, 13 found nothing to
+restore while all 14 saved. The one that did restore built in 66 s against
+143–222 s. `e2e-reusable.yml` had documented the same pathology on its own cache.
+
+- `CI build` now uses `actions/cache/restore` on every run and
+  `actions/cache/save` only on a push to the default branch, keyed on the
+  lockfile hash with an OS-only restore key behind it. The save is a
+  step-level `if:` — never a job-level one, the job must stay unskippable.
+- The NF-e and freight Next.js cache steps went with their build steps.
+- Assertion 20 fails any cache step whose key is new on every run — a commit
+  SHA, or `github.run_id` / `run_number` / `run_attempt` — and any whose `key:`
+  is not on one line. Three files are listed with exact counts:
+  `copilot-code-review.yml`'s `.turbo` cache (not a lane; a ratchet row), and
+  the SEFAZ chain caches in `ci-nfe.yml` and `nfe-epec-scheduled.yml`, which key
+  on the run id ON PURPOSE: a last-known-good fallback every run must refresh,
+  about 15 KB of public server chains. ⚠️ It reads the `key:` text, so a SHA
+  reached another way (`github.event.after`, an env var) is not seen.
+- ⚠️ **Not everything the CLI suggests caching is worth an entry.**
+  firebase-tools prints "You can avoid downloading the Firestore Emulator
+  repeatedly by caching" `~/.cache/firebase/emulators` on every run. Measured in
+  the log of run `52774792154`: the Firestore emulator was starting 1.4 s after
+  its 137 MB jar began downloading, the next one 2.0 s after the 53 MB Storage
+  rules runtime. A cache step would move the same 190 MB through the cache
+  service and hold it against the 10 GB quota. No lane caches the jars.
+- A cache step cannot fail a job on a cache miss or a cache-service error:
+  `restore` fails only on a key or path it rejects as malformed, `save` logs
+  every error (actions/cache v5.1.0, `src/restoreImpl.ts`, `src/saveImpl.ts`).
 
 ### Moving tests into a lane is not a latency win — measured
 
@@ -609,9 +748,9 @@ before anyone assumes it still is:
 3. **Fan-out is free.** The repo is public, so `ubuntu-latest` is 4 vCPU / 16 GB
    on unmetered minutes.
 
-The seven jobs share the pnpm-store cache key; on a lockfile change six of them
+The eight jobs share the pnpm-store cache key; on a lockfile change seven of them
 log `Unable to reserve cache with key …, another job may be creating this cache`.
-Not an error, and not new — the six other lanes already share that namespace.
+Not an error, and not new — the other lanes already share that namespace.
 
 ### Sharding `@delfrance/web`, and where the floor actually is — measured
 
@@ -639,17 +778,68 @@ has to make lint and build genuinely cheaper, not run them in more places.
 ⚠️ **Never express a shard as `turbo run test -- --shard=i/N`.** Turbo forwards
 passthrough args to EVERY matched package, so that shards `@delfrance/schemas`,
 `@delfrance/data` and ~20 others as well — each losing half its files with no
-signal. Use `pnpm --filter <pkg> exec vitest run --shard=i/N`, which targets one
-workspace and exits 1 on an unknown package name (unlike `turbo run`, so the
-`--dry=json` guard the other lanes need has no equivalent hazard here).
+signal. Use `pnpm --fail-if-no-match --filter <pkg> exec vitest run --shard=i/N`,
+which targets one workspace. The flag is not optional: without it pnpm exits 0
+on a filter that matches no package (measured, in the pnpm tables below), and
+assertion 19 fails the command.
 
-### Sharding an e2e lane: `e2e-vendas` in two, `e2e-emulator` in four plus a carve-out — measured
+### `CI test channels`: the three channel apps on a runner of their own
 
-Both lanes call `e2e-reusable.yml` once per shard (`shard: i/N`, `run_slot`,
+The floor above was measured before `apps/shopee`, `apps/loja-integrada` and
+`apps/amazon` had unit suites. Counted on 2026-12-31 they hold 850 test files
+(313 + 305 + 232; 32,828 tests), and inside `CI test` they ran beside 22 other
+`test` tasks on one 4-vCPU runner. Like the e2e-emulator lane, that job is
+CPU-bound: only another runner shortens it. So `ci.yml` gained an eighth job,
+`test-channels`, and `CI test` excludes the three workspaces.
+
+Measured the same day on a 4-vCPU machine running nothing else (0 cached):
+
+| command | wall |
+| --- | --- |
+| `pnpm turbo run test --filter` ×3, the job's command | 5 m 19 s, 5 m 36 s, 5 m 38 s, 6 m 37 s (four runs) |
+| the same suites one after another, `pnpm --fail-if-no-match --filter <app> run test` | 6 m 45 s, 7 m 11 s, 7 m 32 s (three runs) |
+
+That is why the job is ONE `turbo run`. The spread between identical runs is
+over a minute and the slowest `turbo run` is within seconds of the fastest
+sequential one, so read these as an order of size. The runner figures for the
+two jobs are not in this table: they are taken from real runs once the job has
+published.
+
+- ⚠️ **It stays in `ci.yml` on purpose.** Moving each suite into its channel
+  lane (the Mercado Livre shape) adds no check name, but those lanes skip out of
+  scope, do not run on an unrelated push to `main`, and two of their gates are
+  not required. In `ci.yml` the suites keep running on every PR and every push.
+- ⚠️ **One more name to pin.** `CI test channels` is published on every PR and
+  is not required until the owner adds it to `protect-main`; `CI test` (required)
+  no longer runs those 850 files. The pin is the owner's step, after the job has
+  published on `main`.
+- ⚠️ **The job carries the `--dry=json` guard, and here it is the missing
+  SCRIPT it is for** (re-measured on turbo 2.11.14, next section): turbo fails on
+  an unknown name by itself, but runs the remaining tasks and exits 0 when one
+  package has no `test` script. Assertion 5f pins the guard's names and count to
+  the run's.
+- ⚠️ **An exclusion needs the workspace to exist on the PR head.**
+  `turbo run test --filter '!@delfrance/nope'` exits 1 on turbo 2.11.14, so a
+  `CI test` exclusion naming a workspace that a branch older than it lacks reds
+  that branch until it merges `main`. The three apps have been on `main` since
+  2026-10-15 and every open PR head has them (checked 2026-12-31). Exclude a
+  workspace only once it is older than the oldest branch still open.
+
+### Sharding an e2e lane: `e2e-cadastros` and `e2e-vendas` in two, `e2e-emulator` in four plus a carve-out — measured
+
+All three lanes call `e2e-reusable.yml` once per shard (`shard: i/N`, `run_slot`,
 `slug`, `emulator: true`), each job with its own Emulator Suite, build and
 `next start`. Assertion 5d in `ci-lane-gates.test.js` covers any lane that
-declares a `shard:`: numerators exactly 1..N, identical `projects:`, distinct
-`run_slot` and `slug`, every shard certified by the gate.
+declares a `shard:`: the count `LANES` pins for it (`shards`), numerators
+exactly 1..N, identical `projects:`, distinct `run_slot` and `slug`, and a gate
+that requires every shard — the job in its `needs:`, one env var bound to
+`needs.<id>.result`, and a `required` manifest row carrying that var and the
+name `<id> / e2e`. It also pins the engine's side by exact line: `inputs.shard`
+reaches Playwright as the one `--shard` argument and `inputs.run_slot` as
+`E2E_RUN_SLOT`. `e2e-shard-gates.test.js` then RUNS each of the three gates
+under bash with synthetic results: red when any ONE shard failed, was
+cancelled, was skipped in scope, has no result or is missing from the run's job
+list; green when all passed, or when the scope job said skip.
 
 `e2e-emulator` was ONE job until 2026-12-29 and the slowest check on every PR.
 Over 8 runs that day:
@@ -708,6 +898,34 @@ no match; only a real run fails, so do not use `--list` as the proof.
 ⚠️ The three specs that retried did so again in the carved shard 4, so the theme
 spec was not what made them flaky. Their retries are still the lane's variance.
 
+⚠️ **`--shard` splits the TOP-LEVEL projects only, and `e2e-cadastros` is
+shaped by that.** The lane selects `smoke crud-cadastros
+crud-cadastros-recalculo`, and `crud-cadastros` is a `dependencies` target of
+the recalculo project (`playwright.config.ts`, #544). Playwright sets a
+dependency project aside before it computes the shard and puts it back WHOLE
+in each shard that still holds a test of the project depending on it (read in
+`createRootSuite`, 1.65.2). The recalculo spec is one `describe.serial` group
+and the last project of the selection, so that is the last shard alone. Listed
+with `playwright test --list` on 2026-12-31 — 255 tests unsharded, the union of
+the two shards equal to it and their intersection empty:
+
+| job | tests |
+| --- | --- |
+| `cadastros-1 / e2e` | 93 — `smoke` only, all 80 of `all-pages.smoke` among them |
+| `cadastros-2 / e2e` | 162 — `smoke` 89, `crud-cadastros` 70, `crud-cadastros-recalculo` 3 |
+
+- The count balance is over `smoke` plus the recalculo spec (185 tests), not
+  over the lane. Every CRUD spec runs in `cadastros-2`, one added later
+  included; `cadastros-1` grows with the route list of `all-pages.smoke`.
+- The quiescence the recalculo spec needs holds as it did in one job: in
+  `cadastros-2` every `crud-cadastros` test still finishes first.
+- ⚠️ Do not give the recalculo spec a job of its own: selecting its project
+  drags all of `crud-cadastros` into that job too (`--no-deps` is not an engine
+  input). And keep the three projects in BOTH shards — 5d fails two shards with
+  different `projects:`.
+- No job time is recorded here: the lane ran as one job until this split, and
+  the per-job figures come from real runs once both jobs have published.
+
 ⚠️ **Never split an e2e lane by adding a Playwright project.** The workflow YAML
 comes from the merge ref and `playwright.config.ts` from the PR head, so a
 `--project=` name newer than a branch fails with "Project(s) not found" on every
@@ -727,6 +945,13 @@ Both verified in this repo:
 | bad package **name** | `turbo run test --filter '@delfrance/nope'` | `x No package found with name …` | **0** |
 | missing **script** | `turbo run test --filter <pkg with no "test">` | `Tasks: 0 successful, 0 total` | **0** |
 
+⚠️ **Re-measured on turbo 2.11.14 (the lockfile's) on 2026-12-31: the first row
+now exits 1**, with the same message, for an inclusion, for a `'!name'`
+exclusion and beside a name that does match. The second row is unchanged — and
+with several filters turbo simply runs the tasks that exist. The `--dry=json`
+guards stay as they are: they are what catches the second row, and a PR head
+may still carry a turbo that exits 0 on the first.
+
 ⚠️ **`pnpm` is NOT the safe alternative — this page said it was, and that was
 wrong.** Re-measured on **pnpm 11.2.2**, the version `packageManager` pins:
 
@@ -743,6 +968,46 @@ is false in both directions. The fix is **`--fail-if-no-match`**, which is what
 `ci.yml`'s two `CI test web` shard jobs carry — and what `ci-lane-gates.test.js`
 asserts they keep, together with the package they target. A `--shard=i/N` substring
 says nothing about *what* is being sharded.
+
+⚠️ **Every command pnpm filters carries the flag, not only the suites.** A
+filter that matches nothing is as silent for a drift check, a generator or a
+build as for a suite: `gen:rules:check` compares nothing, `gen:nfe-types`
+generates nothing and its `git diff` is clean by construction, the production
+rules deploy regenerates nothing and ships the committed file. Assertion 19
+covers all of them, in every workflow, and found 18 unflagged beside the 27 test
+commands. What decides whether a `--filter` is pnpm's, and whether the flag
+counts — re-measured on **pnpm 11.29.0**, `X` matching no package:
+
+| command | exit |
+| --- | --- |
+| `pnpm --filter X script`, `pnpm run --filter X script` | **0** — pnpm's filter |
+| `pnpm script --filter X` | the script receives `--filter X` |
+| `pnpm exec --filter X tool` | 1, `Command "--filter" not found` |
+| `pnpm --fail-if-no-match --filter X script` | **1** |
+| `pnpm --filter X script --fail-if-no-match` | **0** — after the script name the flag is the script's |
+| `pnpm --filter X exec --fail-if-no-match tool` | **0** |
+| `pnpm --fail-if-no-match --filter <real> --filter X script` | **0** — one match satisfies the flag |
+| `pnpm ls --filter X --depth -1 --parseable`, `pnpm rebuild --filter X` | **0** — after one of pnpm's OWN commands the filter is still pnpm's |
+| `pnpm --reporter append-only --filter X run test`, `pnpm -C . --filter X run test` | **0** — pnpm's filter, behind another option's value |
+| `pnpm --filter <real> run <missing script>` | 1 (`ERR_PNPM_RECURSIVE_RUN_NO_SCRIPT`), flag or not |
+| `pnpm --filter <pkg with no "test"> run test` | **0**, no output — the bare `test` script alone, flag or not |
+
+So the flag goes BEFORE the script name, and one command names ONE package —
+the assertion fails a second `--filter` under one flag. The flag is about the
+package NAME only: the last row is the 11.2.2 table's missing-script case, still
+true on 11.29.0, and it needs its own guard (the `Assert … test task exists`
+steps).
+
+⚠️ **A `--filter` the scan cannot attribute fails too.** The position rule
+holds for scripts and `exec`, and two shapes slip past it: a pnpm option that
+takes its value as a separate word (`pnpm --reporter append-only --filter <pkg>
+build` — the value reads as the script name) and one of pnpm's own commands
+(`pnpm rebuild --filter <pkg>`). Both are pnpm filters (two rows of the table
+above), and neither is in the list the flag is checked on. So assertion 19 also reports every `--filter`
+found AFTER the word it took for the script, and allows exactly two owners
+(`FILTER_OWNERS`): `turbo` (`pnpm turbo run … --filter`, turbo's own option)
+and `ls` (the `pnpm ls --filter …` name checks, whose callers count the output
+and need exit 0).
 
 ⚠️ **Pin the package by regex with a boundary, never `includes()`.** `@delfrance/webb`
 contains `@delfrance/web`, so a substring check passes for exactly the typo the guard

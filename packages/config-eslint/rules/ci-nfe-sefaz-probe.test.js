@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+import { findBash, gateEnv, gateScript } from './lib/gate-exec.js';
 import { REPO_ROOT } from './lib/repo-scan.js';
 import { jobBlocks, stripComments } from './lib/workflow-scan.js';
 
@@ -82,6 +83,43 @@ function stepKey(step, key) {
 /** True when a step's `run:` invokes a vitest suite through pnpm. */
 const runsATestSuite = (step) => /\bpnpm\b[^\n]*\btest\b/.test(stripComments(step));
 
+/** The workspace each live filter names, and so the directory its live config sits in. */
+const LIVE_WORKSPACES = {
+  '@delfrance/integrations-nfe': 'packages/integrations/nfe',
+  '@delfrance/nfe-app': 'apps/nfe',
+};
+const LIVE_SCRIPT = 'vitest run --config vitest.live.config.ts';
+
+/**
+ * The version-skew pairs of a job body: `if [ -f <dir>/vitest.live.config.ts ]`
+ * with ONE command per arm, as `{ dir, live, legacy }` (the two command lines).
+ */
+function liveCommandPairs(jobBody) {
+  const pair =
+    /^[ \t]*if \[ -f (\S+)\/vitest\.live\.config\.ts \]; then\n[ \t]*(pnpm [^\n]+)\n[ \t]*else\n[ \t]*(pnpm [^\n]+)\n[ \t]*fi$/gm;
+  return [...stripComments(jobBody).matchAll(pair)].map(([, dir, live, legacy]) => ({
+    dir,
+    live,
+    legacy,
+  }));
+}
+
+/** Why a pair is not `test:live X` / `test X` on one workspace, or `null`. */
+function pairProblem({ dir, live, legacy }) {
+  const shape = /^pnpm --fail-if-no-match --filter (\S+) (test(?::live)?) (\S.*)$/;
+  const a = live.match(shape);
+  const b = legacy.match(shape);
+  if (!a || !b) return 'an arm is not `pnpm --fail-if-no-match --filter <pkg> <script> <suites>`';
+  if (a[2] !== 'test:live') return 'the `then` arm must run `test:live`';
+  if (b[2] !== 'test') return 'the `else` arm must run the older head’s `test`';
+  if (a[1] !== b[1]) return `the arms filter different packages (${a[1]} / ${b[1]})`;
+  if (a[3] !== b[3]) return `the arms run different suites (${a[3]} / ${b[3]})`;
+  if (LIVE_WORKSPACES[a[1]] !== dir) {
+    return `${a[1]} lives in ${LIVE_WORKSPACES[a[1]] ?? '<unknown>'}, but the arm is chosen by ${dir}/vitest.live.config.ts`;
+  }
+  return null;
+}
+
 describe('ci-nfe.yml — the SEFAZ probe decides, alone and first', () => {
   const nfe = read(FILE);
   const jobs = jobBlocks(nfe);
@@ -100,7 +138,10 @@ describe('ci-nfe.yml — the SEFAZ probe decides, alone and first', () => {
 
   it('the probe step runs the status suite in probe mode and can itself never be skipped or softened', () => {
     const code = stripComments(probe);
-    expect(code).toMatch(/test operations\.homologacao/);
+    // Both arms of the version-skew pair (see `liveCommandPairs`): the live
+    // entry, and the older head's own command.
+    expect(code).toMatch(/ test:live operations\.homologacao$/m);
+    expect(code).toMatch(/ test operations\.homologacao$/m);
     expect(code).toMatch(/NFE_SEFAZ_PROBE_FILE:\s*\$\{\{ runner\.temp \}\}\//);
     expect(code).toMatch(/set -euo pipefail/);
     // An `if:` would let the probe skip (and every step after it with it); a
@@ -172,6 +213,78 @@ describe('ci-nfe.yml — the SEFAZ probe decides, alone and first', () => {
     ).toEqual([]);
   });
 
+  // The YAML comes from the merge ref and the suites from the PR head (root
+  // CLAUDE.md CI rule 5). `test:live` exists only on a head that has
+  // vitest.live.config.ts; on an older one it is a missing script (pnpm exits
+  // 1), which reds a required check until the branch is rebased. And a current
+  // head whose live command was left as `test` finds no file at all.
+  it('every live command is a `test:live` / `test` pair chosen by the head’s own live config', () => {
+    const pairs = liveCommandPairs(live);
+    // Anti-vacuity: probe, emission, orchestrator, RTC, SVC.
+    expect(pairs.length, 'found fewer live command pairs than exist').toBeGreaterThanOrEqual(5);
+    expect(
+      pairs.map((p) => ({ live: p.live, problem: pairProblem(p) })).filter((p) => p.problem),
+    ).toEqual([]);
+
+    // No live command outside a pair: each pair accounts for exactly two.
+    const commands = stripComments(live)
+      .split('\n')
+      .filter((l) => /^\s*pnpm\b.*\s--filter\s.*\stest(:\S+)?(\s|$)/.test(l));
+    expect(
+      commands.map((l) => l.trim()),
+      'a `pnpm --filter … test` command in nfe-live sits outside an `if [ -f …/vitest.live.config.ts ]` pair',
+    ).toHaveLength(pairs.length * 2);
+
+    // The mirror of the pair: a near miss on each field is refused.
+    const ok = {
+      dir: 'apps/nfe',
+      live: 'pnpm --fail-if-no-match --filter @delfrance/nfe-app test:live a.homologacao',
+      legacy: 'pnpm --fail-if-no-match --filter @delfrance/nfe-app test a.homologacao',
+    };
+    expect(pairProblem(ok)).toBeNull();
+    expect(pairProblem({ ...ok, legacy: ok.live })).toMatch(/older head/);
+    expect(pairProblem({ ...ok, live: ok.legacy })).toMatch(/must run `test:live`/);
+    expect(pairProblem({ ...ok, legacy: `${ok.legacy} b.homologacao` })).toMatch(
+      /different suites/,
+    );
+    expect(pairProblem({ ...ok, dir: 'packages/integrations/nfe' })).toMatch(/chosen by/);
+    expect(pairProblem({ ...ok, live: ok.live.replace('--fail-if-no-match ', '') })).toMatch(
+      /an arm is not/,
+    );
+  });
+
+  it('each live workspace really has the `test:live` entry the pair switches on', () => {
+    for (const [pkg, dir] of Object.entries(LIVE_WORKSPACES)) {
+      const manifest = JSON.parse(read(`${dir}/package.json`));
+      expect(manifest.name, `${dir}/package.json is not ${pkg}`).toBe(pkg);
+      expect(manifest.scripts?.['test:live'], `${pkg} lost its test:live script`).toBe(LIVE_SCRIPT);
+      expect(
+        existsSync(resolve(REPO_ROOT, dir, 'vitest.live.config.ts')),
+        `${dir}/vitest.live.config.ts is gone — every pair would fall back to \`test\`, which collects no live suite`,
+      ).toBe(true);
+    }
+  });
+
+  // nfe-epec-scheduled.yml runs YAML and checkout from ONE ref, so it has no
+  // older head and no pair. A bare `test` there finds no file: loud, but only
+  // on the next weekly or monthly run rather than on the PR that wrote it.
+  it('the scheduled workflow runs every live suite through `test:live`, unpaired', () => {
+    const scheduled = stripComments(read('.github/workflows/nfe-epec-scheduled.yml'));
+    const commands = scheduled
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => /^pnpm\b.*\s--filter\s.*\stest(:\S+)?(\s|$)/.test(l));
+    // Anti-vacuity: the status probe, the EPEC round-trip, the SVC suite.
+    expect(commands.length, 'found fewer live commands than exist').toBeGreaterThanOrEqual(3);
+    expect(
+      commands.filter(
+        (l) =>
+          !/^pnpm --fail-if-no-match --filter \S+ test:live \S+\.(homologacao|staging)$/.test(l),
+      ),
+    ).toEqual([]);
+    expect(liveCommandPairs(scheduled)).toEqual([]);
+  });
+
   it('nfe-live publishes the verdict, and the gate reads it', () => {
     expect(stripComments(live)).toMatch(
       /^\s+sefaz: \$\{\{ steps\.sefaz-probe\.outputs\.sefaz \}\}$/m,
@@ -232,77 +345,7 @@ describe('ci-nfe.yml — the SEFAZ probe decides, alone and first', () => {
 // The gate, executed.
 // ---------------------------------------------------------------------------
 
-/**
- * A bash that can run the gate. On Linux (CI) that is plain `bash`; on Windows
- * it must be Git Bash — `bash` on a Windows PATH can be the WSL launcher, which
- * cannot see these temp paths.
- */
-function findBash() {
-  if (process.platform !== 'win32') return 'bash';
-  return (
-    [
-      process.env.GATE_TEST_BASH,
-      'C:/Program Files/Git/bin/bash.exe',
-      'C:/Program Files/Git/usr/bin/bash.exe',
-    ].find((p) => p && existsSync(p)) ?? null
-  );
-}
 const BASH = findBash();
-
-/** The Verdict step's `env:` block: static values, plus the set of dynamic keys. */
-function gateEnv(gateBody) {
-  const lines = gateBody.split('\n');
-  const at = lines.findIndex((l) => /^\s+env:\s*$/.test(l));
-  const indent = lines
-    .slice(at + 1)
-    .find((l) => /^\s+[A-Z_]+:/.test(l))
-    ?.match(/^\s*/)[0];
-  const stat = {};
-  const dynamic = new Set();
-  let heredocKey = null;
-  let heredoc = [];
-  for (const line of lines.slice(at + 1)) {
-    if (heredocKey) {
-      if (line.trim() === '' || line.match(/^\s*/)[0].length > indent.length) {
-        heredoc.push(line);
-        continue;
-      }
-      const deeper = Math.min(
-        ...heredoc.filter((l) => l.trim()).map((l) => l.match(/^\s*/)[0].length),
-      );
-      stat[heredocKey] =
-        heredoc
-          .map((l) => l.slice(deeper))
-          .join('\n')
-          .trim() + '\n';
-      heredocKey = null;
-    }
-    if (/^\s+run:/.test(line)) break;
-    if (!line.startsWith(indent) || /^\s*#/.test(line) || !line.trim()) continue;
-    const m = line.match(/^\s+([A-Z_]+):\s*(.*)$/);
-    if (!m) continue;
-    if (m[2] === '|') {
-      heredocKey = m[1];
-      heredoc = [];
-    } else if (m[2].includes('${{')) dynamic.add(m[1]);
-    else stat[m[1]] = m[2].replace(/^['"]|['"]$/g, '');
-  }
-  return { stat, dynamic };
-}
-
-/** The Verdict step's `run: |` script, dedented. */
-function gateScript(gateBody) {
-  const lines = gateBody.split('\n');
-  const at = lines.findIndex((l) => /^\s+run:\s*\|\s*$/.test(l));
-  const body = lines.slice(at + 1);
-  const indent = body.find((l) => l.trim()).match(/^\s*/)[0].length;
-  const out = [];
-  for (const line of body) {
-    if (line.trim() && line.match(/^\s*/)[0].length < indent) break;
-    out.push(line.slice(indent));
-  }
-  return out.join('\n');
-}
 
 describe.skipIf(!BASH)('CI gate (nfe) — the SEFAZ verdict, executed with synthetic inputs', () => {
   const gate = jobBlocks(read(FILE)).gate ?? '';

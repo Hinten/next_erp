@@ -29,6 +29,7 @@
     "@delfrance/config-tsconfig": "workspace:*",
     "@delfrance/core": "workspace:*",
     "@delfrance/data": "workspace:*",
+    "@delfrance/deploy-env": "workspace:*",
     "@delfrance/schemas": "workspace:*",
     "@delfrance/storage": "workspace:*",
     "@modelcontextprotocol/sdk": "1.32.2",

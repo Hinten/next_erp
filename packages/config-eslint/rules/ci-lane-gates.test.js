@@ -78,13 +78,29 @@ import { checkName, jobBlocks, stripComments, topBlock } from './lib/workflow-sc
  * where each guard names a recorded input the gate is allowed to accept as an
  * explanation for a skip. Keep in sync with each gate's `JOBS:` manifest —
  * assertion 9 checks that.
+ *
+ * `shards` is the N of the lane's `shard: i/N` jobs, and absent on a lane that
+ * does not shard. Assertion 5d compares it with what the workflow declares, in
+ * both directions, so un-sharding a lane or changing its count is an edit here.
  */
 const LANES = {
   '.github/workflows/e2e-cadastros.yml': {
     gate: 'E2E gate (cadastros)',
     scope: 'E2E scope (cadastros)',
     roots: ['@delfrance/web', '@delfrance/functions'],
-    jobs: [{ id: 'cadastros', check: 'cadastros / e2e', class: 'required' }],
+    // ⚠️ The two jobs are a PARTITION of one selection (`--shard=i/2`), the same
+    // relationship as e2e-vendas' two. `--shard` splits the top-level projects
+    // only, and `crud-cadastros` is a `dependencies` target of
+    // `crud-cadastros-recalculo`, so it runs whole in the shard that keeps the
+    // recalculo spec: `playwright test --list` on 1.65.2 gave 93 smoke tests in
+    // 1/2 and 89 smoke + 70 + 3 in 2/2, union 255, intersection empty
+    // (2026-12-31). Certifying either job alone would report a lane where the
+    // other half ran NOWHERE. Assertion 5d pins the numerators and the gate rows.
+    shards: 2,
+    jobs: [
+      { id: 'cadastros-1', check: 'cadastros-1 / e2e', class: 'required' },
+      { id: 'cadastros-2', check: 'cadastros-2 / e2e', class: 'required' },
+    ],
   },
   '.github/workflows/e2e-vendas.yml': {
     gate: 'E2E gate (vendas)',
@@ -94,7 +110,8 @@ const LANES = {
     // ⚠️ The two jobs are a PARTITION of one suite (`--shard=i/2`), not two
     // independent suites — same relationship as ci.yml's `CI test web 1of2|2of2`.
     // Certifying either alone would report a lane where half the specs ran
-    // NOWHERE while both jobs went green. Assertion 16 pins the numerators.
+    // NOWHERE while both jobs went green. Assertion 5d pins the numerators.
+    shards: 2,
     jobs: [
       { id: 'vendas-1', check: 'vendas-1 / e2e', class: 'required' },
       { id: 'vendas-2', check: 'vendas-2 / e2e', class: 'required' },
@@ -125,6 +142,7 @@ const LANES = {
     // 264 tests already saturated the runner's 4 vCPUs, so only more runners
     // could shorten it. Certifying fewer than all four would report a lane where
     // a quarter of the specs ran NOWHERE. Assertion 5d pins the numerators.
+    shards: 4,
     jobs: [
       { id: 'emulator-1', check: 'emulator-1 / e2e', class: 'required' },
       { id: 'emulator-2', check: 'emulator-2 / e2e', class: 'required' },
@@ -236,10 +254,12 @@ const LANES = {
     roots: ['@delfrance/shopee-app'],
     // ⚠️ ONE certified job, and deliberately so (#1511, decision D7). Unlike
     // ci-mercado-livre, this lane owns NO exclusion: `ci.yml` still runs every
-    // `@delfrance/shopee-app` unit test in `CI test`, unfiltered and with no
-    // `if:`. So a skip here loses only the emulator round trip, never the unit
-    // suite. Since step 22 (#1530) the `*.firestore.test.ts` suites share the job's
-    // config (the Loja Integrada fold), so a Firestore-only proof adds no check name.
+    // `@delfrance/shopee-app` unit test, in `CI test channels`, with no `if:`.
+    // (`CI test` does exclude the workspace, and the owner of that exclusion is
+    // the sibling ci.yml job, not this lane — assertion 5f.) So a skip here
+    // loses only the emulator round trip, never the unit suite. Since step 22
+    // (#1530) the `*.firestore.test.ts` suites share the job's config (the Loja
+    // Integrada fold), so a Firestore-only proof adds no check name.
     jobs: [
       {
         id: 'shopee-tasks-roundtrip',
@@ -259,7 +279,7 @@ const LANES = {
     roots: ['@delfrance/loja-integrada-app'],
     // ⚠️ ONE certified job, and deliberately so — the Shopee shape. This lane
     // owns NO exclusion: `ci.yml` still runs every `@delfrance/loja-integrada-app`
-    // unit test in `CI test`, unfiltered and with no `if:`. So a skip here loses
+    // unit test, in `CI test channels`, with no `if:`. So a skip here loses
     // only the emulator round trip, never the unit suites. The job's two suffixes
     // (`*.tasks.test.ts` and `*.firestore.test.ts`) share one config, so a
     // Firestore-only proof joins the same job rather than adding a check name.
@@ -280,9 +300,9 @@ const LANES = {
     // `@delfrance/deploy-env` are all in its closure.
     roots: ['@delfrance/amazon-app'],
     // ⚠️ ONE certified job — the Loja Integrada and Shopee shape. This lane owns
-    // NO exclusion: `ci.yml` still runs every `@delfrance/amazon-app` unit test in
-    // `CI test`, so a skip here loses only the emulator suites. Its emulator
-    // command, read switch and regions are pinned by assertion 18.
+    // NO exclusion: `ci.yml` still runs every `@delfrance/amazon-app` unit test,
+    // in `CI test channels`, so a skip here loses only the emulator suites. Its
+    // emulator command, read switch and regions are pinned by assertion 18.
     jobs: [
       {
         id: 'amazon-tasks-roundtrip',
@@ -296,7 +316,9 @@ const LANES = {
     scope: 'CI scope (storage)',
     roots: ['@delfrance/storage', '@delfrance/functions'],
     // Fully offline (demo project, no secrets), so both jobs are required and it
-    // runs on forks too.
+    // runs on forks too. The two are SIBLINGS — each `needs: [changes]` and reads
+    // the scope verdict itself — so neither result implies the other's and the
+    // gate judges both rows on their own.
     jobs: [
       {
         id: 'storage-build-test',
@@ -340,11 +362,11 @@ const LANES = {
  */
 const UNGATED = {
   '.github/workflows/ci.yml':
-    'Full-graph lane, split into five sibling jobs (typecheck / lint / ' +
-    'format-check / test / build) so they run concurrently instead of ' +
-    'sequentially. No `paths:` at all and NONE of the five carries an `if:`, so ' +
-    'every one of them is unskippable and directly pinnable — `CI typecheck`, ' +
-    '`CI lint`, `CI format check`, `CI test`, `CI build` — and the lane needs no ' +
+    'Full-graph lane, split into eight sibling jobs (typecheck / lint / ' +
+    'format-check / test / test-channels / test-web-1 / test-web-2 / build) so ' +
+    'they run concurrently instead of sequentially. No `paths:` at all and NONE ' +
+    'of the eight carries an `if:`, so every one of them is unskippable and ' +
+    'directly pinnable — the names are CI_YML_JOBS below — and the lane needs no ' +
     'gate of its own. ⚠️ Adding an `if:` to any of them would make it skippable, ' +
     'and GitHub counts a `skipped` job as SATISFYING a required check.',
   '.github/workflows/e2e-reusable.yml':
@@ -375,12 +397,12 @@ const UNGATED = {
 };
 
 /**
- * `ci.yml`'s five suite jobs: job id → the check-run name it publishes.
+ * `ci.yml`'s eight suite jobs: job id → the check-run name it publishes.
  *
  * ⚠️ This exists because `ci.yml` lives in UNGATED, which carries no
  * `jobs[].check` structure — so assertion 9's `published !== job.check`
  * comparison, which protects every GATED lane's names, never runs for it.
- * Without this table the five names that a human types into `protect-main`
+ * Without this table the names that a human types into `protect-main`
  * (#1052) are asserted NOWHERE: they appear only in prose — CLAUDE.md rule 2,
  * SKILL.md's table, the UNGATED string above. Renaming `name: CI test` to
  * anything else would keep this whole suite green, silently rot both documents,
@@ -389,20 +411,232 @@ const UNGATED = {
  * warns about.
  *
  * Pure ASCII, no `:` and no `/`, for the reasons in the LANES docstring.
+ *
+ * ⚠️ `CI test channels` is published on every PR and pinnable like the other
+ * seven, and it is the one name here that `protect-main` does not require yet:
+ * the repository owner adds it once it has published on `main`.
  */
 const CI_YML_JOBS = {
   typecheck: 'CI typecheck',
   lint: 'CI lint',
   'format-check': 'CI format check',
   test: 'CI test',
+  'test-channels': 'CI test channels',
   'test-web-1': 'CI test web 1of2',
   'test-web-2': 'CI test web 2of2',
   build: 'CI build',
 };
 
+/**
+ * The workspaces `ci.yml`'s `test-channels` job (`CI test channels`) runs, and
+ * therefore the ones `test` (`CI test`) excludes for it.
+ *
+ * Assertion 5f derives the partition from the YAML and would hold for any set
+ * that is the same on both sides; this list is what makes a CHANGE of the set
+ * deliberate. The three names are stated in prose in ci.yml, the three channel
+ * lanes' headers, CLAUDE.md and SKILL.md, and each app's own CLAUDE.md says
+ * which check runs its unit suite.
+ */
+const CI_TEST_CHANNELS = [
+  '@delfrance/shopee-app',
+  '@delfrance/loja-integrada-app',
+  '@delfrance/amazon-app',
+];
+
+/**
+ * Workspaces whose `test` script runs in MORE than one job on purpose, as
+ * `name → the exact owners` in assertion 5f's vocabulary. Anything else that
+ * resolves to two owners fails.
+ */
+const TEST_RUN_TWICE = {
+  // The reason is on ci.yml's `Test` step and on ci-rules.yml's unit step:
+  // excluding it from `CI test` would leave it to `rules-offline`, which skips
+  // out of scope, and dropping it from the lane would leave `CI gate (rules)`
+  // with no unit step to attribute a failure to.
+  '@delfrance/rules-gen': ['ci.yml `CI test`', '.github/workflows/ci-rules.yml'],
+};
+
+/**
+ * Every `turbo run test` command of a job body, as
+ * `{ at, dry, filters, extra, passthrough }` — full-line comments dropped and
+ * backslash continuations joined, so a command spread over five lines is one
+ * entry. `at` is the index of its first line in the comment-stripped body
+ * (what `stepEscapes` takes); `filters` keeps a leading `!` and loses its
+ * quotes; `dry` is a `--dry` / `--dry-run` / `--dry=json` listing, which runs
+ * nothing; `extra` is every other word before a bare `--`, and `passthrough`
+ * everything after it (turbo hands those to each package's script).
+ *
+ * The arguments end at the first shell separator (`|`, `;`, `&&`, a closing
+ * `)`), which is what keeps the `| node -e '…'` of a `--dry=json` guard out.
+ */
+export function turboTestCommands(jobBody) {
+  const lines = stripComments(jobBody).split('\n');
+  const found = [];
+  for (let i = 0; i < lines.length; i++) {
+    const at = i;
+    let logical = lines[i].trimEnd();
+    while (logical.endsWith('\\') && i + 1 < lines.length) {
+      logical = `${logical.slice(0, -1).trimEnd()} ${lines[++i].trim()}`;
+    }
+    const m = logical.match(/(?<![\w./-])turbo\s+run\s+test(?=\s|$)(.*)$/);
+    if (!m) continue;
+    const args = m[1]
+      .split(/\s[|;]|\s&&\s|\)/)[0]
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    const command = { at, dry: false, filters: [], extra: [], passthrough: [] };
+    for (let k = 0; k < args.length; k++) {
+      const word = args[k];
+      if (word === '--') {
+        command.passthrough = args.slice(k + 1);
+        break;
+      }
+      if (word === '--filter' || word === '-F') command.filters.push(unquote(args[++k] ?? ''));
+      else if (word.startsWith('--filter=')) command.filters.push(unquote(word.slice(9)));
+      else if (/^--dry(-run)?(=.*)?$/.test(word)) command.dry = true;
+      else command.extra.push(word);
+    }
+    found.push(command);
+  }
+  return found;
+}
+
+/**
+ * `name → manifest path` of every pnpm workspace whose `package.json` has a
+ * `test` script — the packages `turbo run test` resolves a runnable task for.
+ * Membership is `pnpm-workspace.yaml`'s `packages:` list, read as
+ * `vitest-config-partition.test.js` reads it.
+ */
+function workspacesWithTestScript() {
+  const yaml = read('pnpm-workspace.yaml');
+  const block = /^packages:\n((?:[ \t]+-[^\n]*\n)+)/m.exec(yaml)?.[1] ?? '';
+  const globs = [...block.matchAll(/-\s*['"]?([^'"\n]+?)['"]?\s*$/gm)].map((m) => m[1]);
+  const found = {};
+  for (const manifest of gitLsFiles(globs.map((g) => `:(glob)${g}/package.json`))) {
+    const json = JSON.parse(read(manifest));
+    if (typeof json.name === 'string' && typeof json.scripts?.test === 'string') {
+      found[json.name] = manifest;
+    }
+  }
+  return found;
+}
+
+/** The lines of the step that holds line `i` of a comment-stripped job body. */
+function stepLines(lines, i) {
+  let first = i;
+  while (first > 0 && !/^\s*-\s/.test(lines[first])) first--;
+  const indent = lines[first].match(/^\s*/)[0].length;
+  let end = first + 1;
+  while (
+    end < lines.length &&
+    !(lines[end].trim() && lines[end].match(/^\s*/)[0].length <= indent)
+  ) {
+    end++;
+  }
+  return lines.slice(first, end);
+}
+
+/**
+ * The `if:` / `continue-on-error:` keys of the step that holds line `i` of a
+ * comment-stripped job body: either leaves the job green without the command.
+ */
+function stepEscapes(lines, i) {
+  return stepLines(lines, i)
+    .map((l) => l.trim().replace(/^-\s+/, ''))
+    .filter((l) => /^(if|continue-on-error)\s*:/.test(l));
+}
+
+/**
+ * The shell script of the step that holds line `i` of a comment-stripped job
+ * body, one entry per logical line: the text after an inline `run:`, or the
+ * lines of its block scalar, with backslash continuations joined and blank
+ * lines dropped. Empty when the step has no `run:`.
+ */
+function stepScript(lines, i) {
+  const step = stepLines(lines, i);
+  const k = step.findIndex((l) => /^\s*(-\s+)?run\s*:/.test(l));
+  if (k === -1) return [];
+  // A key on the `- ` line sits two columns in from the dash.
+  const keyIndent = step[k].replace(/^(\s*)-\s/, '$1  ').match(/^\s*/)[0].length;
+  const inline = step[k].replace(/^\s*(-\s+)?run\s*:\s*/, '');
+  const raw = /^[|>][+-]?$/.test(inline) ? [] : [inline];
+  for (let j = k + 1; j < step.length; j++) {
+    if (step[j].trim() && step[j].match(/^\s*/)[0].length <= keyIndent) break;
+    raw.push(step[j]);
+  }
+  const script = [];
+  for (let j = 0; j < raw.length; j++) {
+    let logical = raw[j].trim();
+    while (logical.endsWith('\\') && j + 1 < raw.length) {
+      logical = `${logical.slice(0, -1).trimEnd()} ${raw[++j].trim()}`;
+    }
+    if (logical) script.push(logical);
+  }
+  return script;
+}
+
 /** Same discovery shape as `env-example-location.test.js` — see its long note. */
 function findByPathspec(pathspec) {
   return gitLsFiles(pathspec);
+}
+
+/**
+ * What a gate fails to require of the given shard jobs, one line per broken
+ * link of the chain a shard's result travels:
+ *
+ *   needs: [… <id> …]  →  <VAR>: ${{ needs.<id>.result }}  →  <VAR>|required|<id> / e2e
+ *
+ * Comment lines are dropped first, so a link that exists only in prose is no
+ * link. The `needs:` list is split into ids and compared whole — a pattern with
+ * word boundaries accepts `x-1` for an id `x`. The last segment of the row is
+ * the name a call of e2e-reusable.yml publishes, `<caller job id> / e2e`: the
+ * gate looks the job up in the jobs API by that exact string.
+ */
+function shardGateOffences(gateBody, sharded) {
+  const lines = stripComments(gateBody).split('\n');
+  const needs = (
+    lines.map((l) => /^\s+needs\s*:\s*\[([^\]]*)\]\s*$/.exec(l)).find(Boolean)?.[1] ?? ''
+  )
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const bindings = lines
+    .map((l) =>
+      /^\s+([A-Z][A-Z0-9_]*)\s*:\s*\$\{\{\s*needs\.([A-Za-z0-9_-]+)\.result\s*\}\}\s*$/.exec(l),
+    )
+    .filter(Boolean)
+    .map((m) => ({ variable: m[1], job: m[2] }));
+  // The manifest is the `JOBS: |` block scalar: every line indented deeper
+  // than its key.
+  const at = lines.findIndex((l) => /^\s+JOBS\s*:\s*\|\s*$/.test(l));
+  const rows = [];
+  if (at !== -1) {
+    const indent = lines[at].match(/^\s*/)[0].length;
+    for (const line of lines.slice(at + 1)) {
+      if (line.trim() && line.match(/^\s*/)[0].length <= indent) break;
+      if (line.trim()) rows.push(line.trim());
+    }
+  }
+
+  const bad = [];
+  for (const id of sharded) {
+    if (!needs.includes(id)) bad.push(`gate does not \`needs:\` \`${id}\``);
+    const vars = bindings.filter((b) => b.job === id).map((b) => b.variable);
+    if (vars.length !== 1) {
+      bad.push(
+        `${vars.length} env var(s) of the gate are bound to \`needs.${id}.result\`, want exactly 1`,
+      );
+      continue;
+    }
+    const want = `${vars[0]}|required|${id} / e2e`;
+    const mine = rows.filter((r) => r.split('|')[0] === vars[0]);
+    if (mine.length !== 1 || mine[0] !== want) {
+      const found = mine.length ? mine.map((r) => `\`${r}\``).join(', ') : 'missing';
+      bad.push(`manifest row for \`${id}\` is ${found}, want \`${want}\``);
+    }
+  }
+  return bad;
 }
 
 /**
@@ -522,15 +756,192 @@ export function scopeInvocations(source) {
 }
 
 /**
+ * Every command of a workflow that pnpm ITSELF filters, as
+ * `{ line, command, flagged, filters, runsTests }` — whatever shell surrounds
+ * it (a quoted `emulators:exec` script, a `printf -v`, a backslash
+ * continuation, an `if !`).
+ *
+ * ⚠️ WHICH `--filter` IS PNPM'S is a matter of position, measured on pnpm
+ * 11.29.0 with a filter that matches no package:
+ *
+ *   pnpm --filter X script            "No projects matched", exit 0   ← pnpm's
+ *   pnpm run --filter X script        "No projects matched", exit 0   ← pnpm's
+ *   pnpm script --filter X            the script receives `--filter X`
+ *   pnpm exec --filter X tool         `Command "--filter" not found`
+ *
+ * So pnpm reads the option up to the script name (or up to `exec`), and after
+ * that the word belongs to what it runs — which is what keeps
+ * `pnpm turbo run test --filter X` (turbo's own filter) out of this list.
+ *
+ * ⚠️ That rule is about SCRIPTS and `exec`. After one of pnpm's own commands
+ * the option is still pnpm's: `pnpm ls --filter X --depth -1 --parseable`
+ * prints the package's path for a name that matches and nothing for one that
+ * does not, exit 0 both times. And a pnpm option that takes its value as a
+ * separate word (`--reporter append-only`, `-C <dir>`) puts a word in front of
+ * `--filter` that reads here as the script name. Neither shape is in this
+ * list, so neither is left unseen: `strayPnpmFilters` below reports every
+ * `--filter` this walk met AFTER the word it took for the script, and
+ * assertion 19 fails one whose owner is not named in `FILTER_OWNERS`.
+ *
+ * `runsTests` marks a `test` / `test:*` script (with or without `run`), or
+ * `vitest` / `playwright test` with or without `exec` (pnpm falls back to exec
+ * for a word that is no script).
+ *
+ * ⚠️ `flagged` follows the same position rule, measured the same way: the flag
+ * counts anywhere before the script name — `pnpm --filter X run
+ * --fail-if-no-match script` exits 1 — and nowhere after it or after `exec`,
+ * where it is an argument of what runs: `pnpm --filter X script
+ * --fail-if-no-match` and `pnpm --filter X exec --fail-if-no-match tool` both
+ * exit 0.
+ *
+ * ⚠️ `filters` is kept because the flag fails a command only when NO filter
+ * matched: `pnpm --fail-if-no-match --filter <real> --filter <no match> script`
+ * warns and exits 0 (same measurement), so one flag cannot vouch for two names.
+ *
+ * An `echo` that quotes a command is prose, not a run, and is skipped.
+ */
+export function filteredPnpmCommands(source) {
+  return pnpmCommands(source)
+    .filter((c) => c.filters.length > 0 && c.target !== undefined)
+    .map(({ line, command, flagged, filters, runsTests }) => ({
+      line,
+      command,
+      flagged,
+      filters,
+      runsTests,
+    }));
+}
+
+/**
+ * Every pnpm command of a workflow carrying a `--filter` / `-F` that
+ * `filteredPnpmCommands` did NOT read as pnpm's, as `{ line, command, target }`
+ * — `target` is the word the walk took for the script or tool name, and the
+ * option sits somewhere after it.
+ */
+export function strayPnpmFilters(source) {
+  return pnpmCommands(source)
+    .filter((c) => c.filters.length === 0 && c.late > 0)
+    .map(({ line, command, target }) => ({ line, command, target }));
+}
+
+/**
+ * Whose option a `--filter` after the script or tool name is, by that name.
+ * Assertion 19 fails a stray filter behind any other word, because the walk
+ * cannot tell what reads it: a script's own argument, a pnpm command's filter,
+ * or a filter hidden behind the value of another pnpm option.
+ */
+const FILTER_OWNERS = {
+  // `pnpm turbo run <task> --filter <pkg>`: turbo's option. `turbo run` has its
+  // own two ways to exit 0 having run nothing, guarded where they matter by the
+  // `Assert … test task exists` steps (`--dry=json`), not by a pnpm flag.
+  turbo: "turbo's own filter",
+  // `matched=$(pnpm ls --filter <pkg> --depth -1 --parseable | grep -c . || true)`:
+  // the name check in front of five emulator steps. pnpm does read this filter,
+  // and the step COUNTS the lines printed, so exit 0 on no match is its input.
+  ls: 'a listing whose caller counts the output',
+};
+
+/** Every `pnpm` command of a workflow, parsed by the position rule above. */
+function pnpmCommands(source) {
+  const lines = source.split('\n');
+  const found = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim().startsWith('#')) continue;
+    // `physical[k]` = [offset into `logical`, 1-based line] of each joined line.
+    const physical = [[0, i + 1]];
+    let logical = lines[i].trimEnd();
+    while (logical.endsWith('\\') && i + 1 < lines.length) {
+      logical = `${logical.slice(0, -1).trimEnd()} `;
+      physical.push([logical.length, ++i + 1]);
+      logical += lines[i].trim();
+    }
+    // One segment per `pnpm` word, so `pnpm a && pnpm b` is judged twice.
+    const starts = [...logical.matchAll(/(?<![\w./-])pnpm(?![\w-])/g)].map((m) => m.index);
+    starts.forEach((start, n) => {
+      // The shell command this `pnpm` word sits in starts after the last
+      // separator before it. One that starts with `echo` only prints it.
+      const owner = logical
+        .slice(0, start)
+        .split(/&&|\|\||[;|]|\$\(/)
+        .at(-1)
+        .trim();
+      if (/^echo(\s|$)/.test(owner)) return;
+      const command = logical
+        .slice(start, starts[n + 1] ?? logical.length)
+        .trim()
+        .replace(/["']$/, '');
+      const words = command
+        .split(/\s+/)
+        .map((w) => w.replace(/["'`;|&)]+$/, ''))
+        .filter(Boolean);
+      const filters = [];
+      const rest = [];
+      let verb;
+      let target;
+      let flagged = false;
+      let late = 0;
+      for (let k = 1; k < words.length; k++) {
+        const word = words[k];
+        // A trailing shell comment may quote the flag; it does not pass it.
+        if (word.startsWith('#')) break;
+        if (target !== undefined) {
+          // Past the script or tool name: its own arguments, not counted as
+          // pnpm's. A `--filter` here is counted apart (`strayPnpmFilters`).
+          if (!word.startsWith('-')) rest.push(word);
+          else if (/^(--filter(=.*)?|-F)$/.test(word)) late++;
+        } else if (verb === 'exec') {
+          target = word;
+        } else if (word === '--filter' || word === '-F') {
+          filters.push(words[++k] ?? '');
+        } else if (word.startsWith('--filter=')) {
+          filters.push(word.slice('--filter='.length));
+        } else if (word.startsWith('-')) {
+          if (word === '--fail-if-no-match') flagged = true;
+        } else if (verb === undefined && (word === 'run' || word === 'exec')) {
+          verb = word;
+        } else {
+          target = word;
+        }
+      }
+      const runsTests =
+        target !== undefined &&
+        ((verb !== 'exec' && /^test(:|$)/.test(target)) ||
+          (verb !== 'run' &&
+            (target === 'vitest' || (target === 'playwright' && rest[0] === 'test'))));
+      const line = physical.findLast(([offset]) => offset <= start)[1];
+      found.push({ line, command, flagged, filters, late, target, runsTests });
+    });
+  }
+  return found;
+}
+
+/**
+ * Filtered pnpm commands that lack `--fail-if-no-match`, as
+ * `file → exact count`. A ratchet, not an excuse: the count may only reach
+ * zero, and the row is deleted in the change that gets it there.
+ *
+ * Empty. It was emptied for the test commands when the live SEFAZ homologação
+ * suites gained the flag, and stayed empty when assertion 19 widened from test
+ * commands to EVERY filtered command: the builds, generators, drift checks,
+ * chain fetches and the e2e teardown were flagged in that same change. A new
+ * row is a regression — and a row for a command where the flag would be WRONG
+ * (none is known: with a filter that matches, the flag changes nothing) needs
+ * that reason written beside it.
+ * @type {Record<string, number>}
+ */
+const UNFLAGGED_FILTERED_COMMANDS = {};
+
+/**
  * The emulator round-trip lanes whose run step, read switch and regions
  * assertion 18 pins, one row each. Amazon's lane (step-3 plan PR 3-e) is the
  * first; another emulator lane joins by adding its row, once it already holds
- * the contract.
+ * the contract. The flag alone is pinned for EVERY workflow by assertion 19.
  *
  *  - `job`: the suite job id; `config`: its `--config`; `filter`: the ONE
  *    package its `pnpm --fail-if-no-match --filter` runs `test:tasks` in;
  *  - `switchVar`: the read switch its dispatched function reads — the job env
- *    must set it to a QUOTED `'off'`;
+ *    must set it to a QUOTED `'off'`. Omitted for a lane whose functions have
+ *    no such switch (Shopee);
  *  - `regionVar`: the variable its producers read — the job env must set it to
  *    the SAME value as `FUNCTIONS_REGION`, which is inlined into the bundle.
  */
@@ -542,7 +953,90 @@ const EMULATOR_LANES = {
     switchVar: 'AMAZON_CHAMADAS',
     regionVar: 'AMAZON_TASKS_REGION',
   },
+  '.github/workflows/ci-loja-integrada.yml': {
+    job: 'loja-integrada-tasks-roundtrip',
+    config: 'firebase.loja-integrada.tasks.json',
+    filter: '@delfrance/loja-integrada-app',
+    switchVar: 'LOJA_INTEGRADA_CHAMADAS',
+    regionVar: 'LOJA_INTEGRADA_TASKS_REGION',
+  },
+  '.github/workflows/ci-shopee.yml': {
+    job: 'shopee-tasks-roundtrip',
+    config: 'firebase.shopee.tasks.json',
+    filter: '@delfrance/shopee-app',
+    regionVar: 'SHOPEE_TASKS_REGION',
+  },
 };
+
+/**
+ * Emulator jobs OUTSIDE `EMULATOR_LANES` whose vitest setup carries the same
+ * fail-loud gate — it throws when `CI` or `REQUIRE_EMULATOR` is set and an
+ * emulator host is missing — as `file → job id`. Assertion 18b requires each to
+ * set `REQUIRE_EMULATOR: '1'` in its own env, so the gate never rests on the
+ * runner's `CI` alone. A lane joins `EMULATOR_LANES` instead once it holds that
+ * whole contract (the tasks emulator set, `run test:tasks`, the shared gate body).
+ */
+const EMULATOR_GATED_JOBS = {
+  // apps/functions/vitest.storage.setup.ts
+  '.github/workflows/ci-storage.yml': 'storage-emulator',
+};
+
+/**
+ * What makes a cache key new on every run: the commit SHA, or one of the
+ * run's own counters. Read off the `key:` text, so a key that reaches one of
+ * them another way (`github.event.after`, an env var set from the SHA) is not
+ * seen.
+ */
+const PER_RUN_KEY = /\b(sha|run_id|run_number|run_attempt)\b/;
+
+/**
+ * Cache steps whose key is new on every run, as `file → exact count`.
+ * Assertion 20 fails on any other, and on a count that moved.
+ * @type {Record<string, number>}
+ */
+const PER_RUN_KEYED_CACHES = {
+  // `Cache turbo task outputs` (`turbo-review-…-<sha>`, path `.turbo`). Not a
+  // lane: the workflow's `pull_request:` is filtered to its own file. It has
+  // the pathology all the same and was left as it was when the three Next.js
+  // build caches were fixed. A ratchet row: it may only go.
+  '.github/workflows/copilot-code-review.yml': 1,
+  // `sefaz-chains-<run_id>` / `sefaz-chains-svc-<run_id>`, one restore and one
+  // save per live job. Deliberate, and the reason is in the workflows: the
+  // cache is a last-known-good fallback every run must refresh, so the key has
+  // to miss for the save to happen. The entry is the public server chains
+  // (`packages/integrations/nfe/ca/*.pem`, about 15 KB), not a build cache.
+  '.github/workflows/ci-nfe.yml': 2,
+  '.github/workflows/nfe-epec-scheduled.yml': 4,
+};
+
+/**
+ * Every `actions/cache`, `actions/cache/restore` and `actions/cache/save` step
+ * of a workflow, as `{ line, action, key }` (`key` is the raw text after `key:`,
+ * or `null` when the step has none).
+ */
+export function cacheSteps(source) {
+  const lines = source.split('\n');
+  const found = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim().startsWith('#')) continue;
+    const uses = lines[i].match(/^(\s*)(-\s+)?uses:\s*(actions\/cache(?:\/(?:restore|save))?)@\S+/);
+    if (!uses) continue;
+    // A step is a list item: it starts at the nearest `- ` at or above this
+    // line and runs to the next `- ` at that same indent.
+    let first = i;
+    while (first > 0 && !/^\s*-\s/.test(lines[first])) first--;
+    const indent = lines[first].match(/^\s*/)[0].length;
+    let key = null;
+    for (let k = first; k < lines.length; k++) {
+      if (k > first && lines[k].trim() && lines[k].match(/^\s*/)[0].length <= indent) break;
+      if (lines[k].trim().startsWith('#')) continue;
+      const m = lines[k].match(/^\s+key:\s*(.+?)\s*$/);
+      if (m) key = m[1];
+    }
+    found.push({ line: i + 1, action: uses[3], key });
+  }
+  return found;
+}
 
 /** The gate whose `run:` body every EMULATOR_LANES gate copies byte for byte. */
 const GATE_BODY_REFERENCE = '.github/workflows/ci-shopee.yml';
@@ -659,8 +1153,7 @@ function scanEmulatorLane(file, source, spec, referenceGateBody) {
     if (scripts.length !== 1 || scripts[0] !== expected) {
       bad.push(
         `${file} → the emulator script is ${JSON.stringify(scripts)}; it must be exactly ` +
-          `"${expected}" — a filter matching nothing, or a renamed script, exits 0 without ` +
-          '`--fail-if-no-match`',
+          `"${expected}" — a filter matching nothing exits 0 without \`--fail-if-no-match\``,
       );
     }
   }
@@ -671,7 +1164,7 @@ function scanEmulatorLane(file, source, spec, referenceGateBody) {
     bad.push(`${file} → \`${spec.job}\` has no job-level \`env:\``);
   } else {
     const sw = env[spec.switchVar];
-    if (sw !== "'off'" && sw !== '"off"') {
+    if (spec.switchVar && sw !== "'off'" && sw !== '"off"') {
       bad.push(
         `${file} → ${spec.switchVar} is ${sw === undefined ? 'unset' : `\`${sw}\``}; it must be ` +
           "the QUOTED string 'off' (unquoted, `off` is a boolean to several YAML parsers)",
@@ -706,6 +1199,227 @@ function scanEmulatorLane(file, source, spec, referenceGateBody) {
     );
   }
   return bad;
+}
+
+/**
+ * Assertion 5f's reading of who runs each workspace's `test` script — a
+ * function, so the synthetic cases drive the very same code over deliberately
+ * broken copies. Returns `{ bad, owners, channels }`.
+ *
+ * The owners, in the vocabulary `TEST_RUN_TWICE` uses:
+ *
+ *  - ``ci.yml `CI test` `` — every workspace the `test` job does NOT exclude.
+ *    That holds only while its command is `pnpm turbo run test` plus
+ *    `--filter '!<name>'` lines, so anything else on it is an offender: an
+ *    inclusion filter turns the job into an allow-list, and words after `--`
+ *    reach every package's script (`-- --shard=1/2` halves each suite). The
+ *    step's script must also be that command alone, here and in
+ *    `test-channels`: nothing piped from it, chained to it or run beside it.
+ *  - ``ci.yml `CI test channels` `` — the names of the `test-channels` job's
+ *    one real `turbo run test`, which must also be the names of its
+ *    `--dry=json` guard, in the count that guard expects.
+ *  - ``ci.yml `CI test web` shards`` — the package of the `--shard=` commands
+ *    (assertion 5c owns their numerators).
+ *  - a lane's file path — once per real `turbo run test` in one of its jobs
+ *    that names the workspace. A lane's `pnpm --filter <name> test <file>` is
+ *    not an owner: it runs the files it is handed.
+ *
+ * @param {Record<string, string>} workspaces `workspacesWithTestScript()`
+ * @param {string} ciSource `ci.yml`
+ * @param {Record<string, string>} laneSources `file → source` of the gated lanes
+ * @param {Record<string, string[]>} [runTwice] `TEST_RUN_TWICE`
+ */
+function scanTestOwnership(workspaces, ciSource, laneSources, runTwice = TEST_RUN_TWICE) {
+  const CI = 'ci.yml';
+  const bad = [];
+  const jobs = jobBlocks(ciSource);
+  // One whole package name: no `...` range, no path, no glob.
+  const plain = (name) => /^(@[\w.-]+\/)?[\w.-]+$/.test(name) && !name.includes('..');
+  const escapesOf = (jobId, command) =>
+    stepEscapes(stripComments(jobs[jobId]).split('\n'), command.at);
+  // The step that runs a suite holds that one command and nothing else. The
+  // words after `pnpm turbo run test` are read above; what they cannot show is
+  // what stands around the command: `|| true` after it, a pipe (neither step
+  // sets `pipefail`), or a second line under `set +e` each leave the step
+  // green over a failed suite. So the script is one logical line with no shell
+  // operator in it.
+  const wrapped = (jobId, command) => {
+    const script = stepScript(stripComments(jobs[jobId]).split('\n'), command.at);
+    const bare =
+      script.length === 1 && /^pnpm turbo run test(\s+[^\s|;&<>()$`]+)*$/.test(script[0]);
+    return bare ? [] : script;
+  };
+
+  // (a) `test`: one command, and nothing on it but exclusions.
+  const excluded = new Set();
+  const testCommands = turboTestCommands(jobs.test ?? '');
+  if (testCommands.length !== 1 || testCommands[0].dry) {
+    bad.push(
+      `${CI} → \`test\` must hold exactly one \`pnpm turbo run test\` (not a dry run); found ${testCommands.length}`,
+    );
+  } else {
+    const [command] = testCommands;
+    for (const filter of command.filters) {
+      if (filter.startsWith('!') && plain(filter.slice(1))) excluded.add(filter.slice(1));
+      else {
+        bad.push(
+          `${CI} → \`test\` carries \`--filter ${filter}\`, which is not the exclusion of one whole package name`,
+        );
+      }
+    }
+    const words = [...command.extra, ...command.passthrough];
+    if (words.length > 0) {
+      bad.push(`${CI} → \`test\` hands turbo more than exclusions: ${JSON.stringify(words)}`);
+    }
+    const escapes = escapesOf('test', command);
+    if (escapes.length > 0) {
+      bad.push(`${CI} → the step running \`test\`'s suite carries ${JSON.stringify(escapes)}`);
+    }
+    const script = wrapped('test', command);
+    if (script.length > 0) {
+      bad.push(
+        `${CI} → the step running \`test\`'s suite is more than that one command: ${JSON.stringify(script)}`,
+      );
+    }
+  }
+
+  // (b) `test-channels`: a `--dry=json` guard, then the run, over the same names.
+  const channels = [];
+  const channelCommands = turboTestCommands(jobs['test-channels'] ?? '');
+  const guards = channelCommands.filter((c) => c.dry);
+  const runs = channelCommands.filter((c) => !c.dry);
+  if (guards.length !== 1 || runs.length !== 1 || guards[0].at > runs[0].at) {
+    bad.push(
+      `${CI} → \`test-channels\` must hold one \`turbo run test --dry=json\` guard and, after it, ` +
+        `one \`pnpm turbo run test\`; found ${guards.length} guard(s) and ${runs.length} run(s)`,
+    );
+  } else {
+    const [guard] = guards;
+    const [run] = runs;
+    for (const filter of run.filters) {
+      if (!plain(filter)) {
+        bad.push(
+          `${CI} → \`test-channels\` carries \`--filter ${filter}\`, which is not one whole package name`,
+        );
+      } else if (channels.includes(filter)) {
+        bad.push(`${CI} → \`test-channels\` names ${filter} twice`);
+      } else {
+        channels.push(filter);
+      }
+    }
+    const words = [...run.extra, ...run.passthrough];
+    if (words.length > 0) {
+      bad.push(
+        `${CI} → \`test-channels\` hands turbo more than its filters: ${JSON.stringify(words)}`,
+      );
+    }
+    if (JSON.stringify([...guard.filters].sort()) !== JSON.stringify([...run.filters].sort())) {
+      bad.push(
+        `${CI} → \`test-channels\` guards ${JSON.stringify(guard.filters)} but runs ` +
+          `${JSON.stringify(run.filters)}: the guard vouches for tasks the run does not name, or misses one it does`,
+      );
+    }
+    // The guard counts runnable tasks and compares with a literal. A literal
+    // that is not the number of names fails every run at the guard, so that
+    // one is only caught earlier here. The silent case is a guard that no
+    // longer discards the `<NONEXISTENT>` entries: it counts a package with no
+    // `test` script as runnable.
+    const body = stripComments(jobs['test-channels']);
+    const expected = body.match(/\[\s*"\$n"\s*!=\s*"(\d+)"\s*\]/)?.[1];
+    if (expected === undefined || Number(expected) !== run.filters.length) {
+      bad.push(
+        `${CI} → \`test-channels\`'s guard expects ${expected ?? 'no literal count of'} runnable ` +
+          `tasks for ${run.filters.length} \`--filter\` names`,
+      );
+    }
+    if (!body.includes('"<NONEXISTENT>"')) {
+      bad.push(
+        `${CI} → \`test-channels\`'s guard no longer discards turbo's \`"<NONEXISTENT>"\` entries ` +
+          '(a package with no `test` script)',
+      );
+    }
+    for (const command of [guard, run]) {
+      const escapes = escapesOf('test-channels', command);
+      if (escapes.length > 0) {
+        bad.push(
+          `${CI} → the \`test-channels\` step running \`turbo run test${command.dry ? ' --dry=json' : ''}\` ` +
+            `carries ${JSON.stringify(escapes)}`,
+        );
+      }
+    }
+    const script = wrapped('test-channels', run);
+    if (script.length > 0) {
+      bad.push(
+        `${CI} → the \`test-channels\` step running the suites is more than that one command: ${JSON.stringify(script)}`,
+      );
+    }
+  }
+
+  // (c) The web shards' package.
+  const shardPackages = new Set(
+    [
+      ...stripComments(ciSource).matchAll(/--filter[= ](\S+) exec vitest run --shard=\d+\/\d+/g),
+    ].map((m) => unquote(m[1])),
+  );
+
+  // (d) Every claim, then the verdict per workspace.
+  /** @type {Record<string, string[]>} */
+  const owners = {};
+  const claim = (name, owner) => (owners[name] ??= []).push(owner);
+  for (const name of Object.keys(workspaces)) {
+    if (!excluded.has(name)) claim(name, 'ci.yml `CI test`');
+  }
+  for (const name of channels) claim(name, 'ci.yml `CI test channels`');
+  for (const name of shardPackages) claim(name, 'ci.yml `CI test web` shards');
+  for (const [file, source] of Object.entries(laneSources)) {
+    for (const [id, jobBody] of Object.entries(jobBlocks(source))) {
+      for (const command of turboTestCommands(jobBody).filter((c) => !c.dry)) {
+        for (const filter of command.filters) {
+          if (plain(filter)) claim(filter, file);
+          else {
+            bad.push(
+              `${file} → \`${id}\` carries \`--filter ${filter}\`, which this scan cannot attribute to one workspace`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  for (const name of excluded) {
+    if (!workspaces[name]) {
+      bad.push(
+        `${CI} → \`test\` excludes ${name}, which is not a workspace with a \`test\` script`,
+      );
+    }
+  }
+  for (const [name, list] of Object.entries(owners)) {
+    if (!workspaces[name]) {
+      bad.push(
+        `${list.join(' + ')} → names ${name}, which is not a workspace with a \`test\` script`,
+      );
+    }
+  }
+  for (const name of Object.keys(runTwice)) {
+    if (!workspaces[name])
+      bad.push(`TEST_RUN_TWICE → ${name} is not a workspace with a \`test\` script`);
+  }
+  for (const name of Object.keys(workspaces).sort()) {
+    const list = owners[name] ?? [];
+    const twice = runTwice[name];
+    if (list.length === 0) {
+      bad.push(`${name} → runs NOWHERE: \`CI test\` excludes it and no job names it`);
+    } else if (twice) {
+      if (JSON.stringify([...list].sort()) !== JSON.stringify([...twice].sort())) {
+        bad.push(
+          `${name} → TEST_RUN_TWICE says ${JSON.stringify(twice)}, found ${JSON.stringify(list)}`,
+        );
+      }
+    } else if (list.length > 1) {
+      bad.push(`${name} → runs ${list.length} times: ${list.join(' + ')}`);
+    }
+  }
+  return { bad, owners, channels };
 }
 
 describe('CI lanes always report', () => {
@@ -778,6 +1492,7 @@ describe('CI lanes always report', () => {
       'lint',
       'format-check',
       'test',
+      'test-channels',
       'test-web-1',
       'test-web-2',
       'build',
@@ -1020,11 +1735,12 @@ describe('CI lanes always report', () => {
       [
         'A gate or scope check-run name changed.',
         '',
-        'The gate names are pinned on the `protect-main` ruleset (id 16348427). Since',
-        '2026-10-19, 16 of the 17 pinnable checks are REQUIRED (all but',
-        '`CI gate (loja-integrada)`), with no bypass actor. GitHub matches a required',
-        'check by NAME, so a renamed required gate never reports the name the ruleset',
-        'waits for: the renaming PR itself can NEVER merge. (An unpinned gate fails the',
+        'The gate names are pinned on the `protect-main` ruleset (id 16348427). 16 of',
+        'the 19 pinnable checks are REQUIRED (all but `CI gate (loja-integrada)`,',
+        '`CI gate (amazon)` and `CI test channels`; read on 2026-12-31), with no',
+        'bypass actor. GitHub matches a required check by NAME, so a renamed required',
+        'gate never reports the name the ruleset waits for: the renaming PR itself',
+        'can NEVER merge. (An unpinned gate fails the',
         'other way: the old name is simply never reported, and nothing notices.)',
         '',
         'If the rename is intentional, change the RULESET first — swap (or drop) the',
@@ -1070,12 +1786,12 @@ describe('CI lanes always report', () => {
   // ------------------------------------------------------------------
   // 5b. ci.yml is gateless BECAUSE it is unskippable. Enforce both halves.
   // ------------------------------------------------------------------
-  it('ci.yml publishes the five pinnable names and none of the five can skip', () => {
+  it('ci.yml publishes its eight pinnable names and none of the eight can skip', () => {
     const CI = '.github/workflows/ci.yml';
     const jobs = jobBlocks(read(CI));
     const suite = Object.keys(jobs).filter((id) => !/^report-/.test(id));
 
-    // (a) The suite jobs are exactly the five declared. A sixth added without a
+    // (a) The suite jobs are exactly the eight declared. A ninth added without a
     //     table entry would be unasserted; a removed one silently drops a check.
     expect(
       suite.sort(),
@@ -1120,6 +1836,88 @@ describe('CI lanes always report', () => {
         'move into LANES — do not just delete this assertion.',
         '',
         ...skippable.map((id) => `  - ${id}`),
+      ].join('\n'),
+    ).toEqual([]);
+
+    // (d) `report-failure` needs every one of them. Its `if:` starts with
+    //     `failure()`, which is true only when a job it `needs:` (directly or
+    //     through a chain) failed. A suite job missing from the list goes red
+    //     without the PR comment that carries its log.
+    const reported = yamlListUnder((jobs['report-failure'] ?? '').split('\n'), 'needs') ?? [];
+    expect(
+      [...reported].sort(),
+      [
+        `${CI}'s \`report-failure\` does not \`needs:\` exactly the suite jobs.`,
+        '',
+        'Its `if:` is `failure() && …`, and `failure()` reads the `needs:` jobs only.',
+        'Add every suite job (CI_YML_JOBS) to the list, and nothing else.',
+      ].join('\n'),
+    ).toEqual(Object.keys(CI_YML_JOBS).sort());
+  });
+
+  // ------------------------------------------------------------------
+  // 5b2. ci.yml lints, typechecks and builds the WHOLE graph.
+  // ------------------------------------------------------------------
+  it('ci.yml runs typecheck, lint and build with no filter, in steps that cannot skip', () => {
+    // This is the premise the domain lanes rest on. ci-nfe, ci-freight,
+    // ci-storage and ci-rules used to repeat `turbo run lint`/`typecheck` (and
+    // the NF-e and freight app builds) filtered to their own workspaces; those
+    // steps were removed because `CI typecheck`, `CI lint` and `CI build`
+    // already ran the same tasks on the same commit. So ci.yml is now the ONLY
+    // place the lane-owned workspaces are linted and typechecked, and their
+    // Next.js apps built — a `--filter` here would be an exclusion with no
+    // owner, and nothing would fail: the three jobs would stay green over the
+    // packages they no longer look at.
+    const CI = '.github/workflows/ci.yml';
+    const jobs = jobBlocks(read(CI));
+    const offenders = [];
+    for (const task of ['typecheck', 'lint', 'build']) {
+      const lines = stripComments(jobs[task] ?? '').split('\n');
+      const at = lines.flatMap((l, i) => (/\bturbo\b/.test(l) ? [i] : []));
+      const commands = at.map((i) => lines[i].trim().replace(/^run:\s*/, ''));
+      if (commands.length !== 1 || commands[0] !== `pnpm turbo run ${task}`) {
+        offenders.push(
+          `${CI} → \`${task}\` must run exactly \`pnpm turbo run ${task}\`; found ${JSON.stringify(commands)}`,
+        );
+      }
+      // ...and the STEP that holds it can neither skip nor fail quietly. Assertion
+      // 5b reads the job's own `if:` only; a step-level `if:` skips the command
+      // and `continue-on-error` swallows its exit code, and the job is green
+      // either way.
+      for (const i of at) {
+        let first = i;
+        while (first > 0 && !/^\s*-\s/.test(lines[first])) first--;
+        const indent = lines[first].match(/^\s*/)[0].length;
+        let end = first + 1;
+        while (
+          end < lines.length &&
+          !(lines[end].trim() && lines[end].match(/^\s*/)[0].length <= indent)
+        ) {
+          end++;
+        }
+        const escapes = lines
+          .slice(first, end)
+          .map((l) => l.trim().replace(/^-\s+/, ''))
+          .filter((l) => /^(if|continue-on-error)\s*:/.test(l));
+        if (escapes.length > 0) {
+          offenders.push(
+            `${CI} → the step running \`pnpm turbo run ${task}\` carries ${JSON.stringify(escapes)}`,
+          );
+        }
+      }
+    }
+    expect(
+      offenders,
+      [
+        "ci.yml's typecheck, lint or build job no longer covers the whole graph.",
+        '',
+        'No domain lane lints or typechecks its workspaces, or builds its Next.js',
+        'app, any more, so a filter (or extra arguments) on one of these commands',
+        'leaves packages that no job checks, and an `if:` or `continue-on-error` on',
+        'its step leaves the job green without it. If a workspace really must leave',
+        'one of them, give that task an owning step in a lane first — and say so here.',
+        '',
+        ...offenders.map((o) => `  - ${o}`),
       ].join('\n'),
     ).toEqual([]);
   });
@@ -1253,6 +2051,24 @@ describe('CI lanes always report', () => {
       // every lane fell through and (a)–(e) evaporated with the test still
       // green. Same anti-vacuity lesson as 5c's `(a0)`.
       const sharded = Object.keys(jobs).filter((id) => /^\s+shard\s*:/m.test(jobs[id]));
+
+      // (a0) Per-lane anti-vacuity, BEFORE the `continue`. (f) below only says
+      //      that SOME lane is still detected as sharded, so one lane could lose
+      //      every `shard:` key and skip the whole block unnoticed: its jobs
+      //      would then each run the full selection, every test N times over,
+      //      all green. `shards` in LANES makes that a deliberate edit, and
+      //      catches the reverse too (a lane sharded without being registered).
+      expect(
+        sharded.length,
+        [
+          `${file} declares ${sharded.length} \`shard:\` job(s) (${sharded.join(', ') || 'none'}), but LANES pins \`shards: ${lane.shards ?? 0}\`.`,
+          '',
+          'Either the lane was (un)sharded on purpose — then change `shards` in LANES,',
+          'its `jobs:` rows and the gate manifest together — or a `shard:` input was',
+          'dropped, and the jobs that lost it now each run the WHOLE selection.',
+        ].join('\n'),
+      ).toBe(lane.shards ?? 0);
+
       if (sharded.length > 0) declaresShard.push(file);
       if (sharded.length === 0) continue;
       shardedLanes.push(file);
@@ -1290,6 +2106,9 @@ describe('CI lanes always report', () => {
       //     hole as ci.yml's vitest shards (5c).
       const ns = [...new Set(specs.map((x) => x.n))];
       expect(ns, `${file} mixes shard denominators: ${ns.join(', ')}.`).toHaveLength(1);
+      expect(ns[0], `${file} shards by ${ns[0]}, but LANES pins \`shards: ${lane.shards}\`.`).toBe(
+        lane.shards,
+      );
       expect(
         specs.map((x) => x.i).sort((a, b) => a - b),
         [
@@ -1357,6 +2176,106 @@ describe('CI lanes always report', () => {
         sharded.filter((id) => !lane.jobs.some((j) => j.id === id)),
         `${file} has shard jobs its gate does not certify.`,
       ).toEqual([]);
+
+      // (e2) ⭐ ...and the gate REQUIRES each of them, read off the WORKFLOW
+      //      alone. (e) and assertions 3, 8 and 9 all go through LANES, and 3
+      //      matches text: `needs.<id>.result` in a comment satisfies it, and
+      //      its `needs:` pattern accepts `cadastros-1` for an id `cadastros`.
+      //      Here the chain is followed link by link — shard job → the gate's
+      //      `needs:` list → the env var bound to that job's result → the
+      //      `required` manifest row carrying that var and the published name.
+      //      e2e-shard-gates.test.js then RUNS the verdict over those rows.
+      expect(
+        sharded.filter(
+          (id) =>
+            !/^\s+uses\s*:\s*\.\/\.github\/workflows\/e2e-reusable\.yml\s*$/m.test(
+              stripComments(jobs[id]),
+            ),
+        ),
+        `${file}: these \`shard:\` jobs do not call e2e-reusable.yml, so they publish no \`<id> / e2e\` check for the gate to find.`,
+      ).toEqual([]);
+      const gateOffences = shardGateOffences(jobs.gate ?? '', sharded);
+      expect(
+        gateOffences,
+        [
+          `${file}: the gate does not require every shard job the workflow declares.`,
+          '',
+          'The shard jobs are a PARTITION of one suite. One the gate does not need,',
+          'read and require can fail — or never run — under a green required check.',
+          '',
+          ...gateOffences.map((o) => `  - ${o}`),
+        ].join('\n'),
+      ).toEqual([]);
+    }
+
+    // (e3) Positive control for (e2): the same function over a gate that needs
+    //      one shard of two, binds the other's variable to the wrong job and
+    //      lets a shard skip must object to each. Without it, a pattern that
+    //      quietly matched nothing would report every gate as complete.
+    const control = shardGateOffences(
+      [
+        '    name: E2E gate (fixture)',
+        '    needs: [changes, fixture-1]',
+        '    if: always()',
+        '    steps:',
+        '      - name: Verdict',
+        '        env:',
+        '          # RESULT_SHARD_2: ${{ needs.fixture-2.result }}',
+        '          RESULT_SHARD_1: ${{ needs.fixture-1.result }}',
+        '          RESULT_SHARD_2: ${{ needs.fixture-1.result }}',
+        '          RESULT_SHARD_3: ${{ needs.fixture-3.result }}',
+        '          JOBS: |',
+        '            RESULT_SHARD_1|required|fixture-1 / e2e',
+        '            RESULT_SHARD_3|optional:not_fork|fixture-3 / e2e',
+        '        run: |',
+        '          set -uo pipefail',
+      ].join('\n'),
+      ['fixture-1', 'fixture-2', 'fixture-3'],
+    );
+    expect(control, 'the (e2) scanner no longer objects to an incomplete gate').toEqual([
+      '2 env var(s) of the gate are bound to `needs.fixture-1.result`, want exactly 1',
+      'gate does not `needs:` `fixture-2`',
+      '0 env var(s) of the gate are bound to `needs.fixture-2.result`, want exactly 1',
+      'gate does not `needs:` `fixture-3`',
+      'manifest row for `fixture-3` is `RESULT_SHARD_3|optional:not_fork|fixture-3 / e2e`, want `RESULT_SHARD_3|required|fixture-3 / e2e`',
+    ]);
+
+    // (e4) `<id> / e2e` holds only while the engine's suite job is still
+    //      called `e2e`. (That each shard job calls the engine is checked per
+    //      lane, under (e2).)
+    expect(
+      Object.keys(jobBlocks(read('.github/workflows/e2e-reusable.yml'))),
+      'e2e-reusable.yml no longer declares a job `e2e`: every `<caller> / e2e` manifest row now names a job that does not exist.',
+    ).toContain('e2e');
+
+    // (e5) The engine must APPLY what the callers declare. Everything above
+    //      reads the callers' `shard:` and `run_slot:` inputs; none of it holds
+    //      if the engine drops or rewrites them. An engine that ignores `shard`
+    //      runs the whole selection in every job, and one that passes a fixed
+    //      `--shard=1/2` runs the first half in every job and the rest in none,
+    //      with every job green. Same exact-line pin as 5e (f) for `grep`.
+    const engine = stripComments(read('.github/workflows/e2e-reusable.yml'));
+    for (const line of [
+      'E2E_SHARD: ${{ inputs.shard }}',
+      'if [ -n "$E2E_SHARD" ]; then args+=("--shard=$E2E_SHARD"); fi',
+      'E2E_RUN_SLOT: ${{ inputs.run_slot }}',
+    ]) {
+      expect(
+        engine.includes(line),
+        `e2e-reusable.yml no longer contains \`${line}\` — the \`shard\` or \`run_slot\` input of every sharded lane is dropped or rewritten.`,
+      ).toBe(true);
+    }
+    //      ...and nothing else may set them: a second `--shard` argument, or a
+    //      second binding of either variable, overrides the pinned one.
+    for (const [what, pattern] of [
+      ['a `--shard` argument', /args\+=\(\s*["']?--shard\b/g],
+      ['a binding of `E2E_SHARD`', /^\s+E2E_SHARD\s*:/gm],
+      ['a binding of `E2E_RUN_SLOT`', /^\s+E2E_RUN_SLOT\s*:/gm],
+    ]) {
+      expect(
+        (engine.match(pattern) ?? []).length,
+        `e2e-reusable.yml must contain ${what} exactly once.`,
+      ).toBe(1);
     }
 
     // (f) ⭐ Anti-vacuity for the LOOP itself, mirroring 5c's `(a0)`. Everything
@@ -1522,6 +2441,264 @@ describe('CI lanes always report', () => {
   });
 
   // ------------------------------------------------------------------
+  // 5f. Every workspace with a `test` script has exactly ONE owner.
+  // ------------------------------------------------------------------
+  it('every workspace with a test script is run by exactly one job', () => {
+    // `CI test` runs the `test` script of every workspace it does not exclude.
+    // An exclusion hands the suite to someone else, and nothing at runtime
+    // checks that someone took it: turbo is as green over 22 tasks as over 25.
+    // The owners are `CI test channels` (ci.yml's `test-channels`, always on),
+    // the two `CI test web` shards, and a domain lane's own
+    // `pnpm turbo run test --filter <name>`. So the two ways to break the split
+    // are both silent — a name dropped from an owner while `CI test` still
+    // excludes it runs NOWHERE; an exclusion dropped while the owner still
+    // names it runs twice — and (b) and (c) of 5c see neither: they read the
+    // web shards only.
+
+    // Positive control on synthetic shapes: the reader finds what it claims to.
+    const shapes = turboTestCommands(
+      [
+        '      # pnpm turbo run test --filter @x/commented',
+        '        run: pnpm turbo run test',
+        '          pnpm turbo run test \\',
+        "            --filter '!@x/a' \\",
+        '            --filter=@x/b \\',
+        "            -- --exclude '**/*.live.test.ts'",
+        '          n=$(pnpm turbo run test --dry=json \\',
+        '                --filter @x/a \\',
+        "              | node -e 'count()')",
+        '          pnpm turbo run test:e2e --filter @x/a',
+        '          pnpm turbo run test --continue -F @x/c && echo done --filter @x/d',
+      ].join('\n'),
+    );
+    expect(shapes).toEqual([
+      { at: 0, dry: false, filters: [], extra: [], passthrough: [] },
+      {
+        at: 1,
+        dry: false,
+        filters: ['!@x/a', '@x/b'],
+        extra: [],
+        passthrough: ['--exclude', "'**/*.live.test.ts'"],
+      },
+      { at: 5, dry: true, filters: ['@x/a'], extra: [], passthrough: [] },
+      { at: 9, dry: false, filters: ['@x/c'], extra: ['--continue'], passthrough: [] },
+    ]);
+
+    // A synthetic ci.yml and lane, so every arm below is driven by an input
+    // that an unrelated edit to the real files cannot change.
+    const fixture = (over = {}) => {
+      const o = {
+        exclusions: ["'!@x/web'", "'!@x/lane-a'", "'!@x/chan-a'", "'!@x/chan-b'"],
+        guard: ['@x/chan-a', '@x/chan-b'],
+        run: ['@x/chan-a', '@x/chan-b'],
+        count: 2,
+        tail: '',
+        stepKey: '',
+        before: '',
+        ...over,
+      };
+      const continued = (names, indent) =>
+        names.map((n, i) => `${indent}--filter ${n}${i < names.length - 1 ? ' \\' : ''}`);
+      return [
+        'jobs:',
+        '  test:',
+        '    steps:',
+        '      - name: Test',
+        '        run: |',
+        '          pnpm turbo run test \\',
+        ...continued(o.exclusions, '            '),
+        '  test-channels:',
+        '    steps:',
+        '      - name: Assert',
+        '        run: |',
+        '          n=$(pnpm turbo run test --dry=json \\',
+        ...o.guard.map((n) => `                --filter ${n} \\`),
+        `              | node -e 'count(x=>x.command!=="<NONEXISTENT>")')`,
+        `          if [ "$n" != "${o.count}" ]; then exit 1; fi`,
+        '      - name: Test (channel apps)',
+        ...(o.stepKey ? [`        ${o.stepKey}`] : []),
+        '        run: |',
+        ...(o.before ? [`          ${o.before}`] : []),
+        '          pnpm turbo run test \\',
+        ...continued(o.run, '            ').map((l, i, a) =>
+          i === a.length - 1 && o.tail ? `${l} \\` : l,
+        ),
+        ...(o.tail ? [`            ${o.tail}`] : []),
+        '  test-web-1:',
+        '    steps:',
+        '      - run: pnpm --fail-if-no-match --filter @x/web exec vitest run --shard=1/1',
+        '',
+      ].join('\n');
+    };
+    const five = Object.fromEntries(
+      ['@x/web', '@x/lane-a', '@x/chan-a', '@x/chan-b', '@x/lib'].map((n) => [n, 'package.json']),
+    );
+    const lane = (...names) => ({
+      'lane-a.yml': [
+        'jobs:',
+        '  unit:',
+        '    steps:',
+        '      - run: |',
+        '          pnpm turbo run test \\',
+        ...names.map((n) => `            --filter ${n} \\`),
+        "            -- --exclude '**/*.live.test.ts'",
+        '',
+      ].join('\n'),
+    });
+    const offences = (over, lanes = lane('@x/lane-a'), twice = {}) =>
+      scanTestOwnership(five, fixture(over), lanes, twice).bad;
+    const one = (text) => [expect.stringContaining(text)];
+
+    expect(offences()).toEqual([]);
+    expect(scanTestOwnership(five, fixture(), lane('@x/lane-a'), {}).owners).toEqual({
+      '@x/lib': ['ci.yml `CI test`'],
+      '@x/chan-a': ['ci.yml `CI test channels`'],
+      '@x/chan-b': ['ci.yml `CI test channels`'],
+      '@x/web': ['ci.yml `CI test web` shards'],
+      '@x/lane-a': ['lane-a.yml'],
+    });
+    // The two mutations the split exists to survive.
+    expect(offences({ guard: ['@x/chan-a'], run: ['@x/chan-a'], count: 1 })).toEqual(
+      one('@x/chan-b → runs NOWHERE'),
+    );
+    expect(offences({ exclusions: ["'!@x/web'", "'!@x/lane-a'", "'!@x/chan-a'"] })).toEqual(
+      one('@x/chan-b → runs 2 times: ci.yml `CI test` + ci.yml `CI test channels`'),
+    );
+    // The same two, one hop away: an unowned exclusion, a lane that lets go,
+    // a lane that takes what `CI test` still runs.
+    expect(
+      offences({
+        exclusions: ["'!@x/web'", "'!@x/lane-a'", "'!@x/chan-a'", "'!@x/chan-b'", "'!@x/lib'"],
+      }),
+    ).toEqual(one('@x/lib → runs NOWHERE'));
+    expect(offences({}, lane())).toEqual(one('@x/lane-a → runs NOWHERE'));
+    expect(offences({}, lane('@x/lane-a', '@x/lib'))).toEqual(
+      one('@x/lib → runs 2 times: ci.yml `CI test` + lane-a.yml'),
+    );
+    // ...unless that duplicate is declared, with exactly those owners.
+    expect(
+      offences({}, lane('@x/lane-a', '@x/lib'), { '@x/lib': ['ci.yml `CI test`', 'lane-a.yml'] }),
+    ).toEqual([]);
+    expect(
+      offences({}, lane('@x/lane-a'), { '@x/lib': ['ci.yml `CI test`', 'lane-a.yml'] }),
+    ).toEqual(one('@x/lib → TEST_RUN_TWICE says'));
+    // The guard and the run must name the same packages, in the count the
+    // guard compares with, and the guard must still discard `<NONEXISTENT>`.
+    expect(offences({ run: ['@x/chan-a'] })).toEqual([
+      expect.stringContaining('guards ["@x/chan-a","@x/chan-b"] but runs ["@x/chan-a"]'),
+      expect.stringContaining('expects 2 runnable tasks for 1 `--filter` names'),
+      expect.stringContaining('@x/chan-b → runs NOWHERE'),
+    ]);
+    expect(offences({ count: 1 })).toEqual(one('expects 1 runnable tasks for 2 `--filter` names'));
+    expect(
+      scanTestOwnership(
+        five,
+        fixture().replace('"<NONEXISTENT>"', '"<NONE>"'),
+        lane('@x/lane-a'),
+        {},
+      ).bad,
+    ).toEqual(one('no longer discards'));
+    // Neither command may be more than a list of names, and neither step may
+    // skip or swallow its exit code.
+    expect(offences({ tail: '-- --shard=1/2' })).toEqual(
+      one('hands turbo more than its filters: ["--shard=1/2"]'),
+    );
+    expect(
+      offences({ run: ['@x/chan-a', '@x/chan-b...'], guard: ['@x/chan-a', '@x/chan-b...'] }),
+    ).toEqual([
+      expect.stringContaining('`--filter @x/chan-b...`, which is not one whole package name'),
+      expect.stringContaining('@x/chan-b → runs NOWHERE'),
+    ]);
+    expect(offences({ stepKey: 'continue-on-error: true' })).toEqual(
+      one('carries ["continue-on-error: true"]'),
+    );
+    expect(offences({ stepKey: "if: github.event_name == 'push'" })).toEqual(
+      one('carries ["if: github.event_name == \'push\'"]'),
+    );
+    // ...and neither script may be more than its command: an exit code is as
+    // lost behind `|| true`, a pipe or a later line as behind a step key.
+    expect(offences({ tail: '|| true' })).toEqual(
+      one(
+        'the `test-channels` step running the suites is more than that one command: ' +
+          '["pnpm turbo run test --filter @x/chan-a --filter @x/chan-b || true"]',
+      ),
+    );
+    expect(offences({ before: 'set +e' })).toEqual(
+      one('more than that one command: ["set +e","pnpm turbo run test --filter'),
+    );
+    expect(
+      offences({
+        exclusions: ["'!@x/web'", "'!@x/lane-a'", "'!@x/chan-a'", "'!@x/chan-b' | tee test.log"],
+      }),
+    ).toEqual(one("the step running `test`'s suite is more than that one command"));
+    expect(
+      offences({
+        exclusions: ["'!@x/web'", "'!@x/lane-a'", "'!@x/chan-a'", "'!@x/chan-b'", '@x/lib'],
+      }),
+    ).toEqual(one('`--filter @x/lib`, which is not the exclusion of one whole package name'));
+    expect(
+      offences({
+        exclusions: ["'!@x/web'", "'!@x/lane-a'", "'!@x/chan-a'", "'!@x/chan-b'", "'!@x/gone'"],
+      }),
+    ).toEqual(one('excludes @x/gone, which is not a workspace with a `test` script'));
+
+    // The real files.
+    const CI = '.github/workflows/ci.yml';
+    const workspaces = workspacesWithTestScript();
+    const lanes = Object.fromEntries(Object.keys(LANES).map((file) => [file, read(file)]));
+    const real = scanTestOwnership(workspaces, read(CI), lanes);
+    expect(
+      real.bad,
+      [
+        'A workspace with a `test` script is run by no job, or by more than one.',
+        '',
+        '`CI test` runs every workspace it does not exclude, and each exclusion needs',
+        'exactly one owner: `CI test channels` (the `test-channels` job of ci.yml,',
+        "always on), the `CI test web` shards, or a domain lane's own",
+        '`pnpm turbo run test --filter <name>`. Nothing at runtime notices a suite',
+        'that no job runs — every job stays green — so the two lists are compared here.',
+        '',
+        'Moving a workspace between `CI test` and `CI test channels` means changing',
+        'BOTH lists in ci.yml (and the guard and its count in `test-channels`).',
+        'A duplicate that is meant goes in TEST_RUN_TWICE, with its reason.',
+        '',
+        ...real.bad.map((o) => `  - ${o}`),
+      ].join('\n'),
+    ).toEqual([]);
+
+    // The set itself, so changing it is a decision and the prose follows.
+    expect(
+      [...real.channels].sort(),
+      [
+        `${CI}'s \`test-channels\` no longer runs the workspaces CI_TEST_CHANNELS lists.`,
+        '',
+        'If the change is intended, update CI_TEST_CHANNELS and the prose that names',
+        'them: the notes on `test` and `test-channels` in ci.yml, CLAUDE.md, SKILL.md,',
+        "the header of each channel lane and that app's own CLAUDE.md.",
+      ].join('\n'),
+    ).toEqual([...CI_TEST_CHANNELS].sort());
+
+    // Anti-vacuity on the real files: the workspace list is the size turbo
+    // resolves (34 runnable `test` tasks when this was written), every kind of
+    // owner was met, and the lane-owned set is not empty.
+    expect(Object.keys(workspaces).length).toBeGreaterThanOrEqual(30);
+    const kinds = new Set(Object.values(real.owners).flat());
+    for (const kind of [
+      'ci.yml `CI test`',
+      'ci.yml `CI test channels`',
+      'ci.yml `CI test web` shards',
+      '.github/workflows/ci-nfe.yml',
+      '.github/workflows/ci-freight.yml',
+      '.github/workflows/ci-storage.yml',
+      '.github/workflows/ci-mercado-livre.yml',
+      '.github/workflows/ci-rules.yml',
+    ]) {
+      expect(kinds, `no workspace is owned by ${kind}`).toContain(kind);
+    }
+    expect(real.owners['@delfrance/web']).toEqual(['ci.yml `CI test web` shards']);
+  });
+
+  // ------------------------------------------------------------------
   // 6. The engine stays an engine.
   // ------------------------------------------------------------------
   it('the reusable engine declares no gate and stays workflow_call-only', () => {
@@ -1651,22 +2828,20 @@ describe('CI lanes always report', () => {
             );
           }
         }
-        // Two gate shapes exist on purpose, and the split is by JOB COUNT, not by
-        // lane family: a multi-job gate carries a `JOBS:` manifest, a single-job
-        // gate names its one job in `E2E_JOB_NAME`. The four domain lanes,
-        // e2e-vendas (sharded in two) and e2e-emulator (sharded in four) are
-        // manifest-shaped; e2e-cadastros is single-job. Unifying the two shapes is a deliberate
-        // follow-up. Either way the invariant is the same: the gate must look the
-        // job up by the name that job actually publishes.
-        if (gate.includes('JOBS: |')) {
-          if (!gate.includes(`|${job.class}|${job.check}`)) {
-            offenders.push(
-              `${file} → manifest row missing or changed for \`${job.check}\` (${job.class})`,
-            );
-          }
-        } else if (!gate.includes(`E2E_JOB_NAME: ${job.check}`)) {
+        // ONE gate shape: a `JOBS:` manifest, one row per certified job, whatever
+        // the job count. There used to be a second, a single-job gate naming
+        // its one job in `E2E_JOB_NAME`; e2e-cadastros was the last lane on it,
+        // until it was sharded in two. A gate without a manifest is refused
+        // rather than checked a second way: a shape no workflow uses is a shape
+        // nothing here exercises. The invariant under both was the same — the
+        // gate must look the job up by the name that job actually publishes.
+        if (!gate.includes('JOBS: |')) {
           offenders.push(
-            `${file} → single-job gate does not declare \`E2E_JOB_NAME: ${job.check}\``,
+            `${file} → the gate carries no \`JOBS:\` manifest, so \`${job.check}\` is certified by nothing this file can read`,
+          );
+        } else if (!gate.includes(`|${job.class}|${job.check}`)) {
+          offenders.push(
+            `${file} → manifest row missing or changed for \`${job.check}\` (${job.class})`,
           );
         }
       }
@@ -2608,8 +3783,10 @@ describe('CI lanes always report', () => {
       }
       const { loop, bad } = scan(file, gate);
       offenders.push(...bad);
-      // The manifest gates certify N jobs through a `$CERTIFY` file; the two
-      // single-suite e2e gates resolve one job name. Two shapes, one contract.
+      // The manifest gates certify N jobs through a `$CERTIFY` file; a
+      // single-suite gate resolves one job name. Two shapes, one contract —
+      // though since e2e-cadastros was sharded every lane is manifest-shaped,
+      // and only the positive control below still exercises the other branch.
       if (loop) variants[gate.includes('$CERTIFY') ? 'manifest' : 'single'].push({ file, loop });
     }
 
@@ -2712,8 +3889,8 @@ describe('CI lanes always report', () => {
     //   - a pipe or `|| true` after `emulators:exec` reports the pipeline's exit
     //     code, not the suite's — green over a red suite;
     //   - `pnpm --filter` without `--fail-if-no-match` exits 0 on a filter that
-    //     matches nothing or a renamed script (SKILL.md's measured table) — green
-    //     over a suite that never ran;
+    //     matches nothing (measured, see assertion 19) — green over a suite that
+    //     never ran;
     //   - FUNCTIONS_REGION (inlined into the bundle) and the producers' region
     //     disagreeing is #1108's silent drop: production enqueues "succeed" and
     //     never deliver;
@@ -2794,5 +3971,398 @@ describe('CI lanes always report', () => {
       expect(scanEmulatorLane(file, broken, spec, reference).length, label).toBeGreaterThan(0);
     }
     expect(scanEmulatorLane(file, real, spec, reference)).toEqual([]);
+  });
+
+  // ------------------------------------------------------------------
+  // 18b. The other emulator jobs arm their setup's fail-loud gate themselves.
+  // ------------------------------------------------------------------
+  it('every EMULATOR_GATED_JOBS job sets REQUIRE_EMULATOR in its own env', () => {
+    // The gate in the job's vitest setup throws under `CI` OR
+    // `REQUIRE_EMULATOR`. GitHub sets `CI=true` on every runner, so deleting
+    // the second changes nothing on a run, which is why only a static pin sees
+    // it go. What it guards, measured on the storage suite with neither
+    // variable set and no emulator host: 24 of 29 files skip themselves and
+    // the exit code is left to the other 5; with it, all 29 fail at setup.
+    const offenders = [];
+    for (const [file, id] of Object.entries(EMULATOR_GATED_JOBS)) {
+      expect(
+        LANES[file]?.jobs.map((j) => j.id),
+        file,
+      ).toContain(id);
+      const body = jobBlocks(read(file))[id];
+      const env = body === undefined ? null : jobEnv(body);
+      if (!body || emulatorRuns(body).length === 0) {
+        offenders.push(`${file} → \`${id}\` runs no \`emulators:exec\` step`);
+      }
+      const value = env?.REQUIRE_EMULATOR;
+      if (value === undefined || unquote(value) !== '1') {
+        offenders.push(
+          `${file} → \`${id}\`: REQUIRE_EMULATOR is ${value === undefined ? 'unset' : `\`${value}\``}; ` +
+            "it must be '1' in the job's own env",
+        );
+      }
+    }
+    expect(Object.keys(EMULATOR_GATED_JOBS).length).toBeGreaterThanOrEqual(1);
+    expect(
+      offenders,
+      [
+        "An emulator job no longer arms its vitest setup's fail-loud gate itself.",
+        '',
+        "Set `REQUIRE_EMULATOR: '1'` in the job's own `env:` (not a step's — the",
+        'scanner reads the job block, as assertion 18 does for the tasks lanes).',
+        '',
+        ...offenders.map((o) => `  - ${o}`),
+      ].join('\n'),
+    ).toEqual([]);
+  });
+
+  // ------------------------------------------------------------------
+  // 19. No filtered pnpm command can exit 0 over a filter matching nothing.
+  // ------------------------------------------------------------------
+  it('every filtered pnpm command carries --fail-if-no-match and names one package', () => {
+    // `pnpm --filter <name> <script>` prints "No projects matched the filters"
+    // and exits 0 when the name matches no workspace — measured on pnpm
+    // 11.29.0; with the flag it exits 1. A renamed package therefore turns the
+    // step green over work that never ran, and that is as silent for a drift
+    // check, a generator or a build as it is for a suite: `gen:rules:check`
+    // compared nothing, `gen:nfe-types` generated nothing and its `git diff`
+    // is clean by construction, the production rules deploy regenerated
+    // nothing and ships the committed file. Until this assertion covered
+    // every filtered command it pinned the 27 test commands alone, and the 18
+    // others all ran without the flag.
+
+    // Positive control on synthetic shapes: a scanner that matched nothing
+    // would report a clean sweep over every real file below.
+    const synthetic = [
+      '      # pnpm --filter @delfrance/a test',
+      '        run: pnpm --filter @delfrance/a test',
+      '        run: pnpm --fail-if-no-match --filter @delfrance/a run test:tasks',
+      '        run: pnpm --filter @delfrance/a --fail-if-no-match exec vitest run',
+      '          firebase emulators:exec --config x.json \\',
+      '            "pnpm --filter @delfrance/a test:rules"',
+      "            printf -v command '%q ' pnpm --filter @delfrance/a exec playwright test",
+      '          pnpm --filter @delfrance/a test \\',
+      '            one.homologacao \\',
+      '            two.homologacao',
+      '          pnpm --fail-if-no-match --filter @delfrance/a test && pnpm --filter @delfrance/b test',
+      '        run: pnpm --filter=@delfrance/a exec vitest run --shard=1/2',
+      '          pnpm --filter @delfrance/a test # --fail-if-no-match',
+      // After the verb the flag goes to the script, not to pnpm:
+      '        run: pnpm --filter @delfrance/a test --fail-if-no-match',
+      '        run: pnpm --filter @delfrance/a exec vitest run --fail-if-no-match',
+      // Other spellings of the same command:
+      '        run: pnpm -F @delfrance/a test',
+      '        run: pnpm --filter @delfrance/a vitest run',
+      '        run: pnpm --fail-if-no-match -F @delfrance/a playwright test',
+      // Filtered by pnpm, and not test commands:
+      '        run: pnpm --filter @delfrance/a build',
+      '        run: pnpm --filter @delfrance/a exec playwright install chromium',
+      '        run: pnpm --filter @delfrance/a gen:rules:check',
+      '        run: pnpm run --filter @delfrance/a build',
+      '          if ! pnpm --fail-if-no-match --filter @delfrance/a fetch:ca "$@"; then',
+      '        run: pnpm --fail-if-no-match --filter @delfrance/a --filter @delfrance/b build',
+      // Between `run` and the script name the flag is still pnpm's; after
+      // `exec` it never is:
+      '        run: pnpm --filter @delfrance/a run --fail-if-no-match build',
+      '        run: pnpm run --filter @delfrance/a --fail-if-no-match test',
+      '        run: pnpm --filter @delfrance/a exec --fail-if-no-match tsx x.ts',
+      // Not in this list: the option sits after the script or tool name
+      // (turbo's own filter, a `pnpm ls` name check, an argument handed to a
+      // root script), follows `exec`, is quoted by an `echo`, or is absent.
+      '          pnpm turbo run test --filter @delfrance/a',
+      '          matched=$(pnpm ls --filter @delfrance/a --depth -1 --parseable | grep -c . || true)',
+      '        run: pnpm build --filter @delfrance/a',
+      '        run: pnpm exec --filter @delfrance/a vitest run',
+      '            echo "::error::pnpm --filter matched $matched packages"',
+      '        run: pnpm test',
+      // A filter the position rule cannot give to pnpm, behind a word that is
+      // not a script: the value of another pnpm option, or a pnpm command.
+      '        run: pnpm --reporter append-only --filter @delfrance/a build',
+      '        run: pnpm -C apps/a --filter=@delfrance/a build',
+      '        run: pnpm install --frozen-lockfile -F @delfrance/a',
+      '          pnpm turbo run test \\',
+      '            --filter @delfrance/a --filter @delfrance/b',
+    ].join('\n');
+    const seen = filteredPnpmCommands(synthetic);
+    expect(
+      seen.map(
+        ({ line, flagged, runsTests, filters }) =>
+          `${line}:${flagged}:${runsTests ? 'test' : 'other'}:${filters.length}`,
+      ),
+    ).toEqual([
+      '2:false:test:1',
+      '3:true:test:1',
+      '4:true:test:1',
+      '6:false:test:1',
+      '7:false:test:1',
+      '8:false:test:1',
+      '11:true:test:1',
+      '11:false:test:1',
+      '12:false:test:1',
+      '13:false:test:1',
+      '14:false:test:1',
+      '15:false:test:1',
+      '16:false:test:1',
+      '17:false:test:1',
+      '18:true:test:1',
+      '19:false:other:1',
+      '20:false:other:1',
+      '21:false:other:1',
+      '22:false:other:1',
+      '23:true:other:1',
+      '24:true:other:2',
+      '25:true:other:1',
+      '26:true:test:1',
+      '27:false:other:1',
+    ]);
+    expect(seen[3].command).toBe('pnpm --filter @delfrance/a test:rules');
+    expect(seen[5].command).toBe('pnpm --filter @delfrance/a test one.homologacao two.homologacao');
+    // ...and every `--filter` that list left out is reported with the word it
+    // sits behind. `pnpm exec --filter …` (31) is not: pnpm runs `--filter` as
+    // the tool and fails on its own.
+    expect(strayPnpmFilters(synthetic).map(({ line, target }) => `${line}:${target}`)).toEqual([
+      '28:turbo',
+      '29:ls',
+      '30:build',
+      '34:append-only',
+      '35:apps/a',
+      '36:install',
+      '37:turbo',
+    ]);
+
+    const files = findByPathspec(':(glob).github/workflows/*.y*ml').sort();
+    const offenders = [];
+    const perFile = {};
+    const strayTargets = new Set();
+    for (const file of files) {
+      const source = read(file);
+      const commands = filteredPnpmCommands(source);
+      perFile[file] = commands;
+      const unflagged = commands.filter((c) => !c.flagged);
+      const allowed = UNFLAGGED_FILTERED_COMMANDS[file];
+      if (allowed === undefined) {
+        offenders.push(...unflagged.map((c) => `${file}:${c.line} → ${c.command}`));
+      } else if (unflagged.length !== allowed) {
+        offenders.push(
+          `${file} → ${unflagged.length} unflagged filtered commands, ` +
+            `UNFLAGGED_FILTERED_COMMANDS says ${allowed}: flag the new one, or lower the count ` +
+            '(delete the row at zero)',
+        );
+      }
+      // The flag fails a command only when NO filter matched, so it vouches
+      // for exactly one name.
+      offenders.push(
+        ...commands
+          .filter((c) => c.filters.length !== 1)
+          .map(
+            (c) =>
+              `${file}:${c.line} → ${c.filters.length} filters in one command ` +
+              `(${c.filters.join(', ')}): --fail-if-no-match exits 0 while any ONE of them ` +
+              'matches, so a renamed package among them goes unnoticed. One command per package.',
+          ),
+      );
+
+      // A `--filter` after the word this scan took for the script is turbo's
+      // or a `pnpm ls` name check's. Behind anything else nothing here can say
+      // who reads it, and two of the candidates are pnpm filters this
+      // assertion would never see: `pnpm --reporter append-only --filter <pkg>
+      // <script>` (the option's value reads as the script) and
+      // `pnpm <its own command> --filter <pkg>`.
+      for (const stray of strayPnpmFilters(source)) {
+        strayTargets.add(stray.target);
+        if (Object.hasOwn(FILTER_OWNERS, stray.target)) continue;
+        offenders.push(
+          `${file}:${stray.line} → ${stray.command}: a --filter after \`${stray.target}\`, ` +
+            'which this scan cannot attribute. Put it first, with the flag ' +
+            '(`pnpm --fail-if-no-match --filter <package> …`), and give any other pnpm ' +
+            'option its value with `=`.',
+        );
+      }
+
+      // Each real command is seen on its own: with the flag stripped from the
+      // whole file, every one of them must come back unflagged.
+      const stripped = filteredPnpmCommands(source.replaceAll('--fail-if-no-match', ''));
+      expect(stripped.filter((c) => !c.flagged).length, file).toBe(commands.length);
+    }
+
+    // The real lanes FIRST, as in assertion 18.
+    expect(
+      offenders,
+      [
+        'A workflow runs a command through `pnpm --filter` without `--fail-if-no-match`,',
+        'hands one flag two filters, or puts a `--filter` where this scan cannot tell',
+        'whose it is.',
+        '',
+        'If the filter ever matches no package (a rename, a typo), pnpm prints',
+        '"No projects matched the filters" and exits 0: a green step that ran',
+        'nothing — a suite, a drift check, a generator or a build alike. Spell it',
+        'as `ci.yml` does, the flag BEFORE the script name:',
+        '',
+        '  pnpm --fail-if-no-match --filter <package> <script>',
+        '',
+        ...offenders.map((o) => `  - ${o}`),
+      ].join('\n'),
+    ).toEqual([]);
+
+    // Anti-vacuity on the real files: the emulator suites and the Playwright
+    // engine are found at all, and no ratchet row names a file that is gone.
+    for (const file of [
+      '.github/workflows/ci-storage.yml',
+      '.github/workflows/ci-rules.yml',
+      '.github/workflows/ci-mercado-livre.yml',
+      '.github/workflows/ci-amazon.yml',
+      '.github/workflows/ci-shopee.yml',
+      '.github/workflows/ci-loja-integrada.yml',
+      '.github/workflows/ci-freight.yml',
+      '.github/workflows/e2e-emulator.yml',
+      '.github/workflows/e2e-reusable.yml',
+      '.github/workflows/ci.yml',
+    ]) {
+      expect(
+        perFile[file].filter((c) => c.runsTests).length,
+        `no filtered test command found in ${file}`,
+      ).toBeGreaterThanOrEqual(1);
+    }
+    // ...and so are the commands that are NOT suites, by the script each runs:
+    // the two ruleset drift checks and the two server-side compiles, the NF-e
+    // codegen, the functions bundle, the production ruleset generator.
+    const others = (file) =>
+      perFile[file].filter((c) => !c.runsTests).map((c) => c.command.split(/\s+/).at(-1));
+    expect(others('.github/workflows/ci-rules.yml')).toEqual(
+      expect.arrayContaining([
+        'gen:rules:check',
+        'gen:rules:e2e:check',
+        'validate:api',
+        'validate:api:e2e',
+      ]),
+    );
+    expect(others('.github/workflows/ci-nfe.yml')).toContain('gen:nfe-types');
+    expect(others('.github/workflows/ci-storage.yml')).toContain('build');
+    expect(others('.github/workflows/deploy-rules-production.yml')).toContain('gen:rules');
+    // ...and the stray scan met both shapes FILTER_OWNERS names, so a row that
+    // no workflow uses any more does not linger as a standing exemption.
+    expect([...strayTargets].sort()).toEqual(Object.keys(FILTER_OWNERS).sort());
+    for (const file of Object.keys(UNFLAGGED_FILTERED_COMMANDS)) {
+      expect(files, `UNFLAGGED_FILTERED_COMMANDS names a missing workflow`).toContain(file);
+    }
+  });
+
+  // ------------------------------------------------------------------
+  // 20. No cache is keyed on something that is new on every run.
+  // ------------------------------------------------------------------
+  it('no cache step keys on a commit SHA or a run counter', () => {
+    // `actions/cache` skips its save only on an EXACT key hit, and a key that
+    // ends in the commit SHA never hits: every run restores through
+    // `restore-keys` and then writes a NEW entry. `CI build` wrote 746,520,204
+    // bytes that way on run 53023781285, into a 10 GB repository quota that
+    // evicts least-recently-used entries — of 14 consecutive green runs
+    // sampled on 2026-12-31, 13 found nothing to restore and all 14 saved.
+    // e2e-reusable.yml documented the pathology on its own cache and three
+    // other steps kept it, because nothing but a comment said not to.
+    //
+    // A key carrying `github.run_id` (or `run_number`, `run_attempt`) behaves
+    // the same way and is held to the same list. The SEFAZ chain caches use
+    // one on purpose and are rows of PER_RUN_KEYED_CACHES, with the reason.
+    const synthetic = [
+      '      - uses: actions/cache@v5',
+      '        with:',
+      '          path: a',
+      "          key: a-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}",
+      '      - name: per commit',
+      '        uses: actions/cache@v5',
+      '        with:',
+      '          path: b',
+      '          key: b-${{ github.event.pull_request.head.sha || github.sha }}',
+      '          restore-keys: |',
+      '            b-',
+      '      # - uses: actions/cache@v5',
+      '      - name: restore only',
+      '        id: r',
+      '        uses: actions/cache/restore@v5',
+      '        with:',
+      '          key: c-${{ github.sha }}',
+      '          path: c',
+      '      - uses: actions/cache/save@v4',
+      '        with:',
+      '          path: c',
+      '          key: ${{ steps.r.outputs.cache-primary-key }}',
+      '      - uses: actions/checkout@v6',
+      '        with:',
+      '          ssh-key: x',
+      '      - uses: actions/cache/save@v4',
+      '        with:',
+      '          path: d',
+      '          key: d-${{ github.run_id }}',
+      '      - uses: actions/cache@v5',
+      '        with:',
+      '          path: e',
+      '          key: >-',
+      '            e-${{ github.sha }}',
+      '      - uses: actions/cache@v5',
+      '        with:',
+      "          key: f-${{ hashFiles('**/sha256sums') }}",
+      '          path: f',
+    ].join('\n');
+    const perRun = (source) => cacheSteps(source).filter((c) => PER_RUN_KEY.test(c.key ?? ''));
+    // A key this scan cannot read on its own line: absent, or a block scalar
+    // whose text sits on the lines below.
+    const unreadable = (source) =>
+      cacheSteps(source).filter((c) => c.key === null || /^[>|]/.test(c.key));
+    expect(cacheSteps(synthetic).map((c) => `${c.line}:${c.action}`)).toEqual([
+      '1:actions/cache',
+      '6:actions/cache',
+      '15:actions/cache/restore',
+      '19:actions/cache/save',
+      '26:actions/cache/save',
+      '30:actions/cache',
+      '35:actions/cache',
+    ]);
+    expect(perRun(synthetic).map((c) => c.line)).toEqual([6, 15, 26]);
+    expect(unreadable(synthetic).map((c) => c.line)).toEqual([30]);
+
+    const files = findByPathspec(':(glob).github/workflows/*.y*ml').sort();
+    const offenders = [];
+    let examined = 0;
+    for (const file of files) {
+      const steps = cacheSteps(read(file));
+      examined += steps.length;
+      offenders.push(
+        ...unreadable(read(file)).map(
+          (c) =>
+            `${file}:${c.line} → no single-line \`key:\` found (${c.key ?? 'none'}); ` +
+            'write the key on one line so this scan can read it',
+        ),
+      );
+      const keyed = perRun(read(file));
+      const allowed = PER_RUN_KEYED_CACHES[file] ?? 0;
+      if (keyed.length !== allowed) {
+        offenders.push(
+          ...keyed.map((c) => `${file}:${c.line} → ${c.key}`),
+          `${file} → ${keyed.length} cache step(s) keyed per run, PER_RUN_KEYED_CACHES allows ${allowed}`,
+        );
+      }
+    }
+    // Anti-vacuity: the pnpm-store steps alone are more than twenty.
+    expect(examined, 'the scanner found almost no cache step').toBeGreaterThanOrEqual(20);
+    for (const file of Object.keys(PER_RUN_KEYED_CACHES)) {
+      expect(files, 'PER_RUN_KEYED_CACHES names a missing workflow').toContain(file);
+    }
+
+    expect(
+      offenders,
+      [
+        'A cache step is keyed on a commit SHA or a run counter (or its count in',
+        'PER_RUN_KEYED_CACHES moved), or its key is not on one line.',
+        '',
+        'Such a key never hits exactly, so the step saves a new entry on EVERY run',
+        'and the repository quota evicts the entries other jobs restore from. Key',
+        'on what actually invalidates the cache (the lockfile hash, a tool version),',
+        'restore with `actions/cache/restore`, and save with `actions/cache/save`',
+        "only where the entry is readable by others — as `CI build`'s Next.js cache",
+        'does in ci.yml.',
+        '',
+        ...offenders.map((o) => `  - ${o}`),
+      ].join('\n'),
+    ).toEqual([]);
   });
 });

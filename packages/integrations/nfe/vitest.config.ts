@@ -1,4 +1,4 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 import { loadRepoRootEnv } from '@delfrance/config-vitest/env';
 
@@ -15,6 +15,12 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['test/**/*.test.ts'],
+    // The LIVE suites match the include above, and with credentials in
+    // `.env.local` a plain `vitest run` would transmit at SEFAZ homologação and
+    // write to the staging Firestore. They belong to vitest.live.config.ts /
+    // `test:live`. Unanchored, so no directory can hold a live file this misses.
+    // ⚠️ `exclude` REPLACES vitest's defaults, hence the spread.
+    exclude: [...configDefaults.exclude, '**/*.homologacao.test.ts', '**/*.staging.test.ts'],
     // ⚠️ The two NF-e keys are pinned AFTER both spreads, on purpose: neither a
     // repo-root `.env.local` nor the shell can point a Vitest run in this package at
     // SEFAZ produção. A test that needs produção semantics stubs them inside the

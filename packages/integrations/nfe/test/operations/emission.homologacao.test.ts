@@ -6,7 +6,7 @@
  *
  *   $env:NFE_CERT_BASE64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes("path-to.pfx"))
  *   $env:NFE_CERT_PASSWORD = "your-pfx-password"
- *   pnpm --filter @delfrance/integrations-nfe test emission.homologacao
+ *   pnpm --filter @delfrance/integrations-nfe test:live emission.homologacao
  *
  * Proves the **full Phase A stack** issues an NF-e SEFAZ accepts:
  *
@@ -27,7 +27,7 @@
  * itself — each CI run makes a single status call total instead of
  * one per emission test, keeping us well below the cStat=656
  * ("Consumo Indevido") throttle. Locally, mirror the gate posture by
- * running `pnpm --filter @delfrance/integrations-nfe test
+ * running `pnpm --filter @delfrance/integrations-nfe test:live
  * operations.homologacao` before this suite.
  *
  * The fixture is a complete hand-built `GeneratorInput` (shared with the

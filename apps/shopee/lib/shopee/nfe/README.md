@@ -1163,7 +1163,7 @@ in ADR 0013's phase order):
 - The multipart "transport gap": the package has carried multipart since
   `upload_image`.
 - "Step 22 creates the lane and the tasks configuration": both already exist.
-- "`CI gate (shopee)` runs the unit tests": they run in `ci.yml`'s `CI test`.
+- "`CI gate (shopee)` runs the unit tests": they run in `ci.yml`'s `CI test channels`.
 - An emulator round trip "to the failure stamp with the client faked at the
   transport boundary": the dispatched function runs outside the test's fetch
   kill-switch, so the round trip uses a path with NO Shopee call (a keyless

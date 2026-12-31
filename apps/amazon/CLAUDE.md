@@ -11,7 +11,7 @@ API-only App Hosting backend for the Amazon (SP-API) marketplace channel, port 3
 - The LWA authorization belongs to this integration alone, never the legacy
   app's (D10). Never put a token, the code, the client secret, the state, a
   seller id or a credential ref in a URL, a log line or a response.
-- `vitest.config.ts` (`pnpm test`, in `ci.yml`'s `CI test`) excludes `*.firestore.test.ts`
+- `vitest.config.ts` (`pnpm test`, in `ci.yml`'s `CI test channels`) excludes `*.firestore.test.ts`
   and `*.tasks.test.ts`; `vitest.tasks.config.ts` (`pnpm test:tasks`) includes exactly those
   two and runs only in `ci-amazon.yml` (see "CI (step 3)"). A file matching neither glob
   runs in NO job (`estrutura.test.ts` pins both globs). `eslint.config.mjs` lints both
@@ -183,7 +183,8 @@ releasing the Amazon API and the web action. The existing cutover deploy of
 ## CI (step 3)
 
 - The emulator suites run only in `.github/workflows/ci-amazon.yml`: ONE job, `Amazon Cloud
-  Tasks round trip`, behind the pinnable `CI gate (amazon)`. No `ci.yml` exclusion, so a
+  Tasks round trip`, behind the pinnable `CI gate (amazon)`. The lane owns no `ci.yml`
+  exclusion (the unit suite runs in `ci.yml`'s always-on `CI test channels`), so a
   skipped lane loses only the emulator suites (a suite without a lane runs nowhere); a new
   `*.tasks.test.ts` or `*.firestore.test.ts` joins the same job with no workflow edit. Editing the workflow →
   the `ci-lanes` skill; `ci-lane-gates.test.js` pins its emulator command, switch and regions.

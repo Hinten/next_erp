@@ -1207,15 +1207,15 @@ the body builder the package's; the two write kinds the engine's. What must neve
 
 ## CI (steps 3, 5, 7, 9, 12, 13 and 20)
 
-- Two homes, disjoint by filename suffix. `vitest.config.ts` (`pnpm test`, in `CI test`
-  of `ci.yml`, unfiltered) EXCLUDES `*.firestore.test.ts` and `*.tasks.test.ts`;
+- Two homes, disjoint by filename suffix. `vitest.config.ts` (`pnpm test`, in
+  `CI test channels` of `ci.yml`, always on) EXCLUDES `*.firestore.test.ts` and `*.tasks.test.ts`;
   `vitest.tasks.config.ts` (`pnpm test:tasks`) includes exactly those two. A file matching
   neither glob runs in NO job. Both configs cover the nested `functions/` codebase, and
   `eslint.config.mjs` lints the emulator suites (raw refs allowed in those two suffixes).
 - The emulator suites run only in `.github/workflows/ci-loja-integrada.yml`: ONE job,
   `Loja Integrada Cloud Tasks round trip`, behind the pinnable `CI gate (loja-integrada)`.
-  No `ci.yml` exclusion, so a skipped lane loses only the round trip. Editing the workflow
-  → the `ci-lanes` skill.
+  The lane owns no `ci.yml` exclusion (the unit suite stays in `ci.yml`, first bullet), so a
+  skipped lane loses only the round trip. Editing the workflow → the `ci-lanes` skill.
 - The job: `prepare-deploy.mjs`, then `firebase emulators:exec --config
 firebase.loja-integrada.tasks.json --only firestore,functions,tasks` (ports 8085/5004/9501;
   that file sits ONE DOT from `firebase.loja-integrada.deploy.json`, the only one that

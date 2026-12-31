@@ -12,6 +12,7 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:live": "vitest run --config vitest.live.config.ts",
     "clean": "rm -rf .next .turbo dist coverage"
   },
   "dependencies": {
@@ -32,6 +33,7 @@
     "@delfrance/config-eslint": "workspace:*",
     "@delfrance/config-tsconfig": "workspace:*",
     "@delfrance/config-vitest": "workspace:*",
+    "@delfrance/deploy-env": "workspace:*",
     "@types/node": "catalog:",
     "@types/node-forge": "catalog:",
     "@types/react": "catalog:",

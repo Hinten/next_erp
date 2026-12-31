@@ -165,7 +165,7 @@ const LIVE_JOBS = [
   {
     workflow: '.github/workflows/nfe-epec-scheduled.yml',
     job: 'epec-live',
-    test: 'test epec.homologacao',
+    test: 'test:live epec.homologacao',
     // Both halves of the round-trip: the evento at the AN (`rt.an()`), then
     // the pós-EPEC transmission of the full NF-e to the home SEFAZ.
     chains: ['AN:homologacao', 'SP:homologacao'],
@@ -174,14 +174,14 @@ const LIVE_JOBS = [
   {
     workflow: '.github/workflows/nfe-epec-scheduled.yml',
     job: 'svc-live',
-    test: 'test svc.homologacao',
+    test: 'test:live svc.homologacao',
     chains: ['SVC-AN:homologacao', 'SVC-RS:homologacao'],
     why: 'SVC-AN native emission + SVC-RS off-binding transport',
   },
   {
     workflow: '.github/workflows/ci-nfe.yml',
     job: 'nfe-live',
-    test: 'test orchestrator.homologacao',
+    test: 'test:live orchestrator.homologacao',
     chains: ['SP:homologacao'],
     why: 'the per-PR live lane emits against the SP homologação endpoint',
   },

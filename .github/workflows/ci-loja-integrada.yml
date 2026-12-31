@@ -4,10 +4,11 @@ name: CI — Loja Integrada
 # step 3).
 #
 # ⚠️ THIS LANE OWNS EXACTLY ONE JOB, and that is deliberate. `ci.yml` still
-# runs every `@delfrance/loja-integrada-app` unit test in `CI test`, unfiltered
-# and with no `if:` — the strongest guarantee in this repo — so nothing was
-# excluded here and nothing was promised in exchange (root CLAUDE.md: "an
-# exclusion is a promise that the owning lane runs them"). What `ci.yml` CANNOT
+# runs every `@delfrance/loja-integrada-app` unit test in `CI test channels`,
+# with no `if:` — the strongest guarantee in this repo — so nothing was handed
+# to this lane and nothing was promised in exchange (root CLAUDE.md: "an
+# exclusion is a promise that the owning lane runs them"; `CI test` does exclude
+# the workspace, for that sibling ci.yml job). What `ci.yml` CANNOT
 # run is the suite below: it needs a JDK, a pinned firebase-tools, a built
 # functions artifact and three emulators, which is why it lives in its own lane
 # behind its own gate. A skip of this lane therefore loses only the emulator
@@ -162,7 +163,7 @@ name: CI — Loja Integrada
 #     running", so this lane loads every `onSchedule` trigger of the codebase
 #     (the 30-minute reprocess sweep, the daily token-expiry sweep and the
 #     5-minute order poller `pollLojaIntegradaPedidos` today) and never runs
-#     them. Their bodies are covered by the unit suites in `CI test` — the
+#     them. Their bodies are covered by the unit suites in `CI test channels` — the
 #     poller's also by the two poller suites above, called in the vitest process
 #     rather than fired — and their trigger OPTIONS — cron, timeZone,
 #     timeoutSeconds — by apps/loja-integrada/functions/src/index.test.ts.

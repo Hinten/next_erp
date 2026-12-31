@@ -191,6 +191,21 @@ jobs:
             echo "::warning title=CI scope (storage)::the scope script is missing from this PR's head commit — running the lane (fail safe). Merge main into the branch."
           fi
 
+  # ⚠️ The name still says `lint + typecheck`, and this job runs NEITHER any more.
+  # It is kept so the published check-run name does not change; read it as "unit
+  # + functions build". `ci.yml`'s `CI lint` and `CI typecheck` run both tasks
+  # over the FULL graph, unfiltered and with no `if:`, on every push and pull
+  # request this lane triggers on (same `push:` branches, same `pull_request:`
+  # base list), so the filtered copies that sat here re-ran `eslint .` and
+  # `tsc --noEmit` on four workspaces ci.yml had already covered on the same
+  # commit — `@delfrance/schemas` in this lane, ci-nfe and ci-rules, on top of
+  # ci.yml. On run 52774792154 that was lint 24 s + typecheck 17 s of an 87 s
+  # job. Neither task leaves anything on disk that a later step read:
+  # `eslint .` writes nothing, and `tsc --noEmit` writes only its incremental
+  # `tsconfig.tsbuildinfo`, which neither vitest nor build.mjs (esbuild) reads.
+  #
+  # ⚠️ One event is NOT covered: a manual `workflow_dispatch` of this lane starts
+  # no `ci.yml` run, so it no longer lints or typechecks.
   storage-build-test:
     name: Storage offline (lint + typecheck + unit + build)
     needs: [changes]
@@ -233,22 +248,6 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      - name: Lint
-        run: |
-          pnpm turbo run lint \
-            --filter @delfrance/storage \
-            --filter @delfrance/functions \
-            --filter @delfrance/schemas \
-            --filter @delfrance/data
-
-      - name: Typecheck
-        run: |
-          pnpm turbo run typecheck \
-            --filter @delfrance/storage \
-            --filter @delfrance/functions \
-            --filter @delfrance/schemas \
-            --filter @delfrance/data
-
       - name: Unit tests (offline — excludes *.storage.test.ts)
         # Only the two workspaces `ci.yml` EXCLUDES from its own `turbo run test`.
         # `@delfrance/schemas` and `@delfrance/data` used to be listed here as well,
@@ -261,7 +260,7 @@ jobs:
             --filter @delfrance/functions
 
       - name: Build functions bundle
-        run: pnpm --filter @delfrance/functions build
+        run: pnpm --fail-if-no-match --filter @delfrance/functions build
 
   storage-emulator:
     name: Storage emulator (firestore + storage + functions)
@@ -281,10 +280,45 @@ jobs:
     # same way as a routine superseded run. Raising the budget keeps a genuine
     # failure legible as a FAILURE.
     timeout-minutes: 35
-    needs: [changes, storage-build-test]
-    # Inlined into the functions bundle at build time (build.mjs).
+    # ⚠️ `needs: [changes]` ONLY, with the offline job's own scope condition — the
+    # two suite jobs are SIBLINGS, the shape ci-mercado-livre.yml's three use.
+    # This job used to `needs: [changes, storage-build-test]` and carry no `if:`.
+    # It consumed nothing that job produced (it installs and builds the bundle
+    # itself, on its own runner), so the edge only delayed it: on run 52774792154
+    # the offline job ran 15:00:55-15:02:22 and this one was not picked up until
+    # 15:03:40 — 87 s of offline work plus a second 78 s runner queue in front
+    # of a 188 s suite.
+    #
+    # What the edge DID provide was the scope skip, inherited through `needs:`.
+    # So the `if:` below is not optional: without it this job runs on every PR,
+    # in or out of scope. `ci-lane-gates.test.js` (assertion 10) fails a suite job
+    # that neither reads `run_e2e` nor needs a sibling that does.
+    #
+    # A `changes` that failed or was cancelled cannot turn into a green lane
+    # here: this job's verdict is not what the gate reads first. `CI gate
+    # (storage)` goes red on any `changes` result other than `success` before it
+    # looks at a suite job, and both suite jobs are `required` rows of its
+    # manifest — a failure, a cancellation, or a skip while the lane is in scope
+    # of EITHER one is red, each judged on its own.
+    #
+    # Cost of the change: the offline job no longer fails fast in front of this
+    # one, so a commit whose unit suite is red now also pays for the emulator run.
+    needs: [changes]
+    if: ${{ needs.changes.outputs.run_e2e == 'true' }}
     env:
+      # Inlined into the functions bundle at build time (build.mjs).
       FUNCTIONS_REGION: us-central1
+      # Arms the fail-loud gate in apps/functions/vitest.storage.setup.ts, which
+      # throws when `CI` or `REQUIRE_EMULATOR` is set and an emulator host is
+      # missing. Without this line the gate rests on the runner's own `CI=true`
+      # alone. What it guards, measured with neither variable set and no
+      # emulator: 24 of the suite's 29 files skip themselves (213 of the 215
+      # tests collected), so the exit code is left to the 5 files that do not;
+      # with this line all 29 fail at setup. Job-level, like the five other
+      # emulator jobs that set it (two in ci-mercado-livre, one each in
+      # ci-shopee, ci-loja-integrada and ci-amazon), and where
+      # `ci-lane-gates.test.js` (assertion 18b) reads it.
+      REQUIRE_EMULATOR: '1'
     steps:
       - uses: actions/checkout@v6
         with:
@@ -312,11 +346,24 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
+      # ⚠️ No cache step for ~/.cache/firebase/emulators, deliberately — although
+      # the CLI prints "You can avoid downloading the Firestore Emulator
+      # repeatedly by caching" it on every CI run. Measured in the log of run
+      # 52774792154: the Firestore emulator was starting 1.4 s after its jar
+      # (cloud-firestore-emulator-v1.22.0.jar, 137 MB) began downloading, and the
+      # functions emulator 2.0 s after the Storage one's
+      # (cloud-storage-rules-runtime-v1.1.3.jar, 53 MB). A cache step would
+      # fetch and unpack the same 190 MB from the cache service, and hold that
+      # much of the repository's 10 GB quota, to save under 4 s.
+      #
+      # No pnpm-store cache either: on that run the offline job beside this one
+      # spent 7 s restoring the store and 12 s installing from it, against 22 s
+      # for the cold install above.
       - name: Install firebase-tools (pinned)
         run: npm i -g firebase-tools@15.38.1
 
       - name: Build functions bundle
-        run: pnpm --filter @delfrance/functions build
+        run: pnpm --fail-if-no-match --filter @delfrance/functions build
 
       - name: Run storage suite on the emulators
         # Demo-project mode → no real credentials, nothing touches staging. The
@@ -326,12 +373,14 @@ jobs:
         # REQUIRED rather than convenient: build.mjs no longer defaults it (a
         # literal there is how the project drifted into three regions), so
         # `Build functions bundle` refuses without it.
+        # `--fail-if-no-match`: without it a filter that matches no package (a rename)
+        # makes pnpm exit 0 and the step green over a suite that never ran.
         run: |
           firebase emulators:exec \
             --config firebase.functions.json \
             --project demo-erp \
             --only firestore,storage,functions \
-            "pnpm --filter @delfrance/functions test:storage"
+            "pnpm --fail-if-no-match --filter @delfrance/functions test:storage"
 
   report-failure:
     # Renamed: three lanes published a check literally named `Post failure note on

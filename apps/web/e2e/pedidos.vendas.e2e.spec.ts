@@ -173,7 +173,8 @@ test.describe.serial('Pedidos e2e — novo + editar', () => {
   });
 
   test('edit page reloads the just-created pedido and persists observações', async ({ page }) => {
-    test.skip(!state.pedidoId, 'Create step did not produce a pedido id.');
+    // Fail, never skip: a skip here reads as green with the pedido never edited.
+    expect(state.pedidoId, 'no pedido id: the create step did not run before this').toBeTruthy();
     const pedidoId = state.pedidoId!;
 
     await page.goto(`/pedidos/${pedidoId}/editar`);
@@ -198,7 +199,8 @@ test.describe.serial('Pedidos e2e — novo + editar', () => {
   });
 
   test('staged-deletes an item: the row is excluded from the saved pedido', async ({ page }) => {
-    test.skip(!state.pedidoId, 'Create step did not produce a pedido id.');
+    // Fail, never skip: a skip here reads as green with the pedido never edited.
+    expect(state.pedidoId, 'no pedido id: the create step did not run before this').toBeTruthy();
     const pedidoId = state.pedidoId!;
 
     await page.goto(`/pedidos/${pedidoId}/editar`);

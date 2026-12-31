@@ -374,9 +374,11 @@ reads; `buildCartItem` tolerates a blank/null key.
 Mirrors `ci-nfe.yml`, path-filtered to `apps/melhor-envio/**` +
 `packages/integrations/freight-br/**` + `schemas/src/{frete,integracao}.ts`:
 
-- **`freight-build-test`** (always): lint + typecheck + offline unit
-  (`--exclude '**/*.sandbox.test.ts'`) + `next build`, filtered to the two
-  freight packages.
+- **`freight-build-test`** (when the lane is in scope): the offline unit suites
+  (`--exclude '**/*.sandbox.test.ts'`) of the two freight packages, which
+  `ci.yml` excludes from its own test run. Lint, typecheck and `next build` for
+  both are `ci.yml`'s `CI lint` / `CI typecheck` / `CI build`, over the full
+  graph; the job's published name still lists them.
 - **`freight-live`** (opt-in): gated by `vars.FREIGHT_CI_LIVE_ENABLED == 'true'
   || workflow_dispatch` — **off by default** so an expired sandbox token never
   reds a PR. Verifies the `MELHOR_ENVIO_SANDBOX_TOKEN` secret (loud fail if

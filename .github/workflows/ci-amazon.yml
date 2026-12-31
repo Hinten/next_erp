@@ -5,9 +5,10 @@ name: CI — Amazon
 #
 # ⚠️ THIS LANE OWNS EXACTLY ONE JOB, and that is deliberate (the Loja Integrada
 # and Shopee shape). `ci.yml` still runs every `@delfrance/amazon-app` unit test
-# in `CI test`, unfiltered and with no `if:` — the strongest guarantee in this
-# repo — so nothing was excluded here and nothing was promised in exchange (root
-# CLAUDE.md: "an exclusion is a promise that the owning lane runs them"). What
+# in `CI test channels`, with no `if:` — the strongest guarantee in this
+# repo — so nothing was handed to this lane and nothing was promised in exchange
+# (root CLAUDE.md: "an exclusion is a promise that the owning lane runs them";
+# `CI test` does exclude the workspace, for that sibling ci.yml job). What
 # `ci.yml` CANNOT run is the suites below: they need a JDK, a pinned
 # firebase-tools, a built functions artifact and three emulators, which is why
 # they live in their own lane behind their own gate. A skip of this lane

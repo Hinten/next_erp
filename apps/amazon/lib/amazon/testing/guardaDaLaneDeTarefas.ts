@@ -6,8 +6,8 @@
  * Why a module and not inline code in the setup: the setup is a side-effect
  * file that THROWS on import under `CI` without an emulator host, so no offline
  * test could import it to prove its refusals. These functions are what it runs,
- * and `guardaDaLaneDeTarefas.test.ts` proves them in `CI test`, where every
- * Amazon unit test runs unfiltered.
+ * and `guardaDaLaneDeTarefas.test.ts` proves them in `CI test channels`, where
+ * every Amazon unit test runs.
  *
  * The lane's dispatched function runs in the FUNCTIONS EMULATOR, a sibling of
  * the vitest process that the setup's fetch kill-switch never reaches. What

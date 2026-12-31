@@ -19,7 +19,7 @@
  * `vitest.tasks.config.ts:19` includes every `.tasks.test.ts` under `app/`,
  * `lib/` and `functions/`, so this file joins the ONE existing `Shopee Cloud
  * Tasks round trip` job by its suffix alone — and `vitest.config.ts:42` excludes
- * that suffix, so `ci.yml`'s `CI test` does not try to run it offline.
+ * that suffix, so `ci.yml`'s `CI test channels` does not try to run it offline.
  *
  * ⚠️ Why an unmapped shop, and why that is the ONLY code-16 case that can live
  * here. Every other code-16 path reaches `tratarPushDeAnuncio`, which re-reads

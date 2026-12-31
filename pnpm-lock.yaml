@@ -305,6 +305,9 @@ importers:
       '@delfrance/data':
         specifier: workspace:*
         version: link:../../packages/data
+      '@delfrance/deploy-env':
+        specifier: workspace:*
+        version: link:../../tools/deploy-env
       '@delfrance/schemas':
         specifier: workspace:*
         version: link:../../packages/schemas
@@ -457,6 +460,9 @@ importers:
       '@delfrance/config-tsconfig':
         specifier: workspace:*
         version: link:../../packages/config-tsconfig
+      '@delfrance/deploy-env':
+        specifier: workspace:*
+        version: link:../../tools/deploy-env
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.4
@@ -536,6 +542,9 @@ importers:
       '@delfrance/config-vitest':
         specifier: workspace:*
         version: link:../../packages/config-vitest
+      '@delfrance/deploy-env':
+        specifier: workspace:*
+        version: link:../../tools/deploy-env
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.4
@@ -594,6 +603,9 @@ importers:
       '@delfrance/config-tsconfig':
         specifier: workspace:*
         version: link:../../packages/config-tsconfig
+      '@delfrance/deploy-env':
+        specifier: workspace:*
+        version: link:../../tools/deploy-env
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.4
@@ -661,6 +673,9 @@ importers:
       '@delfrance/config-vitest':
         specifier: workspace:*
         version: link:../../packages/config-vitest
+      '@delfrance/deploy-env':
+        specifier: workspace:*
+        version: link:../../tools/deploy-env
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.4
@@ -749,6 +764,9 @@ importers:
       '@delfrance/config-tsconfig':
         specifier: workspace:*
         version: link:../../packages/config-tsconfig
+      '@delfrance/deploy-env':
+        specifier: workspace:*
+        version: link:../../tools/deploy-env
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.4
@@ -994,6 +1012,12 @@ importers:
       '@delfrance/config-tsconfig':
         specifier: workspace:*
         version: link:../../packages/config-tsconfig
+      '@delfrance/deploy-env':
+        specifier: workspace:*
+        version: link:../../tools/deploy-env
+      '@delfrance/migrations':
+        specifier: workspace:*
+        version: link:../../tools/migrations
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.4

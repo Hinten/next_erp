@@ -3,10 +3,11 @@ name: CI — Shopee
 # The Cloud Tasks round trip for the Shopee backend (#1511, master-plan step 3).
 #
 # ⚠️ THIS LANE OWNS EXACTLY ONE JOB, and that is deliberate. `ci.yml` still
-# runs every `@delfrance/shopee-app` unit test in `CI test`, unfiltered and with
-# no `if:` — the strongest guarantee in this repo — so nothing was excluded here
-# and nothing was promised in exchange (root CLAUDE.md: "an exclusion is a
-# promise that the owning lane runs them"). What `ci.yml` CANNOT run are the
+# runs every `@delfrance/shopee-app` unit test in `CI test channels`, with no
+# `if:` — the strongest guarantee in this repo — so nothing was handed to this
+# lane and nothing was promised in exchange (root CLAUDE.md: "an exclusion is a
+# promise that the owning lane runs them"; `CI test` does exclude the workspace,
+# for that sibling ci.yml job). What `ci.yml` CANNOT run are the
 # suites below: they need a JDK, a pinned firebase-tools, a built functions
 # artifact and three emulators, which is why they live in their own lane behind
 # their own gate. Step 22 (#1530) folded the Firestore-only suites into THIS job
@@ -186,7 +187,7 @@ name: CI — Shopee
 #     MEASURED: the functions emulator logs each of them as "ignored
 #     because the pubsub emulator does not exist or is not running", so this lane
 #     loads them and never runs them. Their bodies are covered by the unit suites
-#     in `CI test`, and their trigger OPTIONS — cron, timeZone, timeoutSeconds,
+#     in `CI test channels`, and their trigger OPTIONS — cron, timeZone, timeoutSeconds,
 #     the exact `secrets:` set — by apps/shopee/functions/src/index.test.ts,
 #     whose exhaustiveness test over `__endpoint` is what keeps that set honest
 #     as it grows.
