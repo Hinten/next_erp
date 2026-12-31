@@ -472,7 +472,10 @@ describe('e2e-affected: backstop tests and .codex are inert', () => {
   });
 
   it('still runs every lane when a lint rule SOURCE changes', () => {
-    // `@delfrance/config-eslint` is in every lane's closure: each one lints with it.
+    // `@delfrance/config-eslint` is in every lane's closure: each root workspace
+    // declares it to lint with. No lane runs that lint (ci.yml's `CI lint` does),
+    // so this is the conservative direction, pinned so that widening the inert
+    // pattern past the test files is a decision and not an accident.
     for (const lane of lanes) {
       expect(verdictFor(lane, [RULE_SOURCE]).runE2e, lane.lane).toBe(true);
       expect(verdictFor(lane, [BACKSTOP, RULE_SOURCE]).runE2e, lane.lane).toBe(true);

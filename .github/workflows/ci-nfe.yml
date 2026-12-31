@@ -379,6 +379,11 @@ jobs:
       # package, tagged `"command": "<NONEXISTENT>"`, so those are excluded from the
       # count; a bad name emits no JSON at all, so `JSON.parse` throws and `pipefail`
       # fails the step. Same shape as ci-mercado-livre.yml's `ml-offline`.
+      #
+      # ⚠️ Re-measured on turbo 2.11.14 (the lockfile's) on 2026-12-31: a wrong
+      # name now exits 1 with the same message; a missing script still exits 0.
+      # The guard is unchanged: it is what catches the second, and this YAML
+      # also runs against PR heads whose lockfile pins an older turbo.
       - name: Assert both test tasks exist and are runnable
         run: |
           set -euo pipefail

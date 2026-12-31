@@ -359,6 +359,12 @@ jobs:
       # `"command": "<NONEXISTENT>"`. Excluding those is the part that catches (2).
       # A bad name makes turbo emit no JSON at all, so `JSON.parse` throws, node
       # exits non-zero and `pipefail` fails the step — that is how (1) is caught.
+      #
+      # ⚠️ Re-measured on turbo 2.11.14 (the lockfile's) on 2026-12-31: (1) now
+      # exits 1 with the same message, for an inclusion and for a `'!name'`
+      # exclusion; (2) still exits 0. The guard is unchanged: it is what catches
+      # (2), and this YAML also runs against PR heads whose lockfile pins an
+      # older turbo.
       - name: Assert both test tasks exist and are runnable
         run: |
           set -euo pipefail

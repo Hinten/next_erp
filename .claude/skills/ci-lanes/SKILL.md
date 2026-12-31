@@ -149,7 +149,12 @@ no lane executes what it skips: `.codex/`, and every `*.test.js` under
 `packages/config-eslint/rules/` (the backstops — collected by that workspace's
 own vitest config, which only `ci.yml`'s always-on `CI test` runs). The rule
 SOURCES and the helpers in `rules/lib/` stay attributable: every workspace lints
-with the former and index tests across the repo import the latter. Inert is
+with the former and index tests across the repo import the latter. ⚠️ That is
+the conservative direction, not a lane input. No lane runs ESLint (the domain
+lanes dropped their lint steps; `ci.yml`'s `CI lint` is the only one), and the
+seven tests that import `rules/lib/required-index.js` are unit suites `ci.yml`
+runs, so a rule-source edit runs eleven lanes it cannot affect. Nothing pins
+either fact, which is why the pattern stops at the test files. Inert is
 decided per path and can only fail to trigger, so a workflow or a rule source
 edited together with a backstop still runs its lane. `e2e-affected.test.js` pins
 the pattern, the near-misses and the premise: no workflow names either
@@ -773,9 +778,10 @@ has to make lint and build genuinely cheaper, not run them in more places.
 ⚠️ **Never express a shard as `turbo run test -- --shard=i/N`.** Turbo forwards
 passthrough args to EVERY matched package, so that shards `@delfrance/schemas`,
 `@delfrance/data` and ~20 others as well — each losing half its files with no
-signal. Use `pnpm --filter <pkg> exec vitest run --shard=i/N`, which targets one
-workspace and exits 1 on an unknown package name (unlike `turbo run`, so the
-`--dry=json` guard the other lanes need has no equivalent hazard here).
+signal. Use `pnpm --fail-if-no-match --filter <pkg> exec vitest run --shard=i/N`,
+which targets one workspace. The flag is not optional: without it pnpm exits 0
+on a filter that matches no package (measured, in the pnpm tables below), and
+assertion 19 fails the command.
 
 ### `CI test channels`: the three channel apps on a runner of their own
 

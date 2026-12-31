@@ -104,7 +104,11 @@ export const WORKSPACE_GLOB_ROOTS = ['apps', 'infra', 'packages', 'packages/inte
  * boundary. The rule SOURCES beside them (`rules/no-focused-test.js`, …) and the
  * helpers in `rules/lib/` stay attributable: every workspace's lint loads the
  * former, and index tests in `apps/web`, `apps/shopee`, `packages/schemas` and
- * others import `rules/lib/required-index.js`. `e2e-affected.test.js` pins both
+ * others import `rules/lib/required-index.js`. That is the conservative
+ * direction, not something a lane consumes: no lane runs ESLint (only ci.yml's
+ * `CI lint` does) and those index tests are unit suites ci.yml runs. Nothing
+ * pins either fact, so the pattern stops at the test files.
+ * `e2e-affected.test.js` pins both
  * halves and the premise: it fails if a workflow names either workspace, or if a
  * `--filter` in ci.yml is anything but one whole package name. `CI test` runs
  * these files only by NOT filtering them out, so a filter that dropped them
