@@ -667,6 +667,31 @@ describe('⚠️ NEAR-MISS — what must survive', () => {
   });
 });
 
+describe('a known first name', () => {
+  const nomes = [{ rotulo: 'CLIENTE', nomes: ['Maria'] }];
+  const comNome = (t: string) => mascararDadosPessoais(t, { nomes }).texto;
+
+  it.each([
+    'Maria Souza\n529.982.247-25',
+    'Souza Maria\nCPF 529.982.247-25',
+    'me chamo Maria Souza',
+    'Me chamo Joana Maria Souza',
+    'Sou a Maria Souza',
+    'quem vai receber é Maria Souza',
+    'aos cuidados de Joana Maria Souza',
+    'é na Maria Souza, 2300',
+    'insta: @maria_souza',
+  ])('does not leave the surname behind: %s', (texto) => {
+    expect(comNome(texto)).not.toMatch(/souza|joana/i);
+    expect(comNome(texto)).toContain('[CLIENTE]');
+    expect(comNome(comNome(texto))).toBe(comNome(texto));
+  });
+
+  it('masks nothing beside it that is not a name', () => {
+    expect(comNome('Maria pediu 2 camisetas azuis')).toBe('[CLIENTE] pediu 2 camisetas azuis');
+  });
+});
+
 describe('contract', () => {
   it('masks only the categories asked for', () => {
     expect(

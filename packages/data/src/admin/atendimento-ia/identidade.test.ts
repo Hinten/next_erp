@@ -104,6 +104,58 @@ describe('dadosQueOClienteEscreveu', () => {
     ).toMatchObject({ nome: 'Maria da Silva', cep: null });
   });
 
+  it.each([
+    ['Meu CEP é 25555-000', { numeroPedido: '25555' }],
+    ['cep 25555 000', { numeroPedido: '25555' }],
+    ['25555000', { numeroPedido: '25555' }],
+    ['25.555-000', { numeroPedido: '25555' }],
+    ['liga 11 98888-7777', { numeroPedido: '98888' }],
+    ['liga (11) 98888 7777', { numeroPedido: '7777' }],
+    ['ana25555@exemplo.test', { numeroPedido: '25555' }],
+    ['cpf 529.982.247-25', { numeroPedido: '982' }],
+    ['pedido 125555', { numeroPedido: '25555' }],
+    ['é o pedido 25555000', { cep: '55550000' }],
+    ['Joana Silva Santos', { nome: 'Ana Silva' }],
+    ['maria.souza@exemplo.test', { nome: 'Maria Souza' }],
+  ])('does not take a piece of something else for a fact: %j', (texto, informados) => {
+    expect(dadosQueOClienteEscreveu(informados, [texto])).toMatchObject({
+      numeroPedido: null,
+      cep: null,
+      nome: null,
+    });
+  });
+
+  it('one number proves one fact, unless it was written twice', () => {
+    const informados = { numeroPedido: '25555', cep: '25555-000' };
+    const ler = (t: string) => dadosQueOClienteEscreveu(informados, [t]);
+    expect(ler('Meu CEP é 25555-000')).toMatchObject({ numeroPedido: null, cep: '25555000' });
+    expect(ler('é 25555 000')).toMatchObject({ numeroPedido: null, cep: '25555000' });
+    expect(ler('25555 25555-000')).toMatchObject({ numeroPedido: '25555', cep: '25555000' });
+  });
+
+  it.each([
+    ['25555 01310-100', '25555', '01310100'],
+    ['25555 01310100', '25555', '01310100'],
+    ['pedido25555, cep01310-100', '25555', '01310100'],
+    ['Pedido nº25555 - CEP: 01.310-100', '25555', '01310100'],
+    ['pedido: 25555.\ncep: 01310 100', '25555', '01310100'],
+    ['*25555* / 01310-100', '25555', '01310100'],
+    ['ven 42 e 01310-100', 'VEN-42', '01310100'],
+    ['2000 0012 3456 7890 01310-100', '2000001234567890', '01310100'],
+    ['701 1234567 1234567 01310-100', '701-1234567-1234567', '01310100'],
+  ])('reads both from %j', (texto, numeroPedido, cep) => {
+    expect(dadosQueOClienteEscreveu({ numeroPedido, cep }, [texto])).toMatchObject({
+      numeroPedido,
+      cep,
+    });
+  });
+
+  it('reads a name with punctuation around it', () => {
+    const informados = { nome: 'Maria da Silva' };
+    for (const t of ['Maria da Silva, 23456', 'nome:Maria Silva.', '*Maria* da _Silva_'])
+      expect(dadosQueOClienteEscreveu(informados, [t]).nome).toBe('Maria da Silva');
+  });
+
   it('finds a CPF and a CNPJ, with or without punctuation', () => {
     expect(
       dadosQueOClienteEscreveu({}, ['529.982.247-25', 'ou 11.222.333/0001-81']).documentos,

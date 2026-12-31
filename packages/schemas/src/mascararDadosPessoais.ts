@@ -1104,19 +1104,30 @@ export function mascararDadosPessoais(texto: string, opcoes: OpcoesMascara = {})
 
   const pintar = (rotulo: string, detector: Detector): void => {
     for (const [de, ate] of detector(restante)) {
-      for (let i = de; i < ate; i += 1) if (restante[i] !== '\0') dono[i] = rotulo;
+      for (let i = de; i < ate; i += 1) if (restante[i] !== '\0') dono[i] ??= rotulo;
       apagar(de, ate);
+    }
+  };
+  const ativas = new Set<CategoriaDadoPessoal>(opcoes.categorias ?? CATEGORIAS_DADO_PESSOAL);
+  const detectar = (): void => {
+    for (const [categoria, detector] of DETECTORES) {
+      if (ativas.has(categoria)) pintar(categoria.toUpperCase(), detector);
     }
   };
 
   // Known names go first, so "Nome: Maria" says CLIENTE rather than CAMPO.
+  const semNomes = restante;
   for (const grupo of opcoes.nomes ?? []) {
     const detector = detectorDeNomes(grupo);
     if (detector) pintar(grupo.rotulo, detector);
   }
-  const ativas = new Set<CategoriaDadoPessoal>(opcoes.categorias ?? CATEGORIAS_DADO_PESSOAL);
-  for (const [categoria, detector] of DETECTORES) {
-    if (ativas.has(categoria)) pintar(categoria.toUpperCase(), detector);
+  const comNomes = restante;
+  detectar();
+  // ⚠️ With "Maria" gone, no detector sees that "me chamo Maria Souza" or "Maria Souza" above
+  // a CPF is a name, and "Souza" would stay. So they read the text with the names in it too.
+  if (comNomes !== semNomes) {
+    restante = semNomes;
+    detectar();
   }
 
   let saida = '';
