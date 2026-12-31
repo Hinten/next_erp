@@ -56,6 +56,7 @@ export const REVERTIBLE_PRODUTO_FIELDS: ReadonlySet<string> = new Set([
   'ofereceFreteGratis',
   'permiteVendaSemEstoque',
   'ehUsado',
+  'ocultarDaIa',
   'crossdocking',
   'categoriaProdutoOuterRef',
   'tabelaDeMedidasModaUid',

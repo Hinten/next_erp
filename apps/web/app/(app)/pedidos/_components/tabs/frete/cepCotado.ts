@@ -1,5 +1,10 @@
-import { INTEGRACAO_FRETE, type FaixaDeCep, type IntegracaoFrete } from '@delfrance/schemas';
-import { parseFaixaOptionString, selectableFaixas } from './faixaCep';
+import {
+  INTEGRACAO_FRETE,
+  selectableFaixas,
+  type FaixaDeCep,
+  type IntegracaoFrete,
+} from '@delfrance/schemas';
+import { parseFaixaOptionString } from './faixaCep';
 
 /** The chosen freight option, identified so that choosing again changes it. */
 export interface OpcaoDeFrete {

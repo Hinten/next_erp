@@ -12,6 +12,7 @@ describe('produtoSchema', () => {
       publicado: false,
       ofereceFreteGratis: false,
       permiteVendaSemEstoque: false,
+      ocultarDaIa: false,
       integracoesComProduto: [],
     });
   });

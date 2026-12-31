@@ -527,6 +527,8 @@ export default function EditarProdutoPage() {
   const fields = useMemo<Record<string, FieldConfig>>(
     () => ({
       ...produtoFieldOverridesEditar,
+      // Only the parent's counts, so on a variation the switch would do nothing.
+      ocultarDaIa: { ...produtoFieldOverridesEditar.ocultarDaIa, hidden: !!paiId },
       propagatePriceToChildren: {
         ...produtoFieldOverrides.propagatePriceToChildren,
         renderInput: (p) => (
@@ -866,6 +868,7 @@ export default function EditarProdutoPage() {
     }),
     [
       params.id,
+      paiId,
       db,
       storage,
       grupos,

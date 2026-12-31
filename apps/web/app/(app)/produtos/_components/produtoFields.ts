@@ -239,6 +239,11 @@ export const produtoFieldOverrides: Record<string, FieldConfig> = {
   ofereceFreteGratis: { label: 'Oferece frete grátis', section: 'Configurações' },
   permiteVendaSemEstoque: { label: 'Permite venda sem estoque', section: 'Configurações' },
   ehUsado: { label: 'Produto usado', section: 'Configurações' },
+  ocultarDaIa: {
+    label: 'Ocultar da IA',
+    hint: 'A IA de atendimento não mostra este produto nem as variações dele aos clientes.',
+    section: 'Configurações',
+  },
 
   custo: {
     label: 'Custo',
@@ -288,6 +293,7 @@ export const produtoFieldOverridesEditar: Record<string, FieldConfig> = {
     section: 'Dados gerais',
   },
   ehUsado: { ...produtoFieldOverrides.ehUsado, section: 'Dados gerais' },
+  ocultarDaIa: { ...produtoFieldOverrides.ocultarDaIa, section: 'Dados gerais' },
 };
 
 /**

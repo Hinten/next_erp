@@ -213,6 +213,12 @@ export const produtoSchema = z.object({
   // the other flags so the ObjectView switch can't be left in an unclearable
   // null; an absent Flutter value reads back as false.
   ehUsado: z.boolean().default(false),
+  /**
+   * Keeps the product out of the WhatsApp attendant's answers. It counts on the
+   * PARENT and covers the family, so whoever holds a variation reads its parent.
+   * The sales channels and the internal MCP ignore it.
+   */
+  ocultarDaIa: z.boolean().default(false),
   crossdocking: z.number().int().min(0).nullable().default(null),
 
   // Pricing — `precos` keyed by ListaDePrecos doc id; `custo` feeds the

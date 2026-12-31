@@ -187,41 +187,8 @@ export interface PipelineTextSearchSpec {
 }
 
 export type { Pipeline };
-
-/**
- * Characters the search DSL treats as OPERATORS, replaced with spaces so a term
- * an operator typed is read as words rather than as syntax.
- *
- * ⚠️ The term is PARSED, which is the trap: `-` negates, so `Porta-lápis` asks
- * the engine for "Porta, but NOT lápis", and the empty result that can follow is
- * indistinguishable from "nothing matched".
- *
- * ⚠️ And the obvious fix is wrong. Quoting the whole term neutralises the
- * operators, but measured on staging it ALSO suppresses the analyzer: `cerâmicas`
- * returns 3 rows unquoted and 0 quoted, and `Leao` reaches `Leão` unquoted and
- * nothing quoted. So quoting trades a parse failure for a matching failure, and
- * this strips instead.
- */
-const DSL_OPERATOR_CHARS = /["()+:~^*?-]/g;
-
-/**
- * Turn raw operator input into a search-DSL string, or `undefined` when nothing
- * searchable survives.
- *
- * Deliberately blunt: every operator character goes, including an INFIX hyphen
- * that measurement suggests is harmless (`Porta-lápis` reached its document raw
- * and sanitised alike, 1 row each). One word is not a grammar, and the
- * conservative strip costs nothing on the evidence available — where a leading
- * `-` on a token is documented negation and silently empties the result.
- *
- * ⚠️ It folds, so it decides which two terms are the SAME query. What it must
- * NOT fold is the analyzer's job: `Camiseta` and `Camisetas` come out distinct
- * here, and stemming is what relates them at query time.
- */
-export function sanitizeSearchDsl(term: string): string | undefined {
-  const limpo = term.replace(DSL_OPERATOR_CHARS, ' ').replace(/\s+/g, ' ').trim();
-  return limpo === '' ? undefined : limpo;
-}
+/** The Admin SDK reads the same search DSL, so the rule lives in schemas. */
+export { sanitizeSearchDsl } from '@delfrance/schemas';
 
 /**
  * Quick predicate so callers (and TableView) can pick fallback paths without

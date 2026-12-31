@@ -3,7 +3,7 @@
 import { useMemo } from 'react';
 import { Alert, Group, Select, Stack } from '@mantine/core';
 import type { Firestore } from 'firebase/firestore';
-import { faixaCepOptionString, type IntFrete } from '@delfrance/schemas';
+import { faixaCepOptionString, selectableFaixas, type IntFrete } from '@delfrance/schemas';
 import {
   FreteDateTimeField,
   FreteNumberField,
@@ -11,7 +11,7 @@ import {
   fretePath,
   type PedidoFormHandle,
 } from './fields';
-import { faixaLabel, parseFaixaOptionString, selectableFaixas } from './faixaCep';
+import { faixaLabel, parseFaixaOptionString } from './faixaCep';
 import { VolumesEditor } from './VolumesEditor';
 
 /**

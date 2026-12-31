@@ -8,9 +8,11 @@ import {
   getPrazoDespachoNoFuso,
   intFreteMeta,
   intFreteSchema,
+  selectableFaixas,
   tokenMelEnvMeta,
   tokenMelEnvSchema,
   type DiaDaSemana,
+  type FaixaDeCep,
   type HorarioDeCorte,
 } from './intFrete';
 import * as barrel from './index';
@@ -1186,5 +1188,29 @@ describe('calcularPrazoDespachoCivil — stored shapes the schema does not model
       getPrazoDespachoNoFuso(armazenado(['texto', ...CORTE_14H_SEG_A_SEX]), instante, SAO_PAULO),
     ).toBe(SEGUNDA_00H_SP);
     expect(getPrazoDespachoNoFuso(armazenado({ 1: corte14h(1) }), instante, SAO_PAULO)).toBeNull();
+  });
+});
+
+describe('selectableFaixas', () => {
+  const faixas: FaixaDeCep[] = [
+    { cepInicial: '01000000', cepFinal: '01999999', custo: 15, valor: 20, prazo: 1 },
+    { cepInicial: '02000000', cepFinal: '02999999', custo: 18.5, valor: 25, prazo: 2 },
+  ];
+
+  it('keeps only the faixas whose range contains the destination CEP', () => {
+    expect(selectableFaixas(faixas, '01310100')).toEqual([faixas[0]]);
+    expect(selectableFaixas(faixas, '02500000')).toEqual([faixas[1]]);
+    expect(selectableFaixas(faixas, '05000000')).toEqual([]);
+  });
+
+  it('boundaries are inclusive (legacy <= / >=)', () => {
+    expect(selectableFaixas(faixas, '01000000')).toEqual([faixas[0]]);
+    expect(selectableFaixas(faixas, '01999999')).toEqual([faixas[0]]);
+  });
+
+  it('no destination CEP / no faixas → nothing selectable', () => {
+    expect(selectableFaixas(faixas, null)).toEqual([]);
+    expect(selectableFaixas(null, '01310100')).toEqual([]);
+    expect(selectableFaixas(faixas, 'abc')).toEqual([]);
   });
 });

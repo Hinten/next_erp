@@ -293,6 +293,7 @@ export {
   intFreteMeta,
   intFreteSchema,
   mapaDeIntegracoesSchema,
+  selectableFaixas,
   // `tokenMelEnv` is admin-only / default-deny: not a DomainSchema, not in
   // ALL_DOMAINS. Only its schema/meta/type are public.
   tokenMelEnvMeta,
@@ -1082,6 +1083,7 @@ export {
   mlSizeChartSchema,
   mlSizeChartWriteSchema,
   mlSizeChartsForContaSchema,
+  guiasDeTodasAsContas,
   mlSizeChartsForConta,
   resolveSizeChart,
   type MlSizeChart,
@@ -1094,6 +1096,7 @@ export {
   mlSizeChartSyncRequestSchema,
   type MlSizeChartSyncRequest,
 } from './tabelaDeMedidasMercadoLivre';
+export { medidasParaCliente, type TabelaParaCliente } from './medidasParaCliente';
 
 // Shopee size charts (step 18, #1526): the stored entry, its read slice and THE
 // selection rule publish and `/medidas` both call (#1369 — one copy).

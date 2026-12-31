@@ -43,6 +43,12 @@ export interface LeituraCatalogo {
   db: Firestore;
   tx: Transaction;
   projecao?: Projecao;
+  /**
+   * Reads a produto with a broken field as it is stored, instead of throwing: one bad
+   * document must not fail a customer's whole search. Every field may then have the
+   * wrong type. Off for the MCP, which must not propose over data it cannot read.
+   */
+  tolerante?: boolean;
 }
 
 // All references, including keys read out of legacy maps, must stay one document deep.
@@ -88,17 +94,28 @@ export function filhosProjetados(ctx: LeituraCatalogo, id: string) {
 export function fromSnapshot(snap: DocumentSnapshot, ctx?: LeituraCatalogo) {
   const raw = snap.data();
   if (!raw) throw new CatalogoError(PRODUTO_INEXISTENTE);
-  return itemDe(snap.id, ctx ? projetar(ctx, snap.id, raw) : raw, version(snap));
+  const data = ctx ? projetar(ctx, snap.id, raw) : raw;
+  return itemDe(snap.id, data, version(snap), ctx?.tolerante);
 }
-function itemDe(id: string, raw: Record<string, unknown>, versao: string | null) {
+function itemDe(
+  id: string,
+  raw: Record<string, unknown>,
+  versao: string | null,
+  tolerante = false,
+) {
   // Normalize for validation only. The apply phase patches just the fields under review.
-  const data = produtoSchema.parse({
+  const normal = {
     ...raw,
     categoriaProdutoOuterRef:
       toOuterRefOrNull(raw.categoriaProdutoOuterRef) ?? raw.categoriaProdutoOuterRef,
     tabelaDeMedidasModaUid:
       toOuterRefOrNull(raw.tabelaDeMedidasModaUid) ?? raw.tabelaDeMedidasModaUid,
-  });
+    // A legacy root's spelling of "no parent".
+    ...(tolerante && raw.paiId === '' ? { paiId: null } : {}),
+  };
+  const data = tolerante
+    ? produtoCollection.parseRead(normal, 'produtos/' + id)
+    : produtoSchema.parse(normal);
   return { id: catalogId.parse(id), data, versao };
 }
 export type Item = ReturnType<typeof fromSnapshot>;
@@ -129,7 +146,11 @@ export async function readChildren(ctx: LeituraCatalogo, id: string) {
 export async function readFamily(ctx: LeituraCatalogo, id: string) {
   const parent = fromSnapshot(await ctx.tx.get(productRef(ctx, id)), ctx);
   if (parent.data.paiId) throw new CatalogoError('Selecione o produto pai pelo ID.');
-  const children = await readChildren(ctx, id);
+  return montarFamilia(parent, await readChildren(ctx, id));
+}
+
+export function montarFamilia(parent: Item, children: Item[]) {
+  const { id } = parent;
   const only = children.length === 1 ? children[0] : undefined;
   const raiz = { ...parent.data, id };
   const membro = only ? { ...only.data, id: only.id } : null;
@@ -138,7 +159,7 @@ export async function readFamily(ctx: LeituraCatalogo, id: string) {
     only && membro && ehMembroUnicoImplicito(raiz, membro, children.length) ? only : null;
   return { parent, children, forma, implicit };
 }
-export type Family = Awaited<ReturnType<typeof readFamily>>;
+export type Family = ReturnType<typeof montarFamilia>;
 
 export async function readExtra(ctx: LeituraCatalogo, id: string) {
   const ref = produtoExtraDataCollection.docRef(
@@ -150,7 +171,11 @@ export async function readExtra(ctx: LeituraCatalogo, id: string) {
   return {
     ref,
     versao: version(snap),
-    data: snap.exists ? produtoExtraDataSchema.parse(snap.data()) : null,
+    data: !snap.exists
+      ? null
+      : ctx.tolerante
+        ? produtoExtraDataCollection.parseRead(snap.data(), ref.path)
+        : produtoExtraDataSchema.parse(snap.data()),
   };
 }
 

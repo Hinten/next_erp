@@ -111,6 +111,7 @@ describe('whitelist membership', () => {
       'ofereceFreteGratis',
       'permiteVendaSemEstoque',
       'ehUsado',
+      'ocultarDaIa',
       'crossdocking',
       'categoriaProdutoOuterRef',
       'tabelaDeMedidasModaUid',

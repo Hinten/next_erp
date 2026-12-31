@@ -12,6 +12,7 @@ import {
   reconstructFromSkuSuffix,
   reconstructFromVariacoesUid,
   remakeFakePath,
+  rotuloDaVariacao,
   sameCombo,
   skuPaiPorSufixo,
   sortGrupoUids,
@@ -730,5 +731,22 @@ describe('planejarMembroSobrevivente', () => {
     expect(planejarMembroSobrevivente(rows)).toEqual({ tipo: 'nada' });
     // ...and the survivor kept the original doc id, which is the whole point.
     expect(rows.map((r) => r.id)).toEqual(['c1']);
+  });
+});
+
+describe('rotuloDaVariacao', () => {
+  const az = 'documents/grupoDeVariacoes/CORES/variacoes/az';
+  const p = 'documents/grupoDeVariacoes/TAM/variacoes/p';
+
+  it('names the options in the order of the groups', () => {
+    const rotulo = rotuloDaVariacao([az, p], fixtures());
+    expect(rotulo).toBe('P / Azul');
+    expect(rotuloDaVariacao([p, az], fixtures())).toBe(rotulo);
+  });
+
+  it('names nothing when an option is unknown, or there is none', () => {
+    expect(rotuloDaVariacao([az, p.replace('/p', '/x')], fixtures())).toBeNull();
+    expect(rotuloDaVariacao([], fixtures())).toBeNull();
+    expect(rotuloDaVariacao(null, fixtures())).toBeNull();
   });
 });
