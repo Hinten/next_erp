@@ -147,7 +147,8 @@ Never pass a staging config to a production project.
 
 ## CI (`ci-rules.yml`)
 
-- `rules-offline` — lint/typecheck/unit tests + **both** drift checks.
+- `rules-offline` — unit tests + **both** drift checks. Lint and typecheck for
+  this package run in `ci.yml` (`CI lint`, `CI typecheck`), over the full graph.
 - `rules-emulator` — the `test:rules` behavior suite against the Firestore
   emulator (`firebase.rules.json`, port 8081). Its helper hard-fails in CI when
   `FIRESTORE_EMULATOR_HOST` is unset, so the suite can never silently skip.

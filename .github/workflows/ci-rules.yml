@@ -132,6 +132,25 @@ jobs:
             echo "::warning title=CI scope (rules)::the scope script is missing from this PR's head commit — running the lane (fail safe). Merge main into the branch."
           fi
 
+  # ⚠️ The name still says `lint + typecheck`, and this job runs NEITHER any more:
+  # it is the rules-gen unit suite plus the two drift checks. The name is kept so
+  # the published check-run name does not change (the gate manifest below and
+  # `LANES` in ci-lane-gates.test.js quote it).
+  #
+  # `ci.yml`'s `CI lint` and `CI typecheck` run both tasks over the FULL graph,
+  # unfiltered and with no `if:`, on every push and pull request this lane
+  # triggers on (same `push:` branches, same `pull_request:` base list). The
+  # steps that sat here were filtered copies of the same turbo tasks on the same
+  # commit — `eslint .` and `tsc --noEmit` for rules-gen, schemas and auth. On
+  # run 53023781337: lint 23 s, typecheck 14 s. Neither leaves anything on disk
+  # that a later step read.
+  #
+  # ⚠️ Two things this job no longer does, both deliberate:
+  #   - it no longer holds `rules-emulator` and `rules-api-validate` back on a
+  #     lint or type error. Both still `needs:` this job, so a red unit suite or
+  #     drift check blocks them as before.
+  #   - a manual `workflow_dispatch` of this lane starts no `ci.yml` run, so it
+  #     neither lints nor typechecks.
   rules-offline:
     name: Rules offline (lint + typecheck + unit + drift)
     needs: [changes]
@@ -169,20 +188,6 @@ jobs:
 
       - name: Install
         run: pnpm install --frozen-lockfile
-
-      - name: Lint
-        run: |
-          pnpm turbo run lint \
-            --filter @delfrance/rules-gen \
-            --filter @delfrance/schemas \
-            --filter @delfrance/auth
-
-      - name: Typecheck
-        run: |
-          pnpm turbo run typecheck \
-            --filter @delfrance/rules-gen \
-            --filter @delfrance/schemas \
-            --filter @delfrance/auth
 
       # ⚠️ The filter below is down to ONE package, which makes this guard
       # load-bearing: `turbo run test` exits 0 BOTH when a package name is wrong
@@ -226,11 +231,16 @@ jobs:
           pnpm turbo run test \
             --filter @delfrance/rules-gen
 
+      # `--fail-if-no-match` on both, and it must sit BEFORE the script name
+      # (after it, pnpm hands the option to the script). Without it a filter
+      # that matches no package (a rename) makes pnpm print "No projects matched
+      # the filters" and exit 0: the drift check goes green having compared
+      # nothing. Measured on pnpm 11.29.0.
       - name: Drift check + size gate (firestore.rules matches the generator)
-        run: pnpm --filter @delfrance/rules-gen gen:rules:check
+        run: pnpm --fail-if-no-match --filter @delfrance/rules-gen gen:rules:check
 
       - name: Drift check + size gate (firestore.e2e.rules — staging variant)
-        run: pnpm --filter @delfrance/rules-gen gen:rules:e2e:check
+        run: pnpm --fail-if-no-match --filter @delfrance/rules-gen gen:rules:e2e:check
 
   rules-emulator:
     name: Rules emulator (firestore)
@@ -323,13 +333,14 @@ jobs:
         env:
           FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID_STAGING }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_STAGING }}
-        run: pnpm --filter @delfrance/rules-gen validate:api
+        # `--fail-if-no-match`: see the drift checks in `rules-offline`.
+        run: pnpm --fail-if-no-match --filter @delfrance/rules-gen validate:api
 
       - name: Validate firestore.e2e.rules via projects.test (staging variant)
         env:
           FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID_STAGING }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_STAGING }}
-        run: pnpm --filter @delfrance/rules-gen validate:api:e2e
+        run: pnpm --fail-if-no-match --filter @delfrance/rules-gen validate:api:e2e
 
   report-failure:
     # Renamed: three lanes shared the check name `Post failure note on PR`, and a

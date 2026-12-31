@@ -140,7 +140,7 @@ jobs:
       # firebase-tools"). Also runs the rules-gen size gate. The staging variant (:e2e) is
       # never generated here: it opens every e2e_ collection.
       - name: Regenerate firestore.rules
-        run: pnpm --filter @delfrance/rules-gen gen:rules
+        run: pnpm --fail-if-no-match --filter @delfrance/rules-gen gen:rules
 
       - name: Compare with the committed firestore.rules
         id: drift

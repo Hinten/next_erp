@@ -437,20 +437,63 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      # Persist Next.js's incremental build cache across runs for every Next app
-      # `turbo run build` compiles (apps/*/.next/cache — non-Next apps have none
-      # and are ignored). Keyed on the head SHA (the ref actually built):
-      # restore the newest prior cache via restore-keys, save this commit's.
-      - name: Cache Next.js builds
-        uses: actions/cache@v5
+      # Next.js's incremental build cache for every Next app `turbo run build`
+      # compiles (apps/*/.next/cache — non-Next apps have none and are ignored).
+      #
+      # ⚠️ RESTORED on every run, SAVED only by a push to the default branch, and
+      # the key carries NO commit SHA. It used to be one `actions/cache` step
+      # keyed on the head SHA. `actions/cache` skips its save only on an EXACT
+      # key hit, and a per-commit key never hits, so every run of this job wrote
+      # a fresh entry: 746,520,204 bytes on run 53023781285, against a 10 GB
+      # repository quota that evicts least-recently-used entries. Of 14
+      # consecutive green runs sampled on 2026-12-31, 13 found no entry to
+      # restore and all 14 saved one; the one that did restore built in 66 s
+      # against 143-222 s for the rest. Same pathology, and the same fix, as the
+      # note above `Cache Next.js build (web)` in e2e-reusable.yml.
+      #
+      # Why the default branch only: Actions scopes a cache to the branch that
+      # saved it plus the default branch, so an entry written by a pull request
+      # is readable by that pull request alone, while one written on the default
+      # branch is readable by every branch. A PR therefore reads and never
+      # writes.
+      #
+      # The key is the lockfile hash: one entry per dependency set, written by
+      # the first default-branch build after the lockfile changes and reused
+      # until it changes again (9 commits on `main` touched the lockfile in
+      # December 2026, of 393). The entry is as old as that build. Building on
+      # an entry from another commit is not new: outside a re-run of the same
+      # commit, the per-commit key could only be reached through `restore-keys`,
+      # so what this job restored was an older commit's cache. The restore key
+      # lets a PR that CHANGES the lockfile start from the newest entry of
+      # another lockfile instead of cold.
+      #
+      # Neither step can fail this job on its own inputs: `restore` fails only
+      # on a key or path it rejects as malformed (a miss or a cache-service
+      # error is logged, not thrown), and `save` logs every error
+      # (actions/cache v5.1.0, src/restoreImpl.ts and src/saveImpl.ts).
+      - name: Restore Next.js build cache
+        id: next-cache
+        uses: actions/cache/restore@v5
         with:
           path: apps/*/.next/cache
-          key: nextjs-ci-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.event.pull_request.head.sha || github.sha }}
+          key: nextjs-ci-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: |
-            nextjs-ci-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
+            nextjs-ci-${{ runner.os }}-
 
       - name: Build
         run: pnpm turbo run build
+
+      # A step-level `if:`, never a job-level one — the job must stay
+      # unskippable (see the header of this file). `success()` is spelled out so
+      # a failed build saves nothing. `cache-hit` is `true` only on an exact key
+      # match: the entry for this lockfile already exists, and the cache service
+      # refuses a second save under a key it already holds.
+      - name: Save Next.js build cache (default branch only)
+        if: ${{ success() && github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && steps.next-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v5
+        with:
+          path: apps/*/.next/cache
+          key: ${{ steps.next-cache.outputs.cache-primary-key }}
 
 
   report-failure:

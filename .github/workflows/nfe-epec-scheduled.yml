@@ -149,7 +149,7 @@ jobs:
             fi
             local file="packages/integrations/nfe/ca/sefaz-${uf,,}-${ambiente}.pem"
             for i in 1 2; do
-              pnpm --filter @delfrance/integrations-nfe fetch:sefaz-ca "$@" && return 0
+              pnpm --fail-if-no-match --filter @delfrance/integrations-nfe fetch:sefaz-ca "$@" && return 0
               echo "fetch:sefaz-ca $* — attempt $i failed; retrying in 5s"
               sleep 5
             done
@@ -300,7 +300,7 @@ jobs:
             fi
             local file="packages/integrations/nfe/ca/sefaz-${uf,,}-${ambiente}.pem"
             for i in 1 2; do
-              pnpm --filter @delfrance/integrations-nfe fetch:sefaz-ca "$@" && return 0
+              pnpm --fail-if-no-match --filter @delfrance/integrations-nfe fetch:sefaz-ca "$@" && return 0
               echo "fetch:sefaz-ca $* — attempt $i failed; retrying in 5s"
               sleep 5
             done

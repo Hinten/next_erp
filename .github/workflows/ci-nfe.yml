@@ -283,18 +283,39 @@ jobs:
           fi
           echo "NFE_CI_LIVE_ENABLED=${NFE_CI_LIVE_ENABLED:-<unset>}"
 
+  # ⚠️ The name still says `lint + typecheck + … build`, and this job runs NONE of
+  # the three any more: it is the codegen drift check plus the two unit suites
+  # `ci.yml` excludes. The name is kept so the published check-run name does not
+  # change (the gate manifest below, `LANES` in ci-lane-gates.test.js and the
+  # main-red-alert fixtures all quote it).
+  #
+  # `ci.yml`'s `CI lint`, `CI typecheck` and `CI build` run those tasks over the
+  # FULL graph, unfiltered and with no `if:`, on every push and pull request
+  # this lane triggers on (same `push:` branches, same `pull_request:` base
+  # list). The steps that sat here were filtered copies of the same turbo tasks
+  # on the same commit — `eslint .` and `tsc --noEmit` for nfe-app,
+  # integrations-nfe and schemas, then `next build` for nfe-app, which is one of
+  # the ten `build` tasks `CI build` runs. On run 53023781292: lint 23 s,
+  # typecheck 15 s, build 15 s. Nothing consumed their output: the build was the
+  # job's last step, and `nfe-live` installs from scratch on its own runner.
+  #
+  # ⚠️ Two things this job no longer does, both deliberate:
+  #   - it no longer holds `nfe-live` back on a lint, type or build error.
+  #     `nfe-live` still `needs:` this job, so a red codegen check or unit suite
+  #     blocks the SEFAZ emission as before; a commit that only fails
+  #     `CI lint`/`CI typecheck`/`CI build` now reaches it.
+  #   - a manual `workflow_dispatch` of this lane starts no `ci.yml` run, so it
+  #     lints, typechecks and builds nothing.
   nfe-build-test:
     name: NFe offline (lint + typecheck + unit + build)
     needs: [changes]
     if: ${{ needs.changes.outputs.run_e2e == 'true' }}
     runs-on: ubuntu-latest
-    # Observed max across 15 successful runs: 2.4 min. Generous headroom, but a
-    # bound: with no `timeout-minutes` the only limit is GitHub's 6-hour default,
-    # and once this lane's gate is a required check a hung job blocks main all day.
+    # Observed max across 15 successful runs: 2.4 min, measured while the job
+    # still linted, typechecked and built. Generous headroom, but a bound: with
+    # no `timeout-minutes` the only limit is GitHub's 6-hour default, and once
+    # this lane's gate is a required check a hung job blocks main all day.
     timeout-minutes: 20
-    # Skip Next.js telemetry collection + its build-time notice in CI.
-    env:
-      NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@v6
         with:
@@ -341,24 +362,14 @@ jobs:
         # MOC-agnostic: a MOC bump needs no edit here. `add -N`
         # registers newly-emitted untracked files so `git diff` sees
         # them — without it a forgotten new output file passes silently.
+        #
+        # `--fail-if-no-match`: without it a filter that matches no package (a
+        # rename) makes pnpm exit 0 having generated nothing, and the diff
+        # below is then clean by construction.
         run: |
-          pnpm --filter @delfrance/integrations-nfe gen:nfe-types
+          pnpm --fail-if-no-match --filter @delfrance/integrations-nfe gen:nfe-types
           git add --intent-to-add packages/integrations/nfe/generated/
           git diff --exit-code packages/integrations/nfe/generated/
-
-      - name: Lint
-        run: |
-          pnpm turbo run lint \
-            --filter @delfrance/nfe-app \
-            --filter @delfrance/integrations-nfe \
-            --filter @delfrance/schemas
-
-      - name: Typecheck
-        run: |
-          pnpm turbo run typecheck \
-            --filter @delfrance/nfe-app \
-            --filter @delfrance/integrations-nfe \
-            --filter @delfrance/schemas
 
       # ⚠️ `turbo run test` exits 0 BOTH when a package name is wrong ("No package
       # found with name …") and when a filtered package has no `test` script
@@ -408,20 +419,6 @@ jobs:
             --filter @delfrance/nfe-app \
             --filter @delfrance/integrations-nfe \
             -- --exclude '**/*.homologacao.test.ts' --exclude '**/*.staging.test.ts'
-
-      # Persist Next.js's incremental build cache between runs so the nfe-app
-      # `next build` isn't cold every time. Keyed on the head SHA (the ref
-      # actually built): restore the newest prior cache, save this commit's.
-      - name: Cache Next.js build (nfe)
-        uses: actions/cache@v5
-        with:
-          path: apps/nfe/.next/cache
-          key: nextjs-nfe-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.event.pull_request.head.sha || github.sha }}
-          restore-keys: |
-            nextjs-nfe-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
-
-      - name: Build
-        run: pnpm --filter @delfrance/nfe-app build
 
   nfe-live:
     name: NFe live (SEFAZ homologacao + staging Firestore)
@@ -532,7 +529,7 @@ jobs:
           # `ensure_chain` helper below documents.
           uf=SP; ambiente=homologacao
           file="packages/integrations/nfe/ca/sefaz-${uf,,}-${ambiente}.pem"
-          if ! pnpm --filter @delfrance/integrations-nfe fetch:sefaz-ca --uf="$uf" --ambiente="$ambiente"; then
+          if ! pnpm --fail-if-no-match --filter @delfrance/integrations-nfe fetch:sefaz-ca --uf="$uf" --ambiente="$ambiente"; then
             if [[ -f "$file" ]]; then
               echo "::warning::SP chain fetch failed — using the last-known-good cached chain"
             else
@@ -788,7 +785,7 @@ jobs:
               return 0
             fi
             for i in 1 2; do
-              pnpm --filter @delfrance/integrations-nfe fetch:sefaz-ca "$@" && return 0
+              pnpm --fail-if-no-match --filter @delfrance/integrations-nfe fetch:sefaz-ca "$@" && return 0
               echo "fetch:sefaz-ca $* — attempt $i failed; retrying in 5s"
               sleep 5
             done

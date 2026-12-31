@@ -182,7 +182,7 @@ jobs:
       # unrelated apt source) and two CANCELLED ones on 2026-11-11 (the archive's
       # DNS). ci-lane-gates.test.js fails on any apt-backed install in this job.
       - name: Ensure Chromium matches the lockfile
-        run: pnpm --filter @delfrance/web exec playwright install chromium
+        run: pnpm --fail-if-no-match --filter @delfrance/web exec playwright install chromium
 
       - name: Configure the Firebase emulators
         if: inputs.emulator
@@ -214,7 +214,7 @@ jobs:
 
       - name: Build functions bundle
         if: inputs.emulator
-        run: pnpm --filter @delfrance/functions build
+        run: pnpm --fail-if-no-match --filter @delfrance/functions build
 
       # Persist Next.js's incremental build cache between runs so `next build`
       # isn't cold every time. `-e2e-` keeps this distinct from ci.yml's web
@@ -249,7 +249,7 @@ jobs:
         # skip the `dotenv -e ../../.env.local` wrapper (absent in CI). No dep
         # pre-build needed — transpilePackages compiles the workspace packages
         # (which export ./src) from source.
-        run: pnpm --filter @delfrance/web exec next build
+        run: pnpm --fail-if-no-match --filter @delfrance/web exec next build
 
       - name: e2e (web) — ${{ inputs.slug }}
         # Playwright's webServer runs PLAYWRIGHT_WEB_CMD (next start) and waits
@@ -324,7 +324,7 @@ jobs:
         if: always() && !inputs.emulator && steps.install.outcome == 'success'
         timeout-minutes: 5
         continue-on-error: true
-        run: pnpm --filter @delfrance/web exec tsx e2e/global-teardown.ts
+        run: pnpm --fail-if-no-match --filter @delfrance/web exec tsx e2e/global-teardown.ts
 
       - name: Upload Playwright report
         if: always()

@@ -2,10 +2,11 @@ name: CI — Freight
 
 # Dedicated freight (Melhor Envio) pipeline. Runs **only** when the ME app or
 # its freight workspace deps change, so non-freight PRs aren't gated by it. The
-# headline `ci.yml` still typechecks the whole graph (so a `core`/`data` change
-# that breaks freight is caught there); this adds a focused
-# lint/typecheck/unit/build lane for the freight packages, plus an **opt-in**
-# live Melhor Envio sandbox lane that's off by default.
+# headline `ci.yml` lints, typechecks and builds the whole graph (so a
+# `core`/`data` change that breaks freight is caught there) but excludes the two
+# freight workspaces from its `turbo run test`; this lane runs those unit
+# suites, plus an **opt-in** live Melhor Envio sandbox lane that's off by
+# default.
 on:
   push:
     branches: [master, main, 'codex/**']
@@ -144,16 +145,36 @@ jobs:
           fi
           echo "FREIGHT_CI_LIVE_ENABLED=${FREIGHT_CI_LIVE_ENABLED:-<unset>}"
 
+  # ⚠️ The name still says `lint + typecheck + … build`, and this job runs NONE of
+  # the three any more: it is the two unit suites `ci.yml` excludes. The name is
+  # kept so the published check-run name does not change (the gate manifest
+  # below and `LANES` in ci-lane-gates.test.js quote it).
+  #
+  # `ci.yml`'s `CI lint`, `CI typecheck` and `CI build` run those tasks over the
+  # FULL graph, unfiltered and with no `if:`, on every push and pull request
+  # this lane triggers on (same `push:` branches, same `pull_request:` base
+  # list). The steps that sat here were filtered copies of the same turbo tasks
+  # on the same commit — `eslint .` and `tsc --noEmit` for melhor-envio-app and
+  # integrations-freight-br, then `next build` for melhor-envio-app, which is one
+  # of the ten `build` tasks `CI build` runs. On run 53023781290: lint 12 s,
+  # typecheck 10 s, build 16 s plus 3 s of cache steps. Nothing consumed their
+  # output: the build was the job's last step, and `freight-live` installs from
+  # scratch on its own runner.
+  #
+  # ⚠️ Two things this job no longer does, both deliberate:
+  #   - it no longer holds `freight-live` back on a lint, type or build error.
+  #     `freight-live` still `needs:` this job, so a red unit suite blocks the
+  #     sandbox calls as before.
+  #   - a manual `workflow_dispatch` of this lane starts no `ci.yml` run, so it
+  #     lints, typechecks and builds nothing.
   freight-build-test:
     name: Freight offline (lint + typecheck + unit + build)
     needs: [changes]
     if: ${{ needs.changes.outputs.run_e2e == 'true' }}
     runs-on: ubuntu-latest
-    # Observed max across 15 successful runs: 2.4 min.
+    # Observed max across 15 successful runs: 2.4 min, measured while the job
+    # still linted, typechecked and built.
     timeout-minutes: 20
-    env:
-      # Skip Next.js telemetry collection + its build-time notice (matches ci.yml).
-      NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@v6
         with:
@@ -188,18 +209,6 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      - name: Lint
-        run: |
-          pnpm turbo run lint \
-            --filter @delfrance/melhor-envio-app \
-            --filter @delfrance/integrations-freight-br
-
-      - name: Typecheck
-        run: |
-          pnpm turbo run typecheck \
-            --filter @delfrance/melhor-envio-app \
-            --filter @delfrance/integrations-freight-br
-
       - name: Unit tests (offline)
         # The live lane lives in `*.sandbox.test.ts` — it skips locally without
         # a token but THROWS when collected in CI (CI=true), so it must NOT be
@@ -211,20 +220,6 @@ jobs:
             --filter @delfrance/melhor-envio-app \
             --filter @delfrance/integrations-freight-br \
             -- --exclude '**/*.sandbox.test.ts'
-
-      # Persist the ME app's incremental Next.js build cache across runs
-      # (matches ci.yml). Keyed on the head SHA actually built; restore the
-      # newest prior cache via restore-keys so iterative PR pushes aren't cold.
-      - name: Cache Next.js build
-        uses: actions/cache@v5
-        with:
-          path: apps/melhor-envio/.next/cache
-          key: nextjs-freight-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.event.pull_request.head.sha || github.sha }}
-          restore-keys: |
-            nextjs-freight-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
-
-      - name: Build
-        run: pnpm --filter @delfrance/melhor-envio-app build
 
   freight-live:
     name: Freight live (Melhor Envio sandbox)

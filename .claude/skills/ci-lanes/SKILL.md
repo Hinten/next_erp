@@ -330,6 +330,22 @@ verdict file toward **running** the live suites, never toward skipping them.
 even after its upstream FAILED. Downstream jobs inherit the skip transitively
 through `needs:` — that is both sufficient and safer. The backstop encodes this.
 
+⚠️ **That is a rule for a job that really is downstream — do not make a job
+downstream to get the skip.** `ci-storage`'s emulator job used to
+`needs: [changes, storage-build-test]` with no `if:`, although it consumed
+nothing the offline job produced (it installs and builds on its own runner). On
+run `52774792154` the edge cost it 87 s of offline work plus a second 78 s runner
+queue in front of a 188 s suite. It is now a SIBLING, the shape
+`ci-mercado-livre.yml`'s three jobs use: `needs: [changes]` plus its own
+`if: ${{ needs.changes.outputs.run_e2e == 'true' }}`. The `if:` is what replaces
+the inherited skip, so it is not optional (assertion 10 fails a suite job that
+neither reads `run_e2e` nor needs a sibling that does), and the gate needs no
+change: it reds on any `changes` result but `success` before it reads a suite
+job, and judges each `required` row on its own. The price is fail-fast — a red
+unit suite no longer stops the emulator run from starting. The same job now sets
+`REQUIRE_EMULATOR: '1'` in its own env (assertion 18b): with neither it nor `CI`
+set and no emulator host, 24 of the suite's 29 files skip themselves.
+
 ⚠️ **Never locate a job by substring.** `ci-nfe` once used
 `select(.name | test("Live SEFAZ"))`; renaming the job would have made the grep
 match nothing, take its `exit 0` branch, and the 🛡️ Consumo Indevido comment
@@ -590,6 +606,66 @@ mitigates the staleness it leaves.
   two configs collect), in every workspace, since Shopee's step 22. When adding
   a lane, read the workspace's scripts — do not assume `turbo run test` covers it.
 
+### The domain lanes do not lint, typecheck or run `next build`
+
+`ci-nfe`, `ci-freight`, `ci-storage` and `ci-rules` used to open their offline
+job with `turbo run lint` and `turbo run typecheck` filtered to their own
+workspaces, and NF-e and freight ended it with the app's `next build`. Every one
+was a filtered copy of a task `ci.yml`'s `CI lint`, `CI typecheck` and `CI build`
+run over the full graph, with no `if:`, on the same commit and the same events
+(`@delfrance/schemas` in three of the four lanes, on top of `ci.yml`). Sampled on one
+green run each: NF-e 23 + 15 + 15 s, freight 12 + 10 + 16 s, rules 23 + 14 s,
+storage 24 + 17 s. They are gone; the lanes keep their unit suites, the
+`gen:nfe-types` and ruleset drift checks, and the functions bundle build.
+
+- ⚠️ **`ci.yml` is now the only place those workspaces are linted and
+  typechecked, and the two Next.js apps built.** A `--filter` on one of its
+  three commands would be an exclusion with no owner; assertion 5b2 pins each as
+  exactly `pnpm turbo run <task>`, in a step with no `if:` and no
+  `continue-on-error` (either leaves the job green without the task).
+- ⚠️ **The four job names still say `lint + typecheck`** (`NFe offline (lint +
+  typecheck + unit + build)` and its siblings). They were kept so no published
+  check-run name changed; each job carries a note saying what it really runs.
+- A lint, type or build error no longer holds back the jobs that `needs:` an
+  offline job — `nfe-live` included. A red unit suite or drift check still does.
+- A manual `workflow_dispatch` of a lane starts no `ci.yml` run, so it lints,
+  typechecks and builds nothing.
+
+### Caches: restore everywhere, save where everyone can read it
+
+`actions/cache` skips its save only on an EXACT key hit. A key ending in the
+commit SHA never hits, so the step saves a new entry on every run — and Actions
+scopes an entry to the branch that wrote it plus the default branch, so one
+written by a pull request is readable by that pull request alone. `CI build`'s
+Next.js cache was keyed that way: 746,520,204 bytes saved on run `53023781285`,
+and of 14 consecutive green runs sampled on 2026-12-31, 13 found nothing to
+restore while all 14 saved. The one that did restore built in 66 s against
+143–222 s. `e2e-reusable.yml` had documented the same pathology on its own cache.
+
+- `CI build` now uses `actions/cache/restore` on every run and
+  `actions/cache/save` only on a push to the default branch, keyed on the
+  lockfile hash with an OS-only restore key behind it. The save is a
+  step-level `if:` — never a job-level one, the job must stay unskippable.
+- The NF-e and freight Next.js cache steps went with their build steps.
+- Assertion 20 fails any cache step whose key is new on every run — a commit
+  SHA, or `github.run_id` / `run_number` / `run_attempt` — and any whose `key:`
+  is not on one line. Three files are listed with exact counts:
+  `copilot-code-review.yml`'s `.turbo` cache (not a lane; a ratchet row), and
+  the SEFAZ chain caches in `ci-nfe.yml` and `nfe-epec-scheduled.yml`, which key
+  on the run id ON PURPOSE: a last-known-good fallback every run must refresh,
+  about 15 KB of public server chains. ⚠️ It reads the `key:` text, so a SHA
+  reached another way (`github.event.after`, an env var) is not seen.
+- ⚠️ **Not everything the CLI suggests caching is worth an entry.**
+  firebase-tools prints "You can avoid downloading the Firestore Emulator
+  repeatedly by caching" `~/.cache/firebase/emulators` on every run. Measured in
+  the log of run `52774792154`: the Firestore emulator was starting 1.4 s after
+  its 137 MB jar began downloading, the next one 2.0 s after the 53 MB Storage
+  rules runtime. A cache step would move the same 190 MB through the cache
+  service and hold it against the 10 GB quota. No lane caches the jars.
+- A cache step cannot fail a job on a cache miss or a cache-service error:
+  `restore` fails only on a key or path it rejects as malformed, `save` logs
+  every error (actions/cache v5.1.0, `src/restoreImpl.ts`, `src/saveImpl.ts`).
+
 ### Moving tests into a lane is not a latency win — measured
 
 Before assuming an exclusion speeds `ci.yml` up, note what was measured on
@@ -779,6 +855,46 @@ is false in both directions. The fix is **`--fail-if-no-match`**, which is what
 `ci.yml`'s two `CI test web` shard jobs carry — and what `ci-lane-gates.test.js`
 asserts they keep, together with the package they target. A `--shard=i/N` substring
 says nothing about *what* is being sharded.
+
+⚠️ **Every command pnpm filters carries the flag, not only the suites.** A
+filter that matches nothing is as silent for a drift check, a generator or a
+build as for a suite: `gen:rules:check` compares nothing, `gen:nfe-types`
+generates nothing and its `git diff` is clean by construction, the production
+rules deploy regenerates nothing and ships the committed file. Assertion 19
+covers all of them, in every workflow, and found 18 unflagged beside the 27 test
+commands. What decides whether a `--filter` is pnpm's, and whether the flag
+counts — re-measured on **pnpm 11.29.0**, `X` matching no package:
+
+| command | exit |
+| --- | --- |
+| `pnpm --filter X script`, `pnpm run --filter X script` | **0** — pnpm's filter |
+| `pnpm script --filter X` | the script receives `--filter X` |
+| `pnpm exec --filter X tool` | 1, `Command "--filter" not found` |
+| `pnpm --fail-if-no-match --filter X script` | **1** |
+| `pnpm --filter X script --fail-if-no-match` | **0** — after the script name the flag is the script's |
+| `pnpm --filter X exec --fail-if-no-match tool` | **0** |
+| `pnpm --fail-if-no-match --filter <real> --filter X script` | **0** — one match satisfies the flag |
+| `pnpm ls --filter X --depth -1 --parseable`, `pnpm rebuild --filter X` | **0** — after one of pnpm's OWN commands the filter is still pnpm's |
+| `pnpm --reporter append-only --filter X run test`, `pnpm -C . --filter X run test` | **0** — pnpm's filter, behind another option's value |
+| `pnpm --filter <real> run <missing script>` | 1 (`ERR_PNPM_RECURSIVE_RUN_NO_SCRIPT`), flag or not |
+| `pnpm --filter <pkg with no "test"> run test` | **0**, no output — the bare `test` script alone, flag or not |
+
+So the flag goes BEFORE the script name, and one command names ONE package —
+the assertion fails a second `--filter` under one flag. The flag is about the
+package NAME only: the last row is the 11.2.2 table's missing-script case, still
+true on 11.29.0, and it needs its own guard (the `Assert … test task exists`
+steps).
+
+⚠️ **A `--filter` the scan cannot attribute fails too.** The position rule
+holds for scripts and `exec`, and two shapes slip past it: a pnpm option that
+takes its value as a separate word (`pnpm --reporter append-only --filter <pkg>
+build` — the value reads as the script name) and one of pnpm's own commands
+(`pnpm rebuild --filter <pkg>`). Both are pnpm filters (two rows of the table
+above), and neither is in the list the flag is checked on. So assertion 19 also reports every `--filter`
+found AFTER the word it took for the script, and allows exactly two owners
+(`FILTER_OWNERS`): `turbo` (`pnpm turbo run … --filter`, turbo's own option)
+and `ls` (the `pnpm ls --filter …` name checks, whose callers count the output
+and need exit 0).
 
 ⚠️ **Pin the package by regex with a boundary, never `includes()`.** `@delfrance/webb`
 contains `@delfrance/web`, so a substring check passes for exactly the typo the guard
