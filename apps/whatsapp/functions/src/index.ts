@@ -10,9 +10,12 @@ import {
   reprocessNotifications,
 } from '../../lib/whatsapp/notificacao';
 import { sweepStaleOutbound } from '../../lib/whatsapp/outbound';
+import { TURNO_IA_QUEUE } from '../../lib/ia/fila';
+import { varrerTurnosIa } from '../../lib/ia/varrer';
 import { readCacheDelta, readCacheMark } from '@delfrance/data/admin/cache';
 import { getDb } from './lib/admin';
 import * as notificationHandlers from './processNotification';
+import * as turnoIaHandlers from './processarTurnoIa';
 
 /**
  * WhatsApp Cloud API Cloud Functions (gen2), codebase `whatsapp`. Deployed as a
@@ -45,6 +48,17 @@ if (!(WHATSAPP_NOTIFICATION_QUEUE in notificationHandlers)) {
       `Rename the export and the WHATSAPP_NOTIFICATION_QUEUE constant together.`,
   );
 }
+
+if (!(TURNO_IA_QUEUE in turnoIaHandlers)) {
+  throw new Error(
+    `[whatsapp] function-name drift: functions/src/processarTurnoIa.ts must export a handler ` +
+      `named '${TURNO_IA_QUEUE}' (the enqueue target). Rename the export and the ` +
+      `TURNO_IA_QUEUE constant together.`,
+  );
+}
+
+/** One turn of the AI attendant (ADR 0017). */
+export { processarTurnoIa } from './processarTurnoIa';
 
 /** The queue-based notification processor (rate-limited, retry-with-backoff). */
 export { processWhatsappNotification } from './processNotification';
@@ -119,5 +133,21 @@ export const reprocessStaleOutbound = onSchedule(
         errors: result.errors.slice(0, 10),
       });
     }
+  },
+);
+
+/**
+ * AI attendant backstop: a customer message whose turn never finished goes to a person.
+ * With the AI off the query is empty, so a tick costs one small indexed read.
+ */
+export const varrerAtendimentoIa = onSchedule(
+  { schedule: 'every 5 minutes', timeZone: 'America/Sao_Paulo' },
+  async () => {
+    const { vistas, transferidas, erros } = await varrerTurnosIa(getDb());
+    if (vistas > 0) logger.info('[whatsapp] varrerAtendimentoIa', { vistas, transferidas });
+    if (erros.length > 0)
+      logger.warn('[whatsapp] varrerAtendimentoIa had per-doc failures', {
+        erros: erros.slice(0, 10),
+      });
   },
 );

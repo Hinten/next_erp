@@ -42,7 +42,8 @@ consent URL / code exchange / refresh here (no `oauth` routes, no `state.ts`).
   older one. `lib/ia/config.ts` is the only writer of `configAtendimentoIa`. An account can
   only be raised to a mode in `MODOS_DISPONIVEIS_IA`: add a mode there in the PR that makes
   it work. GET `modelos` needs Vertex access on this backend's service account; without it
-  the page shows the shipped list.
+  the page shows the shipped list. GET `revisao` (`PERM.mensagem.read`) lists what the AI
+  wrote beside what a person answered. The turns themselves: "AI attendant" below.
 - GET /api/whatsapp/templates?conversaId=… and POST /api/whatsapp/template-message
   require PERM.chat.write. See “Approved WhatsApp templates” below.
 - `app/api/webhooks/whatsapp` — the inbound webhook receiver (#527). **GET** is
@@ -545,3 +546,26 @@ backend. Deploy of the App Hosting backend is **manual and coordinated**
 - The one-time migration is tools/migrations/whatsapp-contato-cliente.README.md.
   Imported claims must exist before writers start. Agents never execute the production
   migration or deploy rules/triggers. No lazy migration, no synthetic-user deletion.
+
+## AI attendant: from a customer message to a turn (ADR 0017)
+
+```
+processMessages (same transaction as the mensagem)  → conversa/controleIa/atual: seq + 1, prazoTurno
+  → queue processarTurnoIa, 8 s later               → lease → audio → model + tools
+  → closing transaction                             → turnosIa (shadow) | a person
+varrerAtendimentoIa, every 5 min                    → a person, for a turn that never closed
+```
+
+- **A session starts only in `prepararSessaoIa`** (`lib/ia/sessao.ts`): when a conversa is
+  created, and when a customer reopens one a person finished. No session, no AI: a
+  conversa that was open at go-live is never touched. A replay never starts one.
+- **`seq` rises in the transaction that stores the message**, so a redelivery cannot
+  count twice. `prazoTurno` is not null exactly while a customer waits for the AI, and it
+  is what the sweep looks for.
+- **`processarTurno.ts` decides twice**, before and after the model, with the shared rules
+  of `@delfrance/schemas` (`bloqueioTurno`). Whatever changed in between discards the
+  answer. A turn never ends in silence: limit, failure or doubt calls a person.
+- **Shadow writes only** the turn log, the counters, the transcription of a voice note and
+  the status of the session. It sends nothing and does not touch what operators see.
+- A customer's text is masked before it reaches Google and before it reaches the log. Logs
+  of the function carry ids and codes only.

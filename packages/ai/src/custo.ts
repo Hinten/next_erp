@@ -14,13 +14,24 @@ const PRECOS: Readonly<Record<string, { entrada: number; cache: number; saida: n
   'gemini-3.8-flash': { entrada: 1.5, cache: 0.15, saida: 7.5 },
 };
 
-/** What the tokens cost, or null for a model whose price is not here: never a guess. */
-export function custoUsd(modelo: string, uso: Omit<UsoTurnoIa, 'chamadas'>): number | null {
-  const preco = Object.hasOwn(PRECOS, modelo) ? PRECOS[modelo] : undefined;
-  if (!preco) return null;
+type Tokens = Omit<UsoTurnoIa, 'chamadas'>;
+
+const calcular = (preco: (typeof PRECOS)[string], uso: Tokens) =>
   // The cached tokens are part of `tokensEntrada`, only cheaper.
-  const novos = uso.tokensEntrada - uso.tokensCache;
-  return (
-    (novos * preco.entrada + uso.tokensCache * preco.cache + uso.tokensSaida * preco.saida) / 1e6
-  );
+  ((uso.tokensEntrada - uso.tokensCache) * preco.entrada +
+    uso.tokensCache * preco.cache +
+    uso.tokensSaida * preco.saida) /
+  1e6;
+
+/** What the tokens cost, or null for a model whose price is not here: never a guess. */
+export function custoUsd(modelo: string, uso: Tokens): number | null {
+  const preco = Object.hasOwn(PRECOS, modelo) ? PRECOS[modelo] : undefined;
+  return preco ? calcular(preco, uso) : null;
 }
+
+/** The page also offers models with no price here, and a Pro costs more than any Flash. */
+const FOLGA_DO_DESCONHECIDO = 2;
+/** What to count against a spending limit: an unknown model costs twice the dearest known one. */
+export const custoParaLimiteUsd = (modelo: string, uso: Tokens): number =>
+  custoUsd(modelo, uso) ??
+  FOLGA_DO_DESCONHECIDO * Math.max(...Object.values(PRECOS).map((p) => calcular(p, uso)));

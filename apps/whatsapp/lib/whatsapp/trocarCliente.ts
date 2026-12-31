@@ -12,7 +12,9 @@ import {
 } from '@delfrance/data/admin/collections';
 import {
   ESTADO_ENVIO,
+  MOTIVO_TRANSFERENCIA_IA,
   ORIGEM_CONVERSA,
+  STATUS_SESSAO_IA,
   TIPO_MENSAGEM,
   idFromRefOrNull,
   nomeDoContato,
@@ -227,6 +229,16 @@ export async function trocarClienteWhatsapp(
     tx.update(conversaRef, {
       clienteOuterRef: 'documents/clientes/' + input.novoClienteId,
       nome: nomeNovo,
+      // What the AI said and confirmed was about someone else: a person continues.
+      ...(conversa.atendimentoIa?.status === STATUS_SESSAO_IA.ativa
+        ? {
+            atendimentoIa: {
+              ...conversa.atendimentoIa,
+              status: STATUS_SESSAO_IA.aguardandoHumano,
+              motivo: MOTIVO_TRANSFERENCIA_IA.clienteTrocado,
+            },
+          }
+        : {}),
     });
     tx.create(
       mensagemCollection.docRef(db, { conversaId }, eventoId),

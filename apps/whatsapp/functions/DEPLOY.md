@@ -69,6 +69,8 @@ firebase deploy --only firestore:indexes --project <project-id>
 | -------------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `processWhatsappNotification`    | `onTaskDispatched` (Cloud Tasks queue)                                                             | #527 — process one queued WhatsApp webhook change (resolve `Conta_Whatsapp` by `phone_number_id`, discover/create the contact, create-or-reopen the chat, attach the mensagem, auto-reply, advance status). Rate-limited + retry-with-backoff; the receiver enqueues, this runs in-process. Persists to `notificacoesWhatsapp` ONLY on retry-exhaustion / unresolved account. |
 | `reprocessWhatsappNotifications` | `onSchedule('every 10 minutes')`                                                                   | #527 — reprocess backstop for persisted `failed` notifications older than 1h (deletes on success, parks at the cap).                                                                                                                                                                                                                                                          |
+| `processarTurnoIa`               | `onTaskDispatched` (Cloud Tasks queue)                                                             | ADR 0017 — one turn of the AI attendant: transcribes voice notes, asks Vertex, writes the turn log. In shadow mode, the only one that works today, it sends nothing.                                                                                                                                                                                                          |
+| `varrerAtendimentoIa`            | `onSchedule('every 5 minutes')`                                                                    | ADR 0017 — hands to a person every customer message whose AI turn never finished.                                                                                                                                                                                                                                                                                             |
 | `sendOutbound`                   | `onDocumentCreated` (`chat/{conversaId}/mensagem/{mensagemId}`, named `default` DB, `retry: true`) | #529 — send one outbound `mensagem` (operator reply / daily auto-reply) via the Cloud API and re-anchor it to the wamid. Delegates to `dispatchOutbound`; a TRANSACTIONAL claim (salva→enviando) makes concurrent redelivery send exactly once. Binds the **named `default`** DB (gotcha #8) — needs `FIREBASE_DATABASE_ID` inlined at build (see build.mjs).                 |
 | `reprocessStaleOutbound`         | `onSchedule('every 15 minutes')`                                                                   | #529 — stuck-outbound backstop (`sweepStaleOutbound`): re-drives `mensagem` docs stuck in `salva` OR `enviando` (with `mid == null`, a claim that crashed pre-re-anchor) between 10 min and 24 h old, via two collection-group queries on the `mensagem(estadoEnvio, timestamp)` index, each paged through the whole window (cap 500 per pass).                               |
 
@@ -87,6 +89,25 @@ message content lives only in the webhook body, never re-derivable from a
 remote API — so this window is the only way to lose an inbound message. This
 requires a Firestore outage longer than the queue's backoff window. Alert on
 `processWhatsappNotification`'s failed final attempts.
+
+## AI attendant (ADR 0017): before an account goes to shadow mode
+
+Nothing runs until someone turns the attendant on in `/configuracoes/ia/atendimento`
+AND raises an account from "Desligada". Before that:
+
+1. **Indexes and TTL first**: `turnosIa` (`estado`, `criadoEm`), `controleIa`
+   (`prazoTurno`) and the expiry of `turnosIa` and `limitesIa`, from
+   `firestore.indexes.json`. Without them the sweep and the "Conferir" tab scan the
+   whole collection group.
+2. **The functions runtime SA** needs `roles/aiplatform.user` (Vertex), read access to
+   the Storage bucket (voice notes), `roles/cloudtasks.enqueuer`, and `roles/iam.serviceAccountUser`
+   on itself. It must also be in `TASKS_INVOKER_SA`, or the queue accepts the task and
+   the function answers 403: every conversa then goes to a person after 5 minutes.
+3. **The lawyer's approval**: from shadow mode on, live chats go to Google.
+
+To check: write to the account from a phone that never did. Within a minute "Conferir"
+shows the answer, and the phone receives nothing from the AI.
+To stop: turn the attendant off. The next turn reads it.
 
 ## ⚠️ One-time IAM — the App Hosting backend enqueues Cloud Tasks
 
@@ -183,8 +204,8 @@ firebase deploy --only functions:whatsapp \
 the same identity. A deploy **replaces** the members of both bindings, so an
 identity left out **loses** the role.
 
-Today the receiver route is the only enqueuer, but the functions runtime SA
-becomes one the moment a handler re-enqueues — list it now rather than
+The receiver route enqueues `processWhatsappNotification`, and the functions
+runtime SA enqueues `processarTurnoIa` — list both rather than
 rediscovering the 403 later.
 
 ⚠️ **Unset ⇒ the option is omitted entirely.** The build prints a warning and the

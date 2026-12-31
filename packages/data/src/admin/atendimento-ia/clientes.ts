@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { DocumentSnapshot, Transaction } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { telefoneShapesWhatsapp } from '@delfrance/core/phone';
@@ -118,6 +119,7 @@ export async function lerSessao(tx: Transaction, ctx: ContextoDoCliente) {
     clienteDaConversaId,
     clienteIds: (vale && salva?.clienteIds) || [],
     falhas: salva?.falhas ?? 0,
+    tentativas: salva?.tentativas ?? [],
   };
   return { controleRef, confirmacao };
 }
@@ -232,8 +234,24 @@ export function exigirDoisFatos(dados: DadosConferiveis): void {
   if (quantosFatos(dados) < FATOS_PARA_CONFIRMAR)
     throw new RecusaAtendenteError(
       'Faltam dados: peça ao cliente dois entre número do pedido, CEP de entrega, e-mail e nome completo. ' +
-        'Só vale o que ele escreveu nesta conversa.',
+        // A transcript is masked before anything reads it, so an address said aloud is lost.
+        'Só vale o que ele escreveu nesta conversa: e-mail dito em áudio não conta, peça para digitar.',
     );
+}
+
+/** What an attempt compares, unreadable: one hash for each thing the customer gave. */
+function impressaoDosDados(d: DadosConferiveis): string[] {
+  const partes: [string, string | null][] = [
+    ['numero', d.numeroPedido && numeroDigitado(d.numeroPedido)],
+    ['cep', d.cep && d.cep.replace(/\D/g, '')],
+    ['email', d.email && d.email.trim().toLowerCase()],
+    ['nome', formasDoNome(d.nome).join('|')],
+    ['telefone', d.telefone && d.telefone.replace(/\D/g, '')],
+    ...d.documentos.map((doc): [string, string] => ['documento', doc]),
+  ];
+  return partes.flatMap(([tipo, valor]) =>
+    valor ? [createHash('sha256').update(`${tipo}:${valor}`).digest('hex').slice(0, 16)] : [],
+  );
 }
 
 /** After the attempt is counted. */
@@ -336,10 +354,18 @@ export const confirmarCliente = (ctx: ContextoDoCliente) =>
         // A wrong fact beside two right ones still counts: with their own data in every
         // message, someone could guess another customer's order number for ever.
         const falhou = !novos.some((n) => n.tudo);
+        // A turn that runs again reads the same messages: that is not a second mistake. Only
+        // data that was ALL in one earlier attempt, for a new combination is a new guess.
+        const impressao = impressaoDosDados(dados);
+        const repetida = confirmacao.tentativas.some((t) => impressao.every((i) => t.includes(i)));
+        const conta = falhou && !repetida;
         const nova = {
           ...confirmacao,
           clienteIds: [...new Set([...confirmacao.clienteIds, ...novos.map((n) => n.id)])],
-          falhas: confirmacao.falhas + (falhou ? 1 : 0),
+          falhas: confirmacao.falhas + (conta ? 1 : 0),
+          tentativas: conta
+            ? [...confirmacao.tentativas, impressao.join(' ')]
+            : confirmacao.tentativas,
         };
         tx.update(controleRef, controleIaCollection.parseMerge({ confirmacao: nova }));
         return { ...nova, conferiu: novos.length > 0 };

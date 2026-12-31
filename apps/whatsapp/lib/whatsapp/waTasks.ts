@@ -30,8 +30,8 @@ import { getFunctions } from 'firebase-admin/functions';
 import { getAdminApp } from '../firebase/admin';
 import { WHATSAPP_NOTIFICATION_QUEUE, type WhatsappNotificationPayload } from './notificacao';
 
-/** Region the notification function/queue live in (must match FUNCTIONS_REGION). */
-function whatsappTasksRegion(): string {
+/** Region this codebase's functions and queues live in (must match FUNCTIONS_REGION). */
+export function whatsappTasksRegion(): string {
   return requireRegion({
     WHATSAPP_TASKS_REGION: process.env.WHATSAPP_TASKS_REGION,
     FUNCTIONS_REGION: process.env.FUNCTIONS_REGION,

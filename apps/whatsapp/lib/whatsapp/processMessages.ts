@@ -80,6 +80,7 @@ import {
   type WhatsappDestino,
   mesmoDestinoWhatsapp,
   idFromRef,
+  idFromRefOrNull,
   extractMensagemArquivoIds,
   nomeDoContato,
   recessoWhatsappSchema,
@@ -92,6 +93,9 @@ import {
 
 import { dataCivilNoFuso, parseIsoToMillis } from '@delfrance/core/datetime';
 import { normalizeTelefoneInternacional } from '@delfrance/core/phone';
+import { agendarTurnoIa, type AgendarTurnoIa, type TarefaTurnoIa } from '@/lib/ia/fila';
+import { prepararContagemIa, prepararSessaoIa, turnoPendenteIa } from '@/lib/ia/sessao';
+import { mensagemDoOperador } from './autoria';
 import { type ContaIdLookup, readContaIdByWaId, readWhatsappConta } from './contaCache';
 import { conteudoDaMensagem } from './conteudo';
 import { mensagemDocId } from './ids';
@@ -120,6 +124,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  */
 export interface WhatsappProcessDeps {
   mediaContext(db: Firestore, contaId: string): Promise<MediaCacheContext>;
+  /** Asks for a turn of the AI attendant. Replaced in tests. */
+  agendarTurnoIa?: AgendarTurnoIa;
 }
 
 /** Internal replay authority, supplied only by the retained-contact replay worker. */
@@ -523,6 +529,23 @@ async function validarHistoricoManualRetido(
   return { clienteId, conversaId };
 }
 
+/**
+ * The message is saved by now, so a queue that refuses the task (IAM, region, outage) must
+ * not make the whole notification run again: `varrerTurnosIa` calls a person instead.
+ */
+async function pedirTurnoIa(deps: WhatsappProcessDeps, tarefa: TarefaTurnoIa): Promise<void> {
+  try {
+    await (deps.agendarTurnoIa ?? agendarTurnoIa)(tarefa);
+    // eslint-disable-next-line delfrance/no-error-as-sole-instanceof -- any enqueue failure is covered by the sweep; throwing would redeliver a saved message
+  } catch (err) {
+    if (!(err instanceof Error)) throw err;
+    console.error('[whatsapp] turno da IA não foi agendado', {
+      conversaId: tarefa.conversaId,
+      message: err.message,
+    });
+  }
+}
+
 async function processInboundMessage(
   db: Firestore,
   deps: WhatsappProcessDeps,
@@ -602,6 +625,8 @@ async function processInboundMessage(
     ) {
       await enviarMsgAutomatica(db, conta, mapped.conversaId, destination, validarReplay);
     }
+    const pendente = replayBinding ? null : await turnoPendenteIa(db, mapped.conversaId);
+    if (pendente) await pedirTurnoIa(deps, pendente);
     return 'redelivery';
   }
   const profile =
@@ -643,7 +668,7 @@ async function processInboundMessage(
       // A human may recover retained history without reactivating a retired
       // sender or approving an obsolete phone transition. The message transaction
       // revalidates that decision; no destination/window/identity mutation follows.
-      const wrote = await createOrUpdateMensagem(db, deps, {
+      const { wrote } = await createOrUpdateMensagem(db, deps, {
         contaId,
         conversaId: replayBinding!.conversaId,
         clienteId: replayBinding!.clienteId,
@@ -683,7 +708,7 @@ async function processInboundMessage(
     mensagemDoCliente,
   });
   if (skipMensagem) return 'spam';
-  const wrote = await createOrUpdateMensagem(db, deps, {
+  const { wrote, turnoIa } = await createOrUpdateMensagem(db, deps, {
     contaId,
     conversaId,
     clienteId,
@@ -691,6 +716,8 @@ async function processInboundMessage(
     message,
     timestampMs: contato.timestamp,
     historicoManualRetido,
+    // A replay follows a person's decision, and the message is old.
+    paraIa: mensagemDoCliente && !validarReplay,
   });
   if (mensagemDoCliente && !bumpedUltimaModificacao)
     await bumpUltimaModificacao(db, conversaId, contato.timestamp, validarReplay);
@@ -698,6 +725,7 @@ async function processInboundMessage(
   if (mensagemDoCliente && resolved.destino.ultimaMensagemEm === contato.timestamp) {
     await enviarMsgAutomatica(db, conta, conversaId, resolved.destino, validarReplay);
   }
+  if (turnoIa) await pedirTurnoIa(deps, turnoIa);
   return wrote ? 'mensagem' : 'redelivery';
 }
 
@@ -730,11 +758,24 @@ async function upsertConversa(
       (last == null || args.timestampMs > last) &&
       podeReabrirConversa(existing.estadoConversa)
     ) {
+      // A replay follows a person's decision about this contact: it stays with people.
+      const sessaoIa = args.validarReplay
+        ? null
+        : await prepararSessaoIa(txn, db, {
+            conversaId: args.conversaId,
+            contaId: idFromRefOrNull(existing.integracaoOuterRef),
+            mensagemEm: args.timestampMs,
+            reaberta: true,
+          });
+      const atendimentoIa = sessaoIa?.atendimentoIa ?? null;
       txn.update(ref, {
+        ...(atendimentoIa || existing.atendimentoIa ? { atendimentoIa } : {}),
+        ...(atendimentoIa ? { iaPausadaEm: null } : {}),
         ultima_modificacao: Math.max(args.timestampMs, toEpochMs(existing.ultima_modificacao) ?? 0),
         ultimaModificacaoIntegracao: args.timestampMs,
         estadoConversa: ESTADO_CONVERSA.naoRespondido,
       });
+      sessaoIa?.gravarControle();
       writeEvent(db, txn, args.conversaId, 'evento_reaberto_' + args.wamid, {
         conteudo:
           'Atendimento do ' +
@@ -811,6 +852,8 @@ interface MensagemArgs {
   clienteId: string;
   message: IncomingMessage;
   timestampMs: number;
+  /** A customer said it just now: the AI attendant counts it. */
+  paraIa?: boolean;
 }
 
 /**
@@ -818,7 +861,7 @@ interface MensagemArgs {
  * deterministic doc id + timestamp: an existing doc at/after this timestamp is a
  * redelivery → skip. Media is downloaded + cached into the typed schema
  * sub-objects; context/reaction/referral are mapped to the mensagem fields.
- * Returns `true` when a mensagem was written/updated, `false` on the idempotent
+ * `wrote` is `true` when a mensagem was written/updated, `false` on the idempotent
  * redelivery skip. ⚠️ The caller does NOT gate the `ultima_modificacao` bump on
  * it — see the comment at that bump for why gating there would be wrong. The
  * boolean is what the change's reported `MessagesFieldOutcome` is derived from,
@@ -836,8 +879,9 @@ async function createOrUpdateMensagem(
     timestampMs,
     historicoManualRetido,
     somenteHistorico,
+    paraIa,
   }: MensagemArgs,
-): Promise<boolean> {
+): Promise<{ wrote: boolean; turnoIa: TarefaTurnoIa | null }> {
   const msgId = mensagemDocId(contaId, message.id);
   const msgRef = mensagemCollection.docRef(db, { conversaId }, msgId);
 
@@ -924,6 +968,14 @@ async function createOrUpdateMensagem(
     if (arquivoSnaps.some((snap) => !snap.exists)) {
       throw new WhatsappMediaAnchorMissingError();
     }
+    // A redelivery was counted already, and a reaction asks nothing.
+    const contagemIa =
+      paraIa && !old && !message.reaction
+        ? await prepararContagemIa(tx, db, conversaId, {
+            mensagemEm: timestampMs,
+            agora: Date.now(),
+          })
+        : null;
 
     tx.set(mapRef, {
       integracaoId: contaId,
@@ -931,7 +983,8 @@ async function createOrUpdateMensagem(
       mensagemId: msgRef.id,
       historicoManual: somenteHistorico === true || currentMap.data()?.historicoManual === true,
     });
-    if (old && (toEpochMs(old.timestamp) ?? 0) >= timestampMs) return false;
+    if (old && (toEpochMs(old.timestamp) ?? 0) >= timestampMs)
+      return { wrote: false, turnoIa: null };
     tx.set(
       msgRef,
       mensagemCollection.parse({
@@ -940,7 +993,7 @@ async function createOrUpdateMensagem(
       }),
       { merge: true },
     );
-    return true;
+    return { wrote: true, turnoIa: contagemIa?.contar() ?? null };
   });
 }
 
@@ -1038,27 +1091,6 @@ export const OPERADOR_ATIVO_MS = 60 * 60 * 1000;
  * the first inbound past the daily dedupe, so the page size costs little.
  */
 export const OPERADOR_ATIVO_LIMITE = 100;
-
-/**
- * Whether a stored mensagem was written by a person on our side: the composer
- * and the template route stamp the operator's `user_id`; inbound messages and
- * auto-replies carry none. ⚠️ `estadoEnvio` cannot tell the side here — a READ
- * outbound message is stamped `recebido` (legacy wire), the inbound state. A
- * failed send reached nobody, and events/errors are not conversation.
- */
-export function mensagemDoOperador(mensagem: {
-  user_id?: unknown;
-  tipo?: unknown;
-  estadoEnvio?: unknown;
-}): boolean {
-  return (
-    typeof mensagem.user_id === 'string' &&
-    mensagem.user_id !== '' &&
-    mensagem.tipo !== TIPO_MENSAGEM.evento &&
-    mensagem.tipo !== TIPO_MENSAGEM.erro &&
-    mensagem.estadoEnvio !== ESTADO_ENVIO.erro
-  );
-}
 
 /**
  * Daily auto-reply (messages.dart:474-535). Sends `mensagem_automatica` in

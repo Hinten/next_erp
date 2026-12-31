@@ -4377,6 +4377,20 @@
       ]
     },
     {
+      "collectionGroup": "turnosIa",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        {
+          "fieldPath": "estado",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "criadoEm",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "controleIa",
       "queryScope": "COLLECTION_GROUP",
       "fields": [
@@ -4502,6 +4516,12 @@
     },
     {
       "collectionGroup": "turnosIa",
+      "fieldPath": "expiraEm",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "limitesIa",
       "fieldPath": "expiraEm",
       "ttl": true,
       "indexes": []

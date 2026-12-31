@@ -2,7 +2,11 @@
 
 import { useState } from 'react';
 import { NumberInput } from '@mantine/core';
-import type { ConfigAtendimentoIaEditavel } from '@delfrance/schemas';
+import {
+  motivoTransferenciaIaSchema,
+  type ConfigAtendimentoIaEditavel,
+  type MotivoTransferenciaIa,
+} from '@delfrance/schemas';
 import { DecimalInput } from '@delfrance/ui';
 import { WhatsappClientHttpError, WhatsappClientNetworkError } from '@/lib/whatsapp/client';
 
@@ -11,6 +15,18 @@ export const ehErroDoWhatsapp = (
   err: unknown,
 ): err is WhatsappClientHttpError | WhatsappClientNetworkError =>
   err instanceof WhatsappClientHttpError || err instanceof WhatsappClientNetworkError;
+
+export const rotuloDoMotivo = (m: MotivoTransferenciaIa) =>
+  (motivoTransferenciaIaSchema.meta()?.labels as Record<string, string> | undefined)?.[m] ?? m;
+
+export const emDolar = (usd: number | null) =>
+  usd === null
+    ? 'custo desconhecido para este modelo'
+    : usd.toLocaleString('pt-BR', {
+        style: 'currency',
+        currency: 'USD',
+        minimumFractionDigits: 4,
+      });
 
 /** What each tab receives. `mudar` replaces whole fields of the form. */
 export interface AbaProps {

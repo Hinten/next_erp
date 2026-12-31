@@ -1,11 +1,6 @@
 import type { Firestore } from 'firebase-admin/firestore';
 import { custoUsd } from '@delfrance/ai';
-import {
-  AiNotConfiguredError,
-  VertexApiError,
-  createVertexConversarFn,
-  type ConversarFn,
-} from '@delfrance/ai/admin';
+import { createVertexConversarFn, type ConversarFn } from '@delfrance/ai/admin';
 import {
   ferramentasDeCatalogo,
   ferramentasDoClienteDeTeste,
@@ -19,7 +14,8 @@ import {
   type testarIaPedidoSchema,
 } from '@delfrance/schemas';
 import type { z } from 'zod';
-import { ConfigIaRecusadaError, IaIndisponivelError } from './config';
+import { ConfigIaRecusadaError } from './config';
+import { falhaDoProvedor } from './falhas';
 import { escolherModelo } from './modelo';
 import { gerarTurno, novoRegistroTurno, type ResultadoTurno } from './turno';
 
@@ -99,19 +95,7 @@ export async function testarIa(
         }),
     });
   } catch (err) {
-    if (sinal.aborted)
-      throw new IaIndisponivelError('A IA demorou demais para responder. Tente de novo.');
-    if (err instanceof VertexApiError && (err.status === 400 || err.status === 404))
-      throw new ConfigIaRecusadaError(
-        `O Google recusou o pedido (erro ${err.status}). Confira o modelo, o raciocínio e o tamanho da resposta.`,
-      );
-    if (err instanceof VertexApiError)
-      throw new IaIndisponivelError(`O Google não respondeu (erro ${err.status}). Tente de novo.`);
-    // What `fetch` throws when the connection drops. A bug of ours has no cause.
-    if (err instanceof TypeError && err.cause != null)
-      throw new IaIndisponivelError('A conexão com o Google caiu. Tente de novo.');
-    if (err instanceof AiNotConfiguredError) throw new IaIndisponivelError(err.message);
-    throw err;
+    throw falhaDoProvedor(err, sinal) ?? err;
   }
 
   const { uso } = registro.agente;

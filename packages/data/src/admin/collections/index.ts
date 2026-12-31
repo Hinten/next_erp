@@ -14,6 +14,7 @@ export { configIaCollection } from './configIaCollection';
 export {
   configAtendimentoIaCollection,
   controleIaCollection,
+  limiteIaCollection,
   turnoIaCollection,
   versaoPromptIaCollection,
 } from './atendimentoIaCollection';

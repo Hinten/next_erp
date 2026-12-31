@@ -2,10 +2,13 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
+  ESTADO_TURNO_IA,
   INTEGRACAO_TIPO,
   integracaoSchema,
+  MOTIVO_TRANSFERENCIA_IA,
   PROMPT_PADRAO_ATENDIMENTO_IA,
   type AnaliseDeChats,
+  type ItemRevisaoIa,
   type TestarIaResposta,
 } from '@delfrance/schemas';
 import { MantineTestProvider } from '@/lib/testing/mantine';
@@ -19,6 +22,7 @@ const h = vi.hoisted(() => ({
   salvar: vi.fn(),
   publicar: vi.fn(),
   testar: vi.fn(),
+  revisao: vi.fn(),
   notify: vi.fn(),
 }));
 
@@ -58,6 +62,7 @@ const client = {
   iaSalvar: h.salvar,
   iaPublicar: h.publicar,
   iaTestar: h.testar,
+  iaRevisao: h.revisao,
 };
 
 const { AtendenteIa } = await import('./AtendenteIa');
@@ -92,6 +97,7 @@ beforeEach(() => {
   h.publicar.mockReset().mockResolvedValue({ numero: 1 });
   h.notify.mockReset();
   h.testar.mockReset();
+  h.revisao.mockReset();
 });
 
 it('starts off, and saves over the revision the edit began with', async () => {
@@ -131,8 +137,9 @@ it('says what an account still needs, and offers only the modes that work', asyn
   await abrir();
   expect(screen.getByText('sem lista de preços')).toBeTruthy();
   fireEvent.click(screen.getByRole('combobox', { name: 'Modo' }));
-  const sombra = await screen.findByRole('option', { name: 'Sombra (em breve)', hidden: true });
-  expect(sombra.getAttribute('data-combobox-disabled')).toBe('true');
+  const sugestao = await screen.findByRole('option', { name: /Sugestão/, hidden: true });
+  expect(sugestao.textContent).toContain('(em breve)');
+  expect(sugestao.getAttribute('data-combobox-disabled')).toBe('true');
 });
 
 it('turns an edit into a draft, and publishes only what was saved', async () => {
@@ -387,4 +394,58 @@ it.each(['{', '{"versao":2}'])('refuses the file %j', async (conteudo) => {
       expect.objectContaining({ title: 'Este arquivo não é uma análise' }),
     ),
   );
+});
+
+const item = (turnoId: string, patch: Partial<ItemRevisaoIa>): ItemRevisaoIa => ({
+  turnoId,
+  conversaId: 'conversa-1',
+  nome: 'Maria',
+  estado: ESTADO_TURNO_IA.sombra,
+  criadoEm: 1_800_000_000_000,
+  entrada: 'tem camiseta?',
+  resposta: 'Temos a Camiseta Preta.',
+  motivo: null,
+  ferramentas: [],
+  versaoPrompt: 3,
+  modelo: 'gemini-3.5-flash-lite',
+  custoUsd: 0.0011,
+  respostaDaPessoa: [],
+  ...patch,
+});
+
+it('shows what the AI wrote beside what a person said, page by page', async () => {
+  h.revisao
+    .mockResolvedValueOnce({
+      itens: [item('t1', { respostaDaPessoa: ['temos sim', 'qual tamanho?'] })],
+      proximo: '1800000000000',
+    })
+    .mockResolvedValueOnce({
+      itens: [
+        item('t2', {
+          resposta: null,
+          motivo: MOTIVO_TRANSFERENCIA_IA.pediuPessoa,
+          estado: ESTADO_TURNO_IA.transferido,
+        }),
+      ],
+      proximo: null,
+    });
+  await abrir('Conferir');
+  expect(await screen.findByText('Temos a Camiseta Preta.')).toBeTruthy();
+  expect(screen.getByText('qual tamanho?')).toBeTruthy();
+  expect(screen.getByText(/versão 3 das instruções/).textContent).toContain('0,0011');
+  expect(screen.getByRole('link', { name: 'Conversa com Maria' }).getAttribute('href')).toBe(
+    '/chat/conversa-1',
+  );
+
+  fireEvent.click(botao('Carregar mais'));
+  expect(await screen.findByText(/Passaria para uma pessoa/)).toBeTruthy();
+  expect(screen.getByText('Ninguém respondeu ainda.')).toBeTruthy();
+  expect(h.revisao.mock.calls).toEqual([[null], ['1800000000000']]);
+  expect(screen.queryByRole('button', { name: 'Carregar mais' })).toBeNull();
+});
+
+it('says why the answers could not be read', async () => {
+  h.revisao.mockRejectedValue(new WhatsappClientHttpError('Sem permissão', 403, null));
+  await abrir('Conferir');
+  expect(await screen.findByText('Sem permissão')).toBeTruthy();
 });

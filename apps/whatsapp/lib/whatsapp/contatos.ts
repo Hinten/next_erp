@@ -34,6 +34,7 @@ import {
   nomePlaceholder,
   normalizeNome,
 } from '@delfrance/schemas';
+import { prepararSessaoIa } from '@/lib/ia/sessao';
 import { sha256Hex } from './ids';
 
 export interface ContatoWhatsapp {
@@ -231,7 +232,12 @@ export async function prepararConversa(
   conta: Integracao,
   identidade: IdentidadeWhatsapp,
   podeAtualizarDestino: boolean,
-  options: { predecessorId?: string; ultimaMensagemEm?: number | null } = {},
+  options: {
+    predecessorId?: string;
+    ultimaMensagemEm?: number | null;
+    /** A customer wrote and nobody decided anything: the AI may take a NEW conversa. */
+    comIa?: boolean;
+  } = {},
 ) {
   const key = conversaWhatsappKey(contato.integracaoId, clienteId);
   const claimRef = whatsappConversaCollection.docRef(db, {}, key);
@@ -290,6 +296,15 @@ export async function prepararConversa(
             : messageClock,
       }
     : previous;
+  const sessaoIa =
+    options.comIa && !snap.exists
+      ? await prepararSessaoIa(tx, db, {
+          conversaId,
+          contaId: contato.integracaoId,
+          mensagemEm: contato.timestamp,
+          reaberta: false,
+        })
+      : null;
   return {
     conversaId,
     destino,
@@ -326,8 +341,10 @@ export async function prepararConversa(
                 : null,
             estadoConversa: ESTADO_CONVERSA.naoRespondido,
             atendido: false,
+            ...(sessaoIa?.atendimentoIa ? { atendimentoIa: sessaoIa.atendimentoIa } : {}),
           }),
         );
+        sessaoIa?.gravarControle();
         tx.create(
           mensagemCollection.docRef(db, { conversaId }, 'evento_nova'),
           mensagemCollection.parse({
@@ -553,7 +570,8 @@ export async function resolverContatoWhatsapp(
       conta,
       primary,
       primaryStored?.ativa !== false || reapontar.has(0),
-      options,
+      // Only a provider event passes a null window; it is not a customer writing.
+      { ...options, comIa: automatico && options.ultimaMensagemEm !== null },
     );
     await validarReplay?.(tx, { clienteId, conversaId: prepared.conversaId });
     // No reads after this point.

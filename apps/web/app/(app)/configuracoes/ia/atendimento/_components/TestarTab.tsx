@@ -22,10 +22,8 @@ import {
   CLIENTE_DE_TESTE_IA,
   INTEGRACAO_TIPO,
   MAX_MENSAGENS_TESTE_IA,
-  motivoTransferenciaIaSchema,
   type ClienteDeTesteIa,
   type ConfigAtendimentoIaEditavel,
-  type MotivoTransferenciaIa,
   type TestarIaResposta,
 } from '@delfrance/schemas';
 import { RetryAlert } from '@/components/feedback/RetryAlert';
@@ -33,11 +31,8 @@ import { useIntegracoes } from '@/lib/data/useIntegracoes';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { queryRetry } from '@/lib/query/queryRetry';
 import { useWhatsappClient } from '@/lib/whatsapp/client';
-import { ehErroDoWhatsapp } from './campos';
+import { ehErroDoWhatsapp, emDolar, rotuloDoMotivo } from './campos';
 import { nome, useVersoesPrompt } from './useVersoesPrompt';
-
-const rotuloDoMotivo = (m: MotivoTransferenciaIa) =>
-  (motivoTransferenciaIaSchema.meta()?.labels as Record<string, string> | undefined)?.[m] ?? m;
 
 interface Rodada {
   cliente: string;
@@ -93,13 +88,7 @@ function Bastidores({ saida }: { saida: TestarIaResposta }) {
         <Text size="xs" c="dimmed">
           {saida.modelo} · {(saida.duracaoMs / 1000).toLocaleString('pt-BR')} s ·{' '}
           {(uso.tokensEntrada + uso.tokensSaida).toLocaleString('pt-BR')} tokens ·{' '}
-          {custoUsd === null
-            ? 'custo desconhecido para este modelo'
-            : custoUsd.toLocaleString('pt-BR', {
-                style: 'currency',
-                currency: 'USD',
-                minimumFractionDigits: 4,
-              })}
+          {emDolar(custoUsd)}
         </Text>
       </Stack>
     </Spoiler>
