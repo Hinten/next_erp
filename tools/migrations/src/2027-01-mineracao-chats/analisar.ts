@@ -78,7 +78,8 @@ export async function perguntar(
       if (err instanceof AiUnparseableAnswerError) {
         ilegiveis += 1;
         if (ilegiveis === 2) return null;
-      } else if (!transitorio(err) || tentativa === TENTATIVAS) throw err;
+        // `>=`: an unreadable answer on the last try would step over the ceiling.
+      } else if (!transitorio(err) || tentativa >= TENTATIVAS) throw err;
       else {
         // Spread out, or the calls in flight would all come back together.
         await esperar(esperaMs * 2 ** (tentativa - 1) * (1 + Math.random() / 2));
