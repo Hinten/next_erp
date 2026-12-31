@@ -229,6 +229,21 @@ describe('promises', () => {
     barra('Consigo um desconto!', { politicas: ['Não trabalhamos com descontos.'] });
   });
 
+  it('keeps the condition of a benefit', () => {
+    const politicas = ['Frete grátis acima de R$ 1.200,00.\nNo Pix, 5% de desconto.'];
+    barra('O frete é grátis.', { politicas });
+    barra('O frete é grátis acima de um certo valor.', { politicas });
+    passa('O frete é grátis em compras acima de R$ 1.200.', { politicas });
+    passa('Temos frete grátis! Vale para pedidos acima de 1200 reais.', { politicas });
+    passa('No Pix tem 5% de desconto.', { politicas });
+    barra('A troca é grátis.', { politicas: ['Troca grátis a partir de 3 peças.'] });
+    barra('Tem frete grátis.', { politicas: ['Compra mínima de R$ 90 para frete grátis.'] });
+    // Another approved text gives it with no condition.
+    passa('O frete é grátis.', { politicas: [...politicas, 'Hoje o frete é grátis.'] });
+    // A number that is not a condition.
+    passa('O frete é grátis.', { politicas: ['Frete grátis. Entregamos em 5 dias.'] });
+  });
+
   it('does not stretch a free exchange to the freight or to a gift', () => {
     const politicas = ['A primeira troca é gratuita.'];
     barra('O frete é grátis!', { politicas });
