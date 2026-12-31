@@ -94,9 +94,9 @@ inbound message → existing pipeline → control doc → queue processarTurnoIa
 
 **What we take from the MCP** (`apps/functions/src/mcp/`). Its tools cannot be called as they are: they run only for superusers, live in an app that `apps/whatsapp` cannot import, and `obter_produto` returns cost and supplier code. So the shared parts move to `packages/data/src/admin/catalogo`, and both sides use the same code:
 - identifier search (`catalogSearch.ts`): SKU, GTIN, name prefix, marketplace id. Its name search is case-sensitive and prefix-only, so "tem camiseta preta?" needs the text search added on top;
-- product family, size-chart and photo readers;
+- product family, description, kit weight and size-chart readers. The photo readers stay: they return a preview for the MCP's model to look at, while a photo sent to a customer only needs the file the product already names;
 - not its `Tool` format: that one runs inside a transaction and carries permissions. The attendant's tools use `ferramentaIa` (`packages/ai/src/admin/agente.ts`, step 3), which has the same description + Zod schema and builds the JSON Schema the same way;
-- the distributed limiter `consumeBudget` (`auth.ts`), for the per-customer limits;
+- the distributed limiter behind `consumeBudget` (`auth.ts`), as `consumirLimite`, for the per-customer limits;
 - the review rules in `review.ts` (compare with what the person saw, re-check at approval, conflict), for the pedido.
 
 Each AI tool has its own strict list of output fields, so a new catalogue field can never leak by default. The MCP keeps behaving exactly as today, pinned by its existing tests. Editing tools, internal notes, the best-seller ranking and cost simulations stay out of the AI's reach. `publicado` is not used as the "sellable" test: the schema warns against it, and it defaults to false.

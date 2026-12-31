@@ -3,6 +3,7 @@ import { getAuth } from 'firebase-admin/auth';
 import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import { Timestamp } from 'firebase-admin/firestore';
 import { PERM } from '@delfrance/auth';
+import { consumirLimite } from '@delfrance/data/admin';
 import { mcpRecords } from '@delfrance/data/admin/collections';
 import { readActiveSuperUser } from '@delfrance/data/admin/cargo-claims';
 import { isSuperUserBits } from '@delfrance/schemas';
@@ -97,9 +98,10 @@ export async function authorize(
 export async function consumeBudget(db: Firestore, person: Principal, cost: number) {
   const window = Math.floor(Date.now() / 60000);
   const ref = mcpRecords.credentials.docRef(db, {}, 'rate-' + digest(person.uid + ':' + window));
-  await db.runTransaction(async (tx) => {
-    const used = Number((await tx.get(ref)).get('used') ?? 0);
-    if (used + cost > 120) throw new McpError('Limite de chamadas por minuto atingido.');
-    tx.set(ref, { used: used + cost, expiraEm: expiry((window + 2) * 60000) });
+  const allowed = await consumirLimite(db, ref, {
+    custo: cost,
+    maximo: 120,
+    expiraEm: expiry((window + 2) * 60000),
   });
+  if (!allowed) throw new McpError('Limite de chamadas por minuto atingido.');
 }

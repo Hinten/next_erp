@@ -6,11 +6,11 @@ import {
   refMatchesIntegracao,
 } from '@delfrance/schemas';
 import { mlPreflightResult, mlDocumentId } from '@delfrance/schemas/mercado-livre';
+import { lerTabelaDeMedidas } from '@delfrance/data/admin/catalogo';
 import {
   integracaoCollection,
   produtoCollection,
   produtoMercadoLivreLinkCollection,
-  tabelaDeMedidasCollection,
 } from '@delfrance/data/admin/collections';
 import { contaRefForms } from '@delfrance/data/admin/produtos';
 import { FieldPath, type Firestore } from 'firebase-admin/firestore';
@@ -120,16 +120,8 @@ export async function listedInAccount(db: Firestore, produtoId: string, integrac
   return !rows.empty;
 }
 
-/** A size chart as the ERP stores it, for every account and channel. */
-export async function readStoredTable(ctx: ToolContext, tabMediId: string) {
-  const ref = tabelaDeMedidasCollection.docRef(ctx.db, {}, mlDocumentId.parse(tabMediId));
-  const snap = await ctx.tx.get(ref);
-  if (!snap.exists) throw new McpError('Tabela de medidas não encontrada.');
-  return { tabela: tabelaDeMedidasCollection.parseRead(snap.data(), ref.path), ref };
-}
-
 export async function readTable(ctx: ToolContext, tabMediId: string, integracaoId: string) {
-  const { tabela, ref } = await readStoredTable(ctx, tabMediId);
+  const { tabela, ref } = await lerTabelaDeMedidas(ctx, tabMediId);
   const parsed = mlSizeChartsForContaSchema.safeParse(
     tabela.tabelasDeMedidasMercadoLivre?.[integracaoId] ?? {},
   );

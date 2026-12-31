@@ -2,6 +2,7 @@ import { FieldPath, type DocumentReference, type Firestore } from 'firebase-admi
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
+import { lerTabelaDeMedidas } from '@delfrance/data/admin/catalogo';
 import {
   grupoDeVariacoesCollection,
   mlChartSyncCollection,
@@ -39,7 +40,6 @@ import {
   listingAccounts,
   parentAndChildren,
   productFamily,
-  readStoredTable,
   readTable,
   verifiedAccount,
 } from './mlCommon';
@@ -584,7 +584,7 @@ async function tableWithoutAccount(
     throw new McpError(
       'chartIndex é a posição da guia dentro de uma conta. Informe também integracaoId, ou omita os dois para usar a tabela inteira.',
     );
-  const { tabela } = await readStoredTable(ctx, r.tabMediId);
+  const { tabela } = await lerTabelaDeMedidas(ctx, r.tabMediId);
   const coverage = storedCoverage(tabela.tabelasDeMedidasMercadoLivre, members);
   for (const id of new Set(coverage.guias.map((g) => g.integracaoId)))
     if (await sendPending(ctx, r.tabMediId, id))
@@ -885,7 +885,7 @@ export const chartTools: Record<string, Tool> = {
       if (!!tabMediId === !!chartId)
         throw new McpError('Informe um identificador do ERP ou do Mercado Livre.');
       if (tabMediId && !integracaoId) {
-        const { tabela } = await readStoredTable(ctx, tabMediId);
+        const { tabela } = await lerTabelaDeMedidas(ctx, tabMediId);
         const { contas, ilegiveis } = storedGuides(tabela.tabelasDeMedidasMercadoLivre);
         return {
           preview: {
