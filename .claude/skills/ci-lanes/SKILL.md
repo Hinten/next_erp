@@ -423,7 +423,7 @@ Prettier-formatted and its indentation is not machine-guaranteed.
 
 Everything above is about a PR. `main` is a separate question, and the answer is
 **not** "nothing" — it is `ci.yml`'s `push: branches: [master, main]` (full graph,
-unfiltered) plus the seven domain lanes' path-filtered `push:` nets. They work: on
+unfiltered) plus the eight domain lanes' path-filtered `push:` nets. They work: on
 2026-08-20 `ci.yml` caught the #1109/#1114 merge-skew break four minutes after the
 merge — run `32373838109`, `Lint`, 13:21 UTC.
 
@@ -434,7 +434,7 @@ reported `skipped`. The break was rediscovered 51 minutes later by #1158, a PR
 that had touched nothing related — and #1158's author had no way to know the
 failing check was not theirs.
 
-`main-red-alert.yml` is that audience. `workflow_run` on the eight trunk-verifying
+`main-red-alert.yml` is that audience. `workflow_run` on the nine trunk-verifying
 workflows → one standing issue per workflow, labelled `main-red`, commented on for
 each new failure and closed on the next green run of the same workflow. Three
 things about it are load-bearing:
@@ -457,7 +457,7 @@ things about it are load-bearing:
   input so it can be rehearsed against a real past run afterwards.
 
 What it does **not** cover: `ci.yml` excludes eight workspaces from `turbo run test`
-and the seven domain lanes' `push:` triggers are path-filtered, so a merge-skew break
+and the eight domain lanes' `push:` triggers are path-filtered, so a merge-skew break
 inside a lane-owned suite still runs nowhere on `main`. Same mechanism as #1167, one
 surface further in.
 
