@@ -16,6 +16,18 @@ function renderField(over: Partial<EhKitFieldProps> = {}) {
   return { onChange };
 }
 
+describe('EhKitField — a refused save', () => {
+  it('shows the reason under the switch', () => {
+    renderField({ error: 'Esta variação pertence a um kit; ela também precisa ser um kit.' });
+    expect(screen.getByText(/também precisa ser um kit/)).toBeTruthy();
+  });
+
+  it('shows nothing extra when the save was not refused', () => {
+    renderField();
+    expect(screen.queryByText(/também precisa ser um kit/)).toBeNull();
+  });
+});
+
 describe('EhKitField (#246 kit promotion warning)', () => {
   it('promotes directly when the produto is not referenced by other kits', () => {
     const { onChange } = renderField({ referencedByKits: [] });
