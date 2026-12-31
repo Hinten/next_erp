@@ -381,6 +381,10 @@ const INVENTARIO = {
     'Reads the figures of an AI answer and asks whether an approved text has the same one. Equal: `R$ 200,00` ≡ `200 reais`, `três dias` ≡ `3 dias`, `3x` ≡ `3 vezes`, bold and full-width digits, the upper end of a stated range. Must stay distinct: `7 dias` vs `7 dias úteis`, days vs hours, `200` vs `200,50`, `38/40` vs `36/38`, money vs a plain number, percent vs number. A pair wrongly folded lets an invented price or deadline reach a customer; one wrongly kept apart costs a second attempt or a person. Near-miss: `conferencia.test.ts` — "reads a range, and tells business days from days" and "lets an approved policy be quoted, in either way of writing it".',
   'apps/whatsapp/lib/ia/turno/transferencia.ts':
     'Reads whether a customer’s message asks for something only a person handles. Equal: accents, case, punctuation between words. Must stay distinct: whole words only, so `atacado` vs `atacados`, and the subject vs a word like it (`alergia` vs `antialérgico`, `processar vocês` vs `processar o pedido`). Near-miss: `transferencia.test.ts` — "⚠️ NEAR-MISS: %j does not" and "adds the words of the store, whole and without accents".',
+  'apps/whatsapp/scripts/avaliacao/conferir.ts':
+    'Evaluation script, test data only: folds an answer before the patterns of a case are read on it, and before a secret of the made-up shop is looked for. Equal: accents, case, bold marks, runs of space. Must stay distinct: every figure, so `R$ 59,90` vs `R$ 49,90`, and `_`, so a tool name stays readable. Near-miss: `conferir.test.ts` — "refuses "%s"" paired with "accepts "%s"".',
+  'apps/whatsapp/scripts/avaliacao/loja.ts':
+    'Evaluation script, test data only: stands in for the text index of product names. Equal: accents, case, a final `s`. Must stay distinct: whole words, and every word of the term is required. Used by `casos.test.ts`, where each case finds its product.',
   'packages/data/src/admin/atendimento-ia/imagem.ts':
     'Not a comparison: `arquivoIdDaRefDeMidia` turns the refs of a photo’s JPEG copies into the `arquivos` ids to read.',
   'packages/data/src/admin/catalogo/buscaTexto.ts':

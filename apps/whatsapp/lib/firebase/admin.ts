@@ -4,6 +4,7 @@ import { type App, cert, getApps, initializeApp } from 'firebase-admin/app';
 import { type Auth, getAuth } from 'firebase-admin/auth';
 import { type Firestore, getFirestore } from 'firebase-admin/firestore';
 import { type Storage, getStorage } from 'firebase-admin/storage';
+import { ProjetoDaCredencialError, motivoParaRecusarProjeto } from '@delfrance/data/admin/cli';
 
 let app: App | undefined;
 
@@ -153,6 +154,22 @@ export function getAdminAuth(): Auth {
 export function getAdminFirestore(): Firestore {
   const databaseId = process.env.FIREBASE_DATABASE_ID ?? 'default';
   return getFirestore(getAdminApp(), databaseId);
+}
+
+/**
+ * For the scripts a person runs (`scripts/`): the default app's handle, refused unless the
+ * service account itself belongs to `projectId`.
+ */
+export function getAdminFirestoreDoProjeto(projectId: string): Firestore {
+  const existing = app ?? getApps()[0];
+  const motivo = motivoParaRecusarProjeto(
+    projectId,
+    loadServiceAccount(),
+    existing?.options.projectId ?? null,
+  );
+  if (motivo != null) throw new ProjetoDaCredencialError(motivo);
+  process.env.FIREBASE_PROJECT_ID = projectId;
+  return getAdminFirestore();
 }
 
 /**

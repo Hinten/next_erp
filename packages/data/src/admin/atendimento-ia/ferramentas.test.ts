@@ -6,7 +6,7 @@ import {
   RecusaAtendenteError,
   type ContextoAtendente,
 } from '.';
-import { banco, type Doc } from './bancoDeTeste';
+import { banco, type Doc } from '../../testing/bancoDeTeste';
 
 const COR = 'documents/grupoDeVariacoes/cor/variacoes/';
 const TAM = 'documents/grupoDeVariacoes/tam/variacoes/';

@@ -1,6 +1,6 @@
 /**
  * Test-only primitives shared across workspaces — imported by `*.test.ts`
- * files, never by shipped code.
+ * files and by the evaluation script of `apps/whatsapp`, never by shipped code.
  *
  * It sits in `src/` rather than in a `test/` folder because four different
  * workspaces import it (`packages/ui`, `apps/web`, `apps/whatsapp`,
@@ -28,3 +28,4 @@ export {
   type OccWriteKind,
 } from './occTransaction';
 export { MemoryFirestore } from './memoryFirestore';
+export { banco, type Doc } from './bancoDeTeste';

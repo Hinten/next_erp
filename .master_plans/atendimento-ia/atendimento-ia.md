@@ -238,7 +238,7 @@ The repository is public: real chats, playbooks and prompts stay in Firestore or
 | 5a | Settings page: Geral, Instruções with versions, Políticas, Limites | `apps/web` `/configuracoes/ia/atendimento`, `apps/whatsapp` routes | |
 | 5b | One checked answer (`gerarTurno`), Testar tab, "Importar análise" | same, `apps/whatsapp/lib/ia/turno` | |
 | 6 | Session start, turn queue, audio, sweep, **shadow mode**, "AI vs human" review list (only shadow mode has turns to compare) | `apps/whatsapp/{lib,functions}`, `apps/web` | |
-| 7 | Evaluation runner and synthetic cases | `apps/whatsapp/scripts` | |
+| 7 | Evaluation runner and synthetic cases; the openings of old chats kept as the test set, for a person to read | `apps/whatsapp/scripts` | |
 | 8 | Suggestion card, queue tab, sound in the app shell, takeover stamps (the template route included), aviso when overdue. A message sent from a suggestion carries the turn id in its own field, not `autorIa` | `apps/web`, `apps/whatsapp` | |
 | 9 | Internal service route for quoting; freight tool | `apps/melhor-envio`, step 4 module | |
 | 10a | Server adapter for the pedido port; `criar_pedido` and `alterar_pedido` | `packages/data/src/pedido`, `packages/schemas` | |

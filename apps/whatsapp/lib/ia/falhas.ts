@@ -15,6 +15,10 @@ export function falhaDoProvedor(
     return new ConfigIaRecusadaError(
       `O Google recusou o pedido (erro ${err.status}). Confira o modelo, o raciocínio e o tamanho da resposta.`,
     );
+  if (err instanceof VertexApiError && (err.status === 401 || err.status === 403))
+    return new ConfigIaRecusadaError(
+      `O Google negou o acesso (erro ${err.status}). Confira se a API Vertex AI está ativa e se a conta de serviço pode usá-la.`,
+    );
   if (err instanceof VertexApiError)
     return new IaIndisponivelError(`O Google não respondeu (erro ${err.status}). Tente de novo.`);
   // What `fetch` throws when the connection drops. A bug of ours has no cause.

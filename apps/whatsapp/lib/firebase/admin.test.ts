@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { firebaseConfigValue, resolveProjectId, resolveStorageBucketName } from './admin';
+import {
+  firebaseConfigValue,
+  getAdminFirestoreDoProjeto,
+  resolveProjectId,
+  resolveStorageBucketName,
+} from './admin';
 
 /**
  * The project id must resolve WITHOUT per-backend config on App Hosting /
@@ -217,5 +222,23 @@ describe('firebaseConfigValue', () => {
     // escape rather than be swallowed as "absent".
     vi.stubEnv('FIREBASE_CONFIG', 'null');
     expect(() => firebaseConfigValue('projectId')).toThrow(TypeError);
+  });
+});
+
+describe('getAdminFirestoreDoProjeto', () => {
+  beforeEach(() => {
+    for (const v of ['FIREBASE_SERVICE_ACCOUNT_PATH', 'FIREBASE_PROJECT_ID']) vi.stubEnv(v, '');
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    ['', /credenciais padrão/],
+    [JSON.stringify({ project_id: 'outro' }), /outro/],
+  ])('refuses the service account "%s" for another project', (conta, motivo) => {
+    vi.stubEnv('FIREBASE_SERVICE_ACCOUNT', conta);
+    expect(() => getAdminFirestoreDoProjeto('alvo')).toThrow(motivo);
+    expect(process.env.FIREBASE_PROJECT_ID).toBe('');
   });
 });

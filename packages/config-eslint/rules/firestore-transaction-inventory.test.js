@@ -297,7 +297,7 @@ const INVENTARIO = {
     'A — `lerCatalogo`, a read-only transaction: the attendant’s tools read one consistent moment of the catalogue and write nothing.',
   'packages/data/src/admin/atendimento-ia/clientes.ts':
     'A — `confirmar_cliente` re-reads the conversa, the session and every candidate inside each attempt, compares there, and writes the failure count and the confirmed ids from that same read. `buscar_cliente` is a read-only transaction. What the customer wrote is an input, not stored state. Tests: clientes.test.ts.',
-  'packages/data/src/admin/atendimento-ia/bancoDeTeste.ts':
+  'packages/data/src/testing/bancoDeTeste.ts':
     'Test double only: runs the callback once against an in-memory map.',
   'packages/data/src/admin/limite.ts':
     'A — a rate window (the MCP’s per-UID one) is incremented only from the transaction snapshot.',
