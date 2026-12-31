@@ -318,6 +318,31 @@ describe('detalhar_produto', () => {
     expect(ctx.memoria.imagem).toBeNull();
   });
 
+  it('answers about the other variations when the options of one are broken', async () => {
+    const docs = catalogo();
+    docs['produtos/cam-p']!.variacoesUid = { 0: `${TAM}p` };
+    docs['produtos/cam-m']!.variacoesUid = [`${COR}preta`, null, 7, `${TAM}m`];
+    const { usar } = montar(docs);
+    for (const produtoId of ['cam', 'cam-p', 'cam-m']) {
+      const r = await usar('detalhar_produto', { produtoId, enviarFoto: true });
+      expect(r.variacoes).toMatchObject([
+        { produtoId: 'cam-p', nome: 'Camiseta básica preta P' },
+        { produtoId: 'cam-m', nome: expect.stringContaining('Preta') },
+      ]);
+    }
+  });
+
+  it('gives the measures of the other sizes when the options of one are broken', async () => {
+    const docs = catalogo();
+    const certas = await montar(docs).usar('consultar_medidas', { produtoId: 'cam' });
+    docs['produtos/cam-m']!.variacoesUid = 'M';
+    const [tabela] = certas.tabelas as { linhas: unknown[] }[];
+    expect(await montar(docs).usar('consultar_medidas', { produtoId: 'cam' })).toEqual({
+      ...certas,
+      tabelas: [{ ...tabela, linhas: tabela!.linhas.slice(0, 1) }],
+    });
+  });
+
   it('never sends the photo of another colour', async () => {
     const pedir = async (extra: Doc[]) => {
       const docs = catalogo();

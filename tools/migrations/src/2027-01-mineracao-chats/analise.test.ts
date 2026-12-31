@@ -307,6 +307,16 @@ describe('perguntar', () => {
     expect(negado.chamadas()).toBe(1);
   });
 
+  it('an unreadable answer on the last try does not open the door to retry for ever', async () => {
+    const s = sequencia(
+      ...Array.from({ length: 6 }, () => api(429)),
+      new AiUnparseableAnswerError('<html>'),
+      ...Array.from({ length: 20 }, () => api(429)),
+    );
+    await expect(perguntar(s.gerar, 'm', pedido, 0)).rejects.toBeInstanceOf(VertexApiError);
+    expect(s.chamadas()).toBe(8);
+  });
+
   it('an unreadable answer twice is null, not a crash', async () => {
     const ruim = new AiUnparseableAnswerError('<html>');
     const s = sequencia(ruim, ruim, { ok: 1 });
