@@ -1,5 +1,7 @@
-import type { ContextoAtendente, FerramentaAtendente } from './contexto';
+import { buscarCliente, confirmarCliente } from './clientes';
+import type { ContextoAtendente, ContextoDoCliente, FerramentaAtendente } from './contexto';
 import { consultarMedidas } from './medidas';
+import { buscarPedidos } from './pedidos';
 import { consultarPolitica } from './politicas';
 import { buscarProdutos, detalharProduto } from './produtos';
 
@@ -7,6 +9,7 @@ export {
   novaMemoriaDoTurno,
   RecusaAtendenteError,
   type ContextoAtendente,
+  type ContextoDoCliente,
   type FerramentaAtendente,
   type MemoriaDoTurno,
 } from './contexto';
@@ -21,3 +24,12 @@ export function ferramentasDeCatalogo(ctx: ContextoAtendente): Record<string, Fe
     ...(politica ? { consultar_politica: politica } : {}),
   };
 }
+
+/** The tools about one customer: find, confirm, and only then show their orders. */
+export const ferramentasDoCliente = (
+  ctx: ContextoDoCliente,
+): Record<string, FerramentaAtendente> => ({
+  buscar_cliente: buscarCliente(ctx),
+  confirmar_cliente: confirmarCliente(ctx),
+  buscar_pedidos: buscarPedidos(ctx),
+});

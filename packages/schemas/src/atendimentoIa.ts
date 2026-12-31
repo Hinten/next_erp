@@ -60,6 +60,7 @@ export const motivoTransferenciaIaSchema = z
     'limiteAtingido',
     'atendenteRecente',
     'clienteTrocado',
+    'clienteNaoConfirmado',
   ])
   .meta({
     labels: {
@@ -76,6 +77,7 @@ export const motivoTransferenciaIaSchema = z
       limiteAtingido: 'Limite de uso atingido',
       atendenteRecente: 'Um atendente falou há pouco',
       clienteTrocado: 'O cliente da conversa foi trocado',
+      clienteNaoConfirmado: 'Não foi possível confirmar quem é o cliente',
     },
   });
 export type MotivoTransferenciaIa = z.infer<typeof motivoTransferenciaIaSchema>;
@@ -95,6 +97,7 @@ export const MOTIVO_TRANSFERENCIA_IA = {
   limiteAtingido: 'limiteAtingido',
   atendenteRecente: 'atendenteRecente',
   clienteTrocado: 'clienteTrocado',
+  clienteNaoConfirmado: 'clienteNaoConfirmado',
 } as const satisfies Record<string, MotivoTransferenciaIa>;
 
 /**

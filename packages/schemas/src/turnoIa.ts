@@ -128,6 +128,20 @@ export const controleIaSchema = z.object({
    * sweep reads this and calls a person for whatever is overdue.
    */
   prazoTurno: millisSinceEpoch().nullable().default(null),
+  /**
+   * Who the customer proved to be (`confirmar_cliente`). Here, so that a new session
+   * starts with nobody confirmed. Nothing about it is written on a cliente or a conversa.
+   */
+  confirmacao: z
+    .object({
+      /** The conversa's cliente at that moment: "Trocar cliente" undoes the confirmation. */
+      clienteDaConversaId: z.string().min(1).nullable(),
+      /** More than one when a person has duplicated records and proved each of them. */
+      clienteIds: z.array(z.string().min(1)),
+      falhas: z.number().int().nonnegative(),
+    })
+    .nullable()
+    .default(null),
   /** Who is generating, and until when nobody else may. */
   lease: z
     .object({ id: z.string().min(1), ate: millisSinceEpoch() })

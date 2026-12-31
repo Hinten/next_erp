@@ -10,7 +10,12 @@
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import type { z } from 'zod';
-import type { PoliticaAtendimentoIa, TabelaParaCliente } from '@delfrance/schemas';
+import type {
+  MotivoTransferenciaIa,
+  PoliticaAtendimentoIa,
+  TabelaParaCliente,
+} from '@delfrance/schemas';
+import type { PedidoParaCliente } from './pedidos';
 import type { buscarFamiliasPorTexto, LeituraCatalogo } from '../catalogo';
 
 /** A no the model may read and act on. Anything else thrown ends the turn. */
@@ -31,12 +36,21 @@ export interface MemoriaDoTurno {
   medidas: Map<string, TabelaParaCliente[]>;
   /** The one picture that goes with the answer: the first one found. */
   imagem: { arquivoId: string; url: string } | null;
+  /** The orders shown, by pedido id: their numbers and dates may be in the answer. */
+  pedidos: Map<string, PedidoParaCliente>;
+  /** Set by code when a person must continue, whatever the model answers. */
+  transferencia: MotivoTransferenciaIa | null;
+  /** A turn compares the customer's data once, so the model cannot try combinations. */
+  conferiuCliente: boolean;
 }
 
 export const novaMemoriaDoTurno = (): MemoriaDoTurno => ({
   produtos: new Map(),
   medidas: new Map(),
   imagem: null,
+  pedidos: new Map(),
+  transferencia: null,
+  conferiuCliente: false,
 });
 
 /** From the account and the settings, never from the model. */
@@ -50,6 +64,23 @@ export interface ContextoAtendente {
   memoria: MemoriaDoTurno;
   /** Replaced in tests: the emulator has no text search. */
   buscarTexto?: typeof buscarFamiliasPorTexto;
+}
+
+/** What the tools about the customer need. */
+export interface ContextoDoCliente {
+  db: Firestore;
+  conversaId: string;
+  sessaoId: string;
+  /** The number the customer is writing from. */
+  telefone: string | null;
+  /**
+   * What the customer wrote in THIS session, as it arrived. A fact counts only when it is
+   * here: older messages of the same number may be of whoever had it before.
+   */
+  textosDoCliente: readonly string[];
+  /** Now, in ms. */
+  agora: number;
+  memoria: MemoriaDoTurno;
 }
 
 export interface FerramentaAtendente<S extends z.ZodObject = z.ZodObject> {
