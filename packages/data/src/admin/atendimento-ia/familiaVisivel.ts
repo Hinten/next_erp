@@ -23,10 +23,18 @@ const temNome = (item: Item) => typeof item.data.nome === 'string' && item.data.
 /** The flag is the parent's, so a variation alone cannot answer it. */
 export const mostravel = (pai: Item) => !pai.data.paiId && !pai.data.ocultarDaIa && temNome(pai);
 
+/** The options may be broken too, and one bad variation must not take the others with it. */
+function comOpcoesLegiveis(item: Item): Item {
+  const lidas: unknown = item.data.variacoesUid;
+  const variacoesUid = Array.isArray(lidas) ? lidas.filter((v) => typeof v === 'string') : null;
+  return { ...item, data: { ...item.data, variacoesUid } };
+}
+
 /** Null when the family is too big to read, or its records contradict each other. */
 async function lerFamilia(ctx: LeituraCatalogo, pai: Item): Promise<Family | null> {
   try {
-    const familia = montarFamilia(pai, await readChildren(ctx, pai.id));
+    const filhos = await readChildren(ctx, pai.id);
+    const familia = montarFamilia(comOpcoesLegiveis(pai), filhos.map(comOpcoesLegiveis));
     return familia.forma === FORMA_RAIZ_ERP.formaIlegivel ? null : familia;
   } catch (err) {
     if (err instanceof CatalogoError) return null;
@@ -71,7 +79,7 @@ export async function familiaVisivel(
   if (!familia) throw new RecusaAtendenteError(NAO_ENCONTRADO);
   return {
     ...familia,
-    pedido: familia.children.find((c) => c.id === pedido.id) ?? pai,
+    pedido: familia.children.find((c) => c.id === pedido.id) ?? familia.parent,
     variacoes: familia.implicit ? [] : familia.children,
   };
 }

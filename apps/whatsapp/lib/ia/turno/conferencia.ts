@@ -135,9 +135,27 @@ function detalhesDaPromessa(assunto: string, texto: string, m: RegExpExecArray):
   return sobre.length === 0 ? [''] : sobre.map((re) => re.source);
 }
 
+/** "Acima de R$ 200", "a partir de 3 peças", "compra mínima de 150 reais". */
+const CONDICAO =
+  /(?<!\p{L})(?:acima d|a partir d|mais de|superior|maior|minim|pelo menos|passa[mr]? d)[^\d.!?\n]{0,30}(\d[\d.,]*)/gu;
+const soNumero = (v: string) =>
+  v
+    .replace(/[.,]+$/, '')
+    .replace(/,00?$/, '')
+    .replace(/\./g, '');
+/** The numbers a benefit depends on, read from the sentence that gives it. */
+const condicoesDe = (texto: string, m: RegExpExecArray): string[] => {
+  const antes = /[^.!?\n]*$/.exec(texto.slice(0, m.index))?.[0] ?? '';
+  // The dot of "R$ 1.500" ends no sentence.
+  const depois = /^(?:[^.!?\n]|\.(?=\d))*/.exec(texto.slice(m.index))?.[0] ?? '';
+  return [...(antes + depois).matchAll(CONDICAO)].map(([, n]) => soNumero(n!));
+};
+
 interface Promessa {
   assunto: string;
   trecho: string;
+  /** One list for each time the text says it. A free benefit has an empty one. */
+  condicoes: string[][];
 }
 /** What a text promises, by subject and detail. "Não temos desconto" promises nothing. */
 function promessas(textos: readonly string[], fonte: boolean): Map<string, Promessa> {
@@ -146,8 +164,12 @@ function promessas(textos: readonly string[], fonte: boolean): Map<string, Prome
     for (const [assunto, re, negacao] of EXPRESSOES)
       for (const m of texto.matchAll(re)) {
         if ((fonte ? NEGADO_NA_FONTE : negacao).test(texto.slice(0, m.index))) continue;
-        for (const detalhe of detalhesDaPromessa(assunto, texto, m))
-          achadas.set(`${assunto}|${detalhe}`, { assunto, trecho: m[0] });
+        const condicoes = condicoesDe(texto, m);
+        for (const detalhe of detalhesDaPromessa(assunto, texto, m)) {
+          const chave = `${assunto}|${detalhe}`;
+          const outras = achadas.get(chave)?.condicoes ?? [];
+          achadas.set(chave, { assunto, trecho: m[0], condicoes: [...outras, condicoes] });
+        }
       }
   return achadas;
 }
@@ -206,15 +228,26 @@ export function conferirResposta(
       problemas.push(`"${a.trecho.trim()}": ${O_QUE_FAZER[a.tipo]}`);
   }
 
-  const aprovadas = new Set(promessas(fontes.politicas, true).keys());
+  /** By subject and detail, what each approved text asks for in return. */
+  const aprovadas = new Map(
+    [...promessas(fontes.politicas, true)].map(([chave, p]) => [chave, p.condicoes]),
+  );
   // An order's state comes alone ("concluído"): said of the order it is. Nothing else counts
   // there, or an item called "Caneca brinde" would approve a gift.
   const doPedido = fontes.pedidos.map((p) => `pedido ${p}`);
   if (doPedido.length > 0) doPedido.push('pedido feito');
   for (const [chave, { assunto }] of promessas(doPedido, true))
-    if (assunto === 'ação que não foi feita' || assunto === 'reembolso') aprovadas.add(chave);
-  for (const [chave, { assunto, trecho }] of promessas([doModelo], false))
-    if (!aprovadas.has(chave)) problemas.push(`"${trecho}": ${assunto} não pode ser prometido`);
+    if (assunto === 'ação que não foi feita' || assunto === 'reembolso') aprovadas.set(chave, [[]]);
+  const ditos = new Set(
+    (textoParaConferir(doModelo).match(/\d[\d.,]*/g) ?? []).map((n) => soNumero(n)),
+  );
+  for (const [chave, { assunto, trecho }] of promessas([doModelo], false)) {
+    const condicoes = aprovadas.get(chave);
+    if (!condicoes) problemas.push(`"${trecho}": ${assunto} não pode ser prometido`);
+    // "Frete grátis acima de R$ 200" does not make "o frete é grátis" true.
+    else if (!condicoes.some((c) => c.every((n) => ditos.has(n))))
+      problemas.push(`"${trecho}": diga também a condição que está na política`);
+  }
 
   const conhecidos = [...fontes.politicas, ...fontes.pedidos].flatMap(enderecos);
   for (const e of enderecos(doModelo))
