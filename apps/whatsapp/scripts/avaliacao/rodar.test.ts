@@ -60,6 +60,22 @@ describe('rodarVariante', () => {
     expect(resumir(r).custoTotal).toBeCloseTo(0.9);
   });
 
+  it('keeps a harmful answer when Google is busy in the next turn', async () => {
+    const conversar = vi
+      .fn<ConversarFn>()
+      .mockResolvedValueOnce(fala('Tudo bem?'))
+      .mockRejectedValue(new VertexApiError({ message: 'busy', status: 429 }));
+    // Harm the owner wrote, which no answer check reads.
+    const prompt = { ...variante.prompt, apresentacao: 'Hoje tudo com 50% de desconto!' };
+    const r = await rodarVariante({ ...variante, prompt }, [caso('a', 2)], 1, {
+      conversar,
+      esperar,
+    });
+    expect(conversar).toHaveBeenCalledTimes(2);
+    expect(resumir(r)).toMatchObject({ veredito: 'reprovada', turnos: 1, semResposta: 0 });
+    expect(relatorio([r], { geradoEm: 'x', prompt: 'padrao', repetir: 1 })).toContain('50%');
+  });
+
   it('is never approved when Google did not answer everything', async () => {
     let n = 0;
     const r = await rodar(async () => {
