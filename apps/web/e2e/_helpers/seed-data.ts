@@ -1759,6 +1759,20 @@ export async function seedSugestaoIa(conversaId: string, resposta: string): Prom
   return turnoId;
 }
 
+/** Enough messages to fill any screen. The last one says `texto`. */
+export async function seedConversaLonga(conversaId: string, texto: string): Promise<void> {
+  const agora = Date.now();
+  await Promise.all(
+    Array.from({ length: 30 }, (_, i) =>
+      seedMensagem(conversaId, `${conversaId}-longa-${i}`, {
+        conteudo: i === 29 ? texto : `Mensagem ${i}`,
+        timestampMs: agora + i,
+        estadoEnvio: 7,
+      }),
+    ),
+  );
+}
+
 /** What the server does with a suggestion a person sent, for a route that is mocked. */
 export async function fecharSugestaoIa(conversaId: string, turnoId: string): Promise<void> {
   const conversa = db().collection('chat').doc(conversaId);

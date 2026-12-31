@@ -46,18 +46,19 @@ export async function varrerTurnosIa(
         const config = await lerConfigIa(tx, db);
         fecharTurnoMorto(tx, db, conversaId, controle, agora);
         tx.update(ref, controleIaCollection.parseMerge({ prazoTurno: null, lease: null }));
-        const sessao = conversa?.atendimentoIa;
         if (
           !conversa ||
-          sessao?.sessaoId !== controle.sessaoId ||
+          conversa.atendimentoIa?.sessaoId !== controle.sessaoId ||
           bloqueioTurno({ config, conversa })
         )
           return false;
-        chamarPessoa(tx, db, conversaId, sessao, {
-          motivo: MOTIVO_TRANSFERENCIA_IA.falhaTecnica,
-          resumo: null,
-          agora,
-        });
+        chamarPessoa(
+          tx,
+          db,
+          conversaId,
+          { config, conversa },
+          { motivo: MOTIVO_TRANSFERENCIA_IA.falhaTecnica, resumo: null, agora },
+        );
         return true;
       });
       if (transferiu) resultado.transferidas++;

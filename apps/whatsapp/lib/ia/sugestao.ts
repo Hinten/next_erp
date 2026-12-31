@@ -9,6 +9,7 @@ import {
 import {
   bloqueioSugestao,
   CODIGO_SUGESTAO_MENSAGEM_NOVA,
+  comEsperaDePessoa,
   ESTADO_CONVERSA,
   ESTADO_ENVIO,
   ESTADO_TURNO_IA,
@@ -53,8 +54,8 @@ export async function lerSugestaoAberta(
 
 /**
  * A person's own message is leaving for the customer: the suggestion, the turn that is
- * running and the wait are over. Asked in the claim that sends it, so a message that never
- * leaves closes nothing. The result writes, after every read; null when there is nothing.
+ * running and the wait are over. Asked in the claim that sends it. If WhatsApp then refuses
+ * it, `voltarAEsperar` brings the wait back. The result writes, after every read; null when there is nothing.
  *
  * Not in shadow mode, where the AI's answer is wanted for comparing.
  */
@@ -83,12 +84,11 @@ export async function prepararRespostaDePessoa(
     !mensagemDoOperador(mensagem)
   )
     return null;
-  // The customer wrote again before it left: that message still needs an answer.
-  if (escritaEm !== null && (conversa.whatsappDestino?.ultimaMensagemEm ?? 0) > escritaEm)
-    return null;
   const snap = await tx.get(controleIaRef(db, conversaId));
   const lido = snap.exists ? controleIaCollection.parseRead(snap.data()) : null;
   const controle = lido?.sessaoId === sessao.sessaoId ? lido : null;
+  // The customer wrote again before it left: that message still needs an answer.
+  if (escritaEm !== null && (controle?.contadaEm ?? 0) > escritaEm) return null;
   const fecharSugestao = controle && (await lerSugestaoAberta(tx, db, conversaId, controle));
   return () => {
     if (controle) {
@@ -117,6 +117,28 @@ function encerrarEspera(
     conversaCollection.docRef(db, {}, conversaId),
     conversaCollection.parseMerge({ atendimentoIa: { ...sessao, aguardandoPessoaDesde: null } }),
   );
+}
+
+/**
+ * A person's message will not reach the customer, so the customer waits again: the chat goes
+ * back to the queue and the bell. Writes, after every read.
+ */
+export function voltarAEsperar(
+  tx: Transaction,
+  db: Firestore,
+  conversaId: string,
+  conversa: Conversa,
+  mensagem: Mensagem,
+  agora = Date.now(),
+): void {
+  const sessao = conversa.atendimentoIa;
+  if (!sessao || sessao.aguardandoPessoaDesde !== null || !mensagemDoOperador(mensagem)) return;
+  const esperando = comEsperaDePessoa(sessao, agora);
+  if (esperando !== sessao)
+    tx.update(
+      conversaCollection.docRef(db, {}, conversaId),
+      conversaCollection.parseMerge({ atendimentoIa: esperando }),
+    );
 }
 
 /** A person sends the suggestion, with their own changes, or discards it. */
@@ -209,7 +231,9 @@ export async function responderSugestaoIa(
     mudarTurno(tx, db, conversaId, turnoId, { estado: ESTADO_TURNO_IA.publicado });
     mudarControle(tx, db, conversaId, { sugestaoId: null });
     // Otherwise the turn of the newer message is on its way, and the customer still waits.
-    if (!escreveuDepois) encerrarEspera(tx, db, conversaId, conversa.atendimentoIa!);
+    // With the AI turned off meanwhile there is none, and this answer is the last.
+    if (!escreveuDepois || controle.prazoTurno === null)
+      encerrarEspera(tx, db, conversaId, conversa.atendimentoIa!);
     return { ok: true };
   });
 }

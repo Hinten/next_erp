@@ -1256,10 +1256,10 @@ describe('dispatchOutbound — the AI attendant', () => {
   }
   const espera = (db: FakeDb) =>
     (db.docs(CHAT).get(CONV_ID)!.atendimentoIa as DocData).aguardandoPessoaDesde;
-  const enviar = async (db: FakeDb, extra: DocData) => {
+  const enviar = async (db: FakeDb, extra: DocData, client = fakeClient()) => {
     const doc = outboundDoc(extra);
     db.seed(MSG_COL, 'm1', doc);
-    return dispatchOutbound(asDb(db), CONV_ID, 'm1', doc as never, fakeDeps(fakeClient()));
+    return dispatchOutbound(asDb(db), CONV_ID, 'm1', doc as never, fakeDeps(client));
   };
 
   it('a message a person typed ends the wait in the claim that sends it', async () => {
@@ -1271,6 +1271,58 @@ describe('dispatchOutbound — the AI attendant', () => {
       seqAtendida: 2,
       prazoTurno: null,
     });
+  });
+
+  it.each([
+    ['a typed message', {}],
+    ['a sent suggestion', { sugestaoIa: { turnoId: 't1', editada: false } }],
+  ])('the customer waits again when WhatsApp refuses %s', async (_, extra) => {
+    const db = new FakeDb();
+    seedSugestao(db);
+    // Sending a suggestion ends the wait before the claim.
+    if ('sugestaoIa' in extra)
+      (db.docs(CHAT).get(CONV_ID)!.atendimentoIa as DocData).aguardandoPessoaDesde = null;
+    const sendText = vi.fn(async () => {
+      expect(espera(db)).toBeNull();
+      throw new WhatsAppHttpError('sendText', 400, 'expired token');
+    });
+    const { kind } = await enviar(db, { user_id: 'op1', ...extra }, fakeClient({ sendText }));
+    expect(kind).toBe('error');
+    expect(espera(db)).not.toBeNull();
+  });
+
+  it('nobody waits for an automatic message that failed, nor in shadow mode', async () => {
+    const falha = () =>
+      fakeClient({
+        sendText: vi.fn(async () => {
+          throw new WhatsAppHttpError('sendText', 400, 'no');
+        }),
+      });
+    for (const [modo, user_id] of [
+      ['sugestao', null],
+      ['sombra', 'op1'],
+    ]) {
+      const db = new FakeDb();
+      seedSugestao(db);
+      Object.assign(db.docs(CHAT).get(CONV_ID)!.atendimentoIa as DocData, {
+        modo,
+        aguardandoPessoaDesde: null,
+      });
+      expect((await enviar(db, { user_id }, falha())).kind).toBe('error');
+      expect(espera(db)).toBeNull();
+    }
+  });
+
+  it('a suggestion refused before the claim puts the customer back in the queue', async () => {
+    const db = new FakeDb();
+    seedSugestao(db);
+    (db.docs(CHAT).get(CONV_ID)!.atendimentoIa as DocData).aguardandoPessoaDesde = null;
+    await enviar(db, {
+      user_id: 'op1',
+      sugestaoIa: { turnoId: 't1', editada: false },
+      whatsappDestino: { ...DESTINO, valor: '5511000000001' },
+    });
+    expect(espera(db)).not.toBeNull();
   });
 
   it('one that does not leave ends nothing', async () => {

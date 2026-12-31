@@ -29,17 +29,34 @@ function useDonoDoSom() {
     }
     const desistir = new AbortController();
     let soltar = () => {};
-    navigator.locks
-      .request(TRAVA, { signal: desistir.signal }, () => {
-        dono.current = true;
-        return new Promise<void>((resolve) => {
-          soltar = resolve;
+    const pedir = () => {
+      navigator.locks
+        .request(TRAVA, { signal: desistir.signal }, () => {
+          dono.current = true;
+          return new Promise<void>((resolve) => {
+            soltar = resolve;
+          });
+        })
+        .catch((err: unknown) => {
+          // Left before its turn came.
+          if (!(err instanceof DOMException)) throw err;
         });
-      })
-      .catch((err: unknown) => {
-        // Left before its turn came.
-        if (!(err instanceof DOMException)) throw err;
-      });
+    };
+    // ⚠️ Only a tab somebody clicked may play. One in the background would take the turn and
+    // stay silent, and so would every other.
+    const { signal } = desistir;
+    const clicou = new AbortController();
+    if (navigator.userActivation?.hasBeenActive) pedir();
+    else
+      for (const evento of ['pointerdown', 'keydown'])
+        window.addEventListener(
+          evento,
+          () => {
+            clicou.abort();
+            pedir();
+          },
+          { signal: AbortSignal.any([signal, clicou.signal]) },
+        );
     return () => {
       dono.current = false;
       desistir.abort();
@@ -66,6 +83,7 @@ export function AlertaFilaIa() {
             conversaConstraintSpecs({
               tab: 'ia',
               ordem: DEFAULT_ORDEM.ia,
+              esperaMaisNovaPrimeiro: true,
               limit: MAX_NA_FILA,
             }).map(specToConstraint),
           )
@@ -75,17 +93,23 @@ export function AlertaFilaIa() {
   const { data, fromCache } = useSnapshot<Conversa>(fila);
   const dono = useDonoDoSom();
   /** Null until the first answer of the server: whoever waited before it is no news. */
-  const vistas = useRef<Set<string> | null>(null);
+  const vistas = useRef<{ ate: number; chaves: Set<string> } | null>(null);
 
   useEffect(() => {
     if (!data || fromCache !== false) return;
-    const chave = (row: (typeof data)[number]) =>
-      `${row.id}@${String(row.data.atendimentoIa?.aguardandoPessoaDesde)}`;
+    const desde = (row: (typeof data)[number]) =>
+      row.data.atendimentoIa?.aguardandoPessoaDesde ?? 0;
+    const chave = (row: (typeof data)[number]) => `${row.id}@${desde(row)}`;
     const antes = vistas.current;
     // Kept after it leaves the queue: a person who enters and leaves is no news either.
-    vistas.current = new Set([...(antes ?? []), ...data.map(chave)]);
+    vistas.current = {
+      // The server's clock against itself, never against this computer's.
+      ate: antes?.ate ?? Math.max(0, ...data.map(desde)),
+      chaves: new Set([...(antes?.chaves ?? []), ...data.map(chave)]),
+    };
     if (!antes) return;
-    const novas = data.filter((row) => !antes.has(chave(row)));
+    // Older than the page: it was outside the limit, and somebody answered another one.
+    const novas = data.filter((row) => desde(row) > antes.ate && !antes.chaves.has(chave(row)));
     if (novas.length === 0) return;
     for (const { id, data: conversa } of novas)
       notifications.show({

@@ -35,6 +35,9 @@ function assinar(avisar: () => void) {
 export const useSomLigado = () => useSyncExternalStore(assinar, somLigado, () => true);
 
 let contexto: AudioContext | null = null;
+let esperando = false;
+/** Past this the alert is old news. */
+const ATRASO_MAXIMO_MS = 2_000;
 
 /**
  * Two short notes. A browser stays silent until the person clicks somewhere on the page;
@@ -44,12 +47,21 @@ export async function tocarSomFilaIa(): Promise<void> {
   if (typeof AudioContext === 'undefined') return;
   contexto ??= new AudioContext();
   const ctx = contexto;
-  try {
-    // Without a click this one never settles, so nothing may wait for it.
-    if (ctx.state !== 'running') await ctx.resume();
-  } catch (err) {
-    if (err instanceof DOMException) return;
-    throw err;
+  if (ctx.state !== 'running') {
+    // This one settles only when somebody clicks on the page, maybe hours later. Without
+    // these two, everything that rang meanwhile would play then, all at once.
+    if (esperando) return;
+    esperando = true;
+    const pedido = Date.now();
+    try {
+      await ctx.resume();
+    } catch (err) {
+      if (err instanceof DOMException) return;
+      throw err;
+    } finally {
+      esperando = false;
+    }
+    if (Date.now() - pedido > ATRASO_MAXIMO_MS) return;
   }
   [660, 880].forEach((frequencia, i) => {
     const inicio = ctx.currentTime + i * 0.18;

@@ -812,6 +812,8 @@ describe('suggestion mode', () => {
     // Without the presentation: it leaves as a message of the person who sends it.
     expect(turno).toMatchObject({ estado: 'sugerido', modo: 'sugestao', resposta: 'Temos sim!' });
     expect(pedidos[0]!.instrucao).toContain('Uma pessoa da loja vai ler');
+    // The person who sends it does see the photo, and is a person.
+    expect(pedidos[0]!.instrucao).not.toMatch(/nunca diz ser uma pessoa|Diga isso e peça/);
     expect(await mensagens(antes.id)).toEqual(lista);
     const depois = await conversaDaConta();
     expect(depois.atendimentoIa).toEqual({
@@ -886,7 +888,70 @@ describe('suggestion mode', () => {
     // The newer message still has its turn, and the customer still waits.
     expect((await controle(s.id))!.prazoTurno).not.toBeNull();
     expect((await conversaDaConta()).atendimentoIa!.aguardandoPessoaDesde).not.toBeNull();
-    expect((await rodar([diz('Temos calça.')])).desfecho).toMatchObject({ fim: 'sugerido' });
+    const { desfecho, pedidos } = await rodar([diz('Temos calça.')]);
+    expect(desfecho).toMatchObject({ fim: 'sugerido' });
+    // What was sent answered the first message, and only the second still needs an answer.
+    expect(pedidos[0]!.mensagens).toEqual([
+      { papel: 'usuario', texto: 'tem camiseta?' },
+      { papel: 'modelo', texto: 'Temos sim! E calça também.' },
+      { papel: 'usuario', texto: 'esquece, quero calça' },
+    ]);
+    expect(pedidos[0]!.instrucao).not.toContain('É a primeira mensagem ao cliente');
+    expect((await turnos(s.id)).at(-1)!.entrada).toBe('esquece, quero calça');
+  });
+
+  it('sent anyway with the AI turned off since, nobody waits any more', async () => {
+    const s = await sugerida();
+    await entrar(s.id);
+    await configurar({ ativo: false });
+    await chega('e calça?');
+    expect((await rodar([])).desfecho).toMatchObject({ fim: 'nada' });
+    await enviar(s, { mesmoAssim: true });
+    expect((await conversaDaConta()).atendimentoIa!.aguardandoPessoaDesde).toBeNull();
+  });
+
+  it('lowered to shadow, an open session calls nobody any more', async () => {
+    await chega('oi');
+    await configurar();
+    await chega('quero falar com um atendente');
+    fila.shift();
+    expect((await rodar([])).desfecho).toMatchObject({ fim: 'transferido' });
+    expect((await conversaDaConta()).atendimentoIa).toMatchObject({
+      status: 'aguardandoHumano',
+      aguardandoPessoaDesde: null,
+    });
+  });
+
+  it('lowered to shadow, whoever already waited still does', async () => {
+    await sugerida();
+    const desde = (await conversaDaConta()).atendimentoIa!.aguardandoPessoaDesde;
+    await configurar();
+    await chega('quero falar com um atendente');
+    await rodar([]);
+    expect((await conversaDaConta()).atendimentoIa).toMatchObject({
+      status: 'aguardandoHumano',
+      aguardandoPessoaDesde: desde,
+    });
+  });
+
+  it.each([
+    ['a template of days ago', 71 * 60, { whatsappTemplate: 't' }, true],
+    ['a person of minutes ago', 5, {}, false],
+    ['a template of minutes ago', 5, { whatsappTemplate: 't' }, false],
+  ])('a chat reopened after %s', async (_, minutos, extra, espera) => {
+    await configurar({ ativo: false });
+    const agora = segundo();
+    await chega('oi', { em: agora - 80 * 3_600_000 });
+    const { id } = await conversaDaConta();
+    await escreveOperador(id, 'até logo', agora - minutos * 60_000, extra);
+    await conversaCollection.merge(db, {}, id, {
+      estadoConversa: ESTADO_CONVERSA.atendimentoFinalizado,
+    });
+    await configurar({}, MODO_ATENDIMENTO_IA.sugestao);
+    await chega('quero sim', { em: agora });
+    const { atendimentoIa } = await conversaDaConta();
+    expect(atendimentoIa!.motivo).toBe('atendenteRecente');
+    expect(atendimentoIa!.aguardandoPessoaDesde !== null).toBe(espera);
   });
 
   it('sends the picture with the text as its caption', async () => {
@@ -968,12 +1033,21 @@ describe('suggestion mode', () => {
   });
 
   it.each<[string, () => Promise<Record<string, unknown>>]>([
-    ['the customer wrote after it', async () => ({ escritaEm: segundo() - 5_000 })],
+    ['a message was stored after it', async () => ({ escritaEm: Date.now() - 60_000 })],
     ['it is not from a person', async () => ({ user_id: null })],
   ])('a message closes nothing when %s', async (_, extra) => {
     const { id, turnoId } = await sugerida();
     expect(await saiMensagemDePessoa(id, await extra())).toBe(false);
     expect((await controle(id))!.sugestaoId).toBe(turnoId);
+  });
+
+  it('a reaction is no new message, however late it was sent', async () => {
+    const { id } = await sugerida();
+    const escritaEm = Date.now();
+    await conversaCollection.docRef(db, {}, id).update({
+      'whatsappDestino.ultimaMensagemEm': escritaEm + 5_000,
+    } as never);
+    expect(await saiMensagemDePessoa(id, { escritaEm })).toBe(true);
   });
 
   it('nor in shadow mode, where the answer is wanted for comparing', async () => {
@@ -1000,6 +1074,23 @@ describe('suggestion mode', () => {
       'operador-1',
     );
     await expect(enviar(s)).rejects.toThrow('já foi respondida');
+    expect((await conversaDaConta()).atendimentoIa!.aguardandoPessoaDesde).not.toBeNull();
+  });
+
+  it.each([
+    ['nobody waits when everything was answered', false],
+    ['and somebody does with a turn still running', true],
+  ])('"Trocar cliente": %s', async (_, pendente) => {
+    const { id } = await sugerida();
+    await saiMensagemDePessoa(id);
+    if (pendente) await chega('e calça?');
+    const outro = randomUUID();
+    await clienteCollection.set(db, {}, outro, { nome: 'Ana', telefone: telefone.slice(2) });
+    const clienteAtualId = (await conversaDaConta()).clienteOuterRef!.split('/').pop()!;
+    await trocarClienteWhatsapp(db, id, { clienteAtualId, novoClienteId: outro }, 'operador-1');
+    const { atendimentoIa } = await conversaDaConta();
+    expect(atendimentoIa!.status).toBe('aguardandoHumano');
+    expect(atendimentoIa!.aguardandoPessoaDesde !== null).toBe(pendente);
   });
 
   describe('the bell', () => {
@@ -1042,6 +1133,52 @@ describe('suggestion mode', () => {
       await saiMensagemDePessoa(id);
       await avisarEsperaIa(db, daqui(16));
       expect((await avisos(id))[0]!.resolvidoEm).not.toBeNull();
+    });
+
+    it('rings again for a customer who was answered and waits once more', async () => {
+      const { id } = await sugerida();
+      await avisarEsperaIa(db, daqui(11));
+      const [antes] = await avisos(id);
+      // Answered, and asked something new, all between two runs.
+      const sessao = (await conversaDaConta()).atendimentoIa!;
+      await conversaCollection.merge(db, {}, id, {
+        atendimentoIa: { ...sessao, aguardandoPessoaDesde: daqui(12) },
+      });
+      await avisarEsperaIa(db, daqui(16));
+      expect((await avisos(id))[0]!.resolvidoEm).not.toBeNull();
+      await avisarEsperaIa(db, daqui(23));
+      const [depois, ...resto] = await avisos(id);
+      expect(resto).toEqual([]);
+      expect(depois).toMatchObject({ resolvidoEm: null, ocorrencias: 2 });
+      expect(depois!.criadoEm).toBeGreaterThan(antes!.criadoEm);
+    });
+
+    it('still rings for a new customer behind hundreds of old waits', async () => {
+      const { id } = await sugerida();
+      const { id: _, ...modelo } = await conversaDaConta();
+      const lote = db.batch();
+      const antigas = Array.from({ length: 205 }, () => randomUUID());
+      for (const [i, outra] of antigas.entries())
+        lote.set(
+          conversaCollection.docRef(db, {}, outra),
+          conversaCollection.parse({
+            ...modelo,
+            integracaoOuterRef: null,
+            atendimentoIa: {
+              ...modelo.atendimentoIa,
+              aguardandoPessoaDesde: Date.now() - 86_400_000 + i,
+            },
+          }),
+        );
+      await lote.commit();
+      // The first run spends itself on the old ones, the second finds them already told.
+      expect((await avisarEsperaIa(db, daqui(11))).criados).toBe(200);
+      await avisarEsperaIa(db, daqui(16));
+      expect(await avisos(id)).toHaveLength(1);
+      const fim = db.batch();
+      for (const outra of antigas) fim.delete(conversaCollection.docRef(db, {}, outra));
+      await fim.commit();
+      expect((await avisarEsperaIa(db, daqui(21))).resolvidos).toBeGreaterThanOrEqual(205);
     });
 
     it('never rings for shadow mode', async () => {

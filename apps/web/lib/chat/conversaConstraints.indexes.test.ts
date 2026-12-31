@@ -77,6 +77,10 @@ function isServed(specs: ConstraintSpec[]): boolean {
 }
 
 const HOT: Array<[string, ConversaQueryInput]> = [
+  [
+    'the alert of the AI queue',
+    { tab: 'ia', ordem: DEFAULT_ORDEM.ia, esperaMaisNovaPrimeiro: true },
+  ],
   ...CONVERSA_TABS.map((tab): [string, ConversaQueryInput] => [
     `${tab} + ${DEFAULT_ORDEM[tab]}`,
     { tab, ordem: DEFAULT_ORDEM[tab], uid: 'op1' },

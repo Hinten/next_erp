@@ -146,6 +146,18 @@ export function MensagemThread({
     }
   }, [messages, newestKey, targetMode, target]);
 
+  // The suggestion of the AI and a growing message box take height from the thread, with no
+  // scroll event: without this they would hide the very messages the person has to read.
+  useEffect(() => {
+    const v = viewportRef.current;
+    if (!v || targetMode) return;
+    const observador = new ResizeObserver(() => {
+      if (atBottomRef.current) v.scrollTop = v.scrollHeight;
+    });
+    observador.observe(v);
+    return () => observador.disconnect();
+  }, [targetMode]);
+
   // Scroll the active search hit into view as navigation moves.
   useEffect(() => {
     if (!searchMode || !search.currentId) return;

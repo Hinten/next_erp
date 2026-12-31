@@ -575,7 +575,8 @@ varrerAtendimentoIa, every 5 min                    → a person, for a turn tha
   person typed, "Descartar" and "Trocar cliente" end it. What a person types ends it in the
   claim that sends it (`claimOutbound`), not when it is written: it may never leave.
 - **`atendimentoIa.aguardandoPessoaDesde`** is the chat queue, the sound and the bell. It is
-  set by a suggestion and by a hand-over, never in shadow mode, and cleared by an answer.
+  set by a suggestion and by a hand-over, never while the account is in shadow mode, and
+  cleared by an answer. A refused send (`failMensagem`) sets it again (`voltarAEsperar`).
   Entering a conversa is enough to leave the queue (`esperaPessoaDesde`).
 - A customer's text is masked before it reaches Google and before it reaches the log. Logs
   of the function carry ids and codes only.

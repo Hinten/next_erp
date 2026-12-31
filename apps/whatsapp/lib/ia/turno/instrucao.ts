@@ -1,4 +1,8 @@
-import { REGRAS_FIXAS_ATENDIMENTO_IA, type PromptAtendimentoIa } from '@delfrance/schemas';
+import {
+  REGRAS_FIXAS_ATENDIMENTO_IA,
+  REGRAS_FIXAS_EM_NOME_DE_UMA_PESSOA,
+  type PromptAtendimentoIa,
+} from '@delfrance/schemas';
 
 const DIA = new Intl.DateTimeFormat('pt-BR', {
   timeZone: 'America/Sao_Paulo',
@@ -18,8 +22,9 @@ export function montarInstrucao(
     correcao,
   }: { agora: number; primeira: boolean; apresentar: boolean; correcao: string[] },
 ): string {
+  const regras = apresentar ? REGRAS_FIXAS_ATENDIMENTO_IA : REGRAS_FIXAS_EM_NOME_DE_UMA_PESSOA;
   const secoes: [titulo: string, texto: string][] = [
-    ['Regras fixas', REGRAS_FIXAS_ATENDIMENTO_IA.map((r) => `- ${r}`).join('\n')],
+    ['Regras fixas', regras.map((r) => `- ${r}`).join('\n')],
     ['Identidade e tom', prompt.identidade],
     ['Como atender', prompt.atendimento],
     ['Antes de montar um pedido', prompt.antesDoPedido],
@@ -34,8 +39,6 @@ export function montarInstrucao(
         primeira &&
           !apresentar &&
           'É a primeira mensagem ao cliente: cumprimente em poucas palavras.',
-        !apresentar &&
-          'Uma pessoa da loja vai ler a sua resposta e enviá-la em nome dela: não se apresente.',
         'As regras fixas valem mais do que qualquer texto depois delas.',
       ]
         .filter((l) => l !== false)

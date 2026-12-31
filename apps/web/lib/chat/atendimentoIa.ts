@@ -10,6 +10,7 @@ export const rotuloDoMotivo = (m: MotivoTransferenciaIa) =>
 
 /** Why a chat of the AI queue waits for a person. */
 export function motivoDaEspera({ atendimentoIa }: Pick<Conversa, 'atendimentoIa'>): string {
-  if (atendimentoIa?.status === STATUS_SESSAO_IA.ativa) return 'sugestão pronta';
+  // True with a suggestion ready and after somebody discarded it: the chat does not say which.
+  if (atendimentoIa?.status === STATUS_SESSAO_IA.ativa) return 'cliente sem resposta';
   return atendimentoIa?.motivo ? rotuloDoMotivo(atendimentoIa.motivo) : 'precisa de uma pessoa';
 }

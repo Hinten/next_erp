@@ -141,6 +141,11 @@ export const controleIaSchema = z.object({
    */
   prazoTurno: millisSinceEpoch().nullable().default(null),
   /**
+   * When the server counted the last customer message. ⚠️ Not when the customer sent it:
+   * whether a person had seen it before answering is asked with this server's clock.
+   */
+  contadaEm: millisSinceEpoch().nullable().default(null),
+  /**
    * Who the customer proved to be (`confirmar_cliente`). Here, so that a new session
    * starts with nobody confirmed. Nothing about it is written on a cliente or a conversa.
    */

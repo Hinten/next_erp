@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { render } from '@testing-library/react';
+import { cleanup, fireEvent, render } from '@testing-library/react';
 import { MODO_ATENDIMENTO_IA, STATUS_SESSAO_IA } from '@delfrance/schemas';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 
@@ -63,7 +63,7 @@ it('tells only who started waiting after the page opened', () => {
   chega([], true);
   chega([linha('a')]);
   expect(h.mostrar).not.toHaveBeenCalled();
-  chega([linha('a'), linha('b')]);
+  chega([linha('a'), linha('b', 2)]);
   expect(h.mostrar).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'fila-ia-b' }));
   expect(h.tocar).toHaveBeenCalledOnce();
 });
@@ -76,6 +76,38 @@ it('is quiet when a person enters and leaves, and rings for a new wait', () => {
   expect(h.mostrar).not.toHaveBeenCalled();
   chega([linha('a', 2)]);
   expect(h.mostrar).toHaveBeenCalledOnce();
+});
+
+it('is quiet for an old wait that only now fits in the list', () => {
+  const chega = montar();
+  chega([linha('c', 30), linha('b', 20)]);
+  chega([linha('c', 30), linha('a', 10)]);
+  expect(h.mostrar).not.toHaveBeenCalled();
+  chega([linha('d', 31), linha('c', 30)]);
+  expect(h.mostrar).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'fila-ia-d' }));
+});
+
+it('takes its turn to play only after a click, or a tab in the background would silence all', () => {
+  const request = vi.fn(async (_nome: string, _op: unknown, comTrava: () => Promise<void>) => {
+    void comTrava();
+  });
+  vi.stubGlobal('navigator', { locks: { request } });
+  try {
+    const chega = montar();
+    chega([]);
+    chega([linha('a')]);
+    expect(h.mostrar).toHaveBeenCalledOnce();
+    expect(request).not.toHaveBeenCalled();
+    expect(h.tocar).not.toHaveBeenCalled();
+    fireEvent.pointerDown(window);
+    fireEvent.keyDown(window);
+    expect(request).toHaveBeenCalledOnce();
+    chega([linha('b', 2)]);
+    expect(h.tocar).toHaveBeenCalledOnce();
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
+  }
 });
 
 it('muted, the message still shows', () => {

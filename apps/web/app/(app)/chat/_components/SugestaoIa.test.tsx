@@ -72,36 +72,47 @@ const conversa = (
   ...extra,
 });
 
+const linhaDoTurno = (id: string, turno: Partial<TurnoIa> = {}) => ({
+  id,
+  path: `chat/c1/turnosIa/${id}`,
+  data: {
+    ...turnoIaSchema.parse({
+      sessaoId: 's1',
+      seq: 1,
+      estado: 'sugerido',
+      modo: MODO_ATENDIMENTO_IA.sugestao,
+      modelo: 'm',
+      versaoPrompt: 0,
+      criadoEm: AGORA,
+      resposta: 'Temos sim!',
+    }),
+    ...turno,
+  },
+});
+/** The result shows what the listeners bring next. */
 function abrir(c = conversa(), turno: Partial<TurnoIa> = {}) {
-  h.linhas = [
-    {
-      id: 't1',
-      path: 'chat/c1/turnosIa/t1',
-      data: {
-        ...turnoIaSchema.parse({
-          sessaoId: 's1',
-          seq: 1,
-          estado: 'sugerido',
-          modo: MODO_ATENDIMENTO_IA.sugestao,
-          modelo: 'm',
-          versaoPrompt: 0,
-          criadoEm: AGORA,
-          resposta: 'Temos sim!',
-        }),
-        ...turno,
-      },
-    },
-  ];
-  render(
-    <QueryClientProvider client={new QueryClient()}>
+  h.linhas = [linhaDoTurno('t1', turno)];
+  const client = new QueryClient();
+  const no = (daVez: Conversa) => (
+    <QueryClientProvider client={client}>
       <MantineTestProvider>
-        <SugestaoIa conversaId="c1" conversa={c} />
+        <SugestaoIa conversaId="c1" conversa={daVez} />
       </MantineTestProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const { rerender } = render(no(c));
+  return (daVez: Conversa, linhas: typeof h.linhas) => {
+    h.linhas = linhas;
+    rerender(no(daVez));
+  };
 }
 const cartao = () => screen.queryByRole('region', { name: 'Sugestão da IA' });
 const clicar = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+const clicarQuandoDer = (name: string) => {
+  const botao = screen.getByRole<HTMLButtonElement>('button', { name });
+  expect(botao.disabled).toBe(false);
+  fireEvent.click(botao);
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -198,6 +209,80 @@ it.each<[string, Conversa, Partial<TurnoIa>]>([
 ])('shows nothing %s', (_, c, turno) => {
   abrir(c, turno);
   expect(cartao()).toBeNull();
+});
+
+const caixa = () => screen.getByLabelText<HTMLTextAreaElement>('Texto da sugestão');
+const escrever = (value: string) => fireEvent.change(caixa(), { target: { value } });
+
+it('a new suggestion never takes the text away from who is writing', async () => {
+  const chega = abrir(conversa(), { imagemArquivoId: 'a1' });
+  clicar('Editar');
+  escrever('Temos, Maria');
+  const antes = caixa();
+  const t2 = linhaDoTurno('t2', { seq: 2, resposta: 'Também temos calça.', imagemArquivoId: 'a2' });
+  chega(conversa(), [t2]);
+  // The very same box, or the cursor would jump out of it.
+  expect(caixa()).toBe(antes);
+  expect(caixa().value).toBe('Temos, Maria');
+  expect(caixa().disabled).toBe(false);
+  escrever('Temos, Maria! E calça.');
+  await waitFor(() => clicarQuandoDer('Enviar'), { timeout: 3_000 });
+  await waitFor(() =>
+    expect(h.sugestao).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        turnoId: 't2',
+        texto: 'Temos, Maria! E calça.',
+        comImagem: false,
+      }),
+    ),
+  );
+  // It left. The next one starts clean.
+  chega(conversa(), [linhaDoTurno('t3', { resposta: 'De nada!' })]);
+  expect(screen.queryByLabelText('Texto da sugestão')).toBeNull();
+  expect(screen.getByText('De nada!')).toBeTruthy();
+});
+
+it('shows the new one when asked', async () => {
+  const chega = abrir();
+  clicar('Editar');
+  escrever('Temos, Maria');
+  chega(conversa(), [linhaDoTurno('t2', { resposta: 'Também temos calça.' })]);
+  await waitFor(() => clicarQuandoDer('Ver a nova'), { timeout: 3_000 });
+  expect(await screen.findByText('Também temos calça.')).toBeTruthy();
+  expect(screen.queryByLabelText('Texto da sugestão')).toBeNull();
+});
+
+it('a click meant for the last suggestion does not send the one that replaced it', async () => {
+  const chega = abrir();
+  chega(conversa(), [linhaDoTurno('t2', { resposta: 'Também temos calça.' })]);
+  clicar('Enviar');
+  clicar('Descartar');
+  expect(h.sugestao).not.toHaveBeenCalled();
+  await waitFor(() => clicarQuandoDer('Enviar'), { timeout: 3_000 });
+  await waitFor(() => expect(h.sugestao).toHaveBeenCalledOnce());
+});
+
+it('a hand-over leaves the unsent text on the screen, and only that', () => {
+  const chega = abrir();
+  clicar('Editar');
+  escrever('Temos, Maria');
+  const passada = conversa(
+    {},
+    {
+      status: STATUS_SESSAO_IA.aguardandoHumano,
+      motivo: MOTIVO_TRANSFERENCIA_IA.pediuPessoa,
+    },
+  );
+  chega(passada, []);
+  expect(screen.getByText(/não foi enviado: Temos, Maria/)).toBeTruthy();
+  chega({ ...passada, atendimentoIa: { ...passada.atendimentoIa!, sessaoId: 's2' } }, []);
+  expect(screen.queryByText(/não foi enviado/)).toBeNull();
+});
+
+it('"Editar" puts the cursor in the text', () => {
+  abrir();
+  clicar('Editar');
+  expect(document.activeElement).toBe(caixa());
 });
 
 it('says why the AI stopped, until a person answers', () => {

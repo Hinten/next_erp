@@ -4,6 +4,7 @@ import {
   e2ePrefix,
   fecharSugestaoIa,
   lerConversa,
+  seedConversaLonga,
   seedConversas,
   seedSugestaoIa,
   type SeededChat,
@@ -32,6 +33,17 @@ test.describe.serial('Atendente de IA — sugestão para uma pessoa', () => {
   });
   test.afterAll(async () => {
     await cleanupConversas(prefix);
+  });
+
+  test('a sugestão que chega não esconde a mensagem que ela responde', async ({ page }) => {
+    const { id } = chat.vermelha;
+    await seedConversaLonga(id, 'Tem no tamanho M?');
+    await page.goto(`/chat/${id}`);
+    const ultima = page.getByText('Tem no tamanho M?', { exact: true }).last();
+    await expect(ultima).toBeInViewport();
+    await seedSugestaoIa(id, 'Temos sim, no tamanho M.');
+    await expect(page.getByRole('region', { name: 'Sugestão da IA' })).toBeVisible();
+    await expect(ultima).toBeInViewport({ ratio: 1 });
   });
 
   test('avisa em qualquer página, e a pessoa edita, entra e envia', async ({ page }) => {

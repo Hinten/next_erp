@@ -108,6 +108,8 @@ export interface ConversaQueryInput extends ConversaFilterInput {
   ordem: ConversaOrdem;
   /** Current operator uid — required for the Atendimento tab's membership filter. */
   uid?: string | null;
+  /** The `ia` tab the other way round, for the alert: only the newest waits are news. */
+  esperaMaisNovaPrimeiro?: boolean;
   /** Page size (default 200 for the live page-1 listener). */
   limit?: number;
 }
@@ -181,7 +183,10 @@ export function conversaConstraintSpecs(input: ConversaQueryInput): ConstraintSp
   // ── Ordering + limit ──────────────────────────────────────────────────────
   const order =
     input.tab === 'ia'
-      ? ({ field: CAMPO_ESPERA_IA, direction: 'asc' } as const)
+      ? ({
+          field: CAMPO_ESPERA_IA,
+          direction: input.esperaMaisNovaPrimeiro ? 'desc' : 'asc',
+        } as const)
       : ORDER_SPEC[input.ordem];
   specs.push({ kind: 'orderBy', field: order.field, direction: order.direction });
   specs.push({ kind: 'limit', value: input.limit ?? CONVERSA_PAGE_SIZE });

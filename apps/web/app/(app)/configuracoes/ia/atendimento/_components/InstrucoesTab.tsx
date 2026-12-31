@@ -140,7 +140,9 @@ export function InstrucoesTab({
       <Card withBorder>
         <Text fw={600}>Regras fixas</Text>
         <Text size="sm" c="dimmed" mb="xs">
-          Valem sempre, antes das suas instruções, e não podem ser alteradas aqui.
+          Valem sempre, antes das suas instruções, e não podem ser alteradas aqui. No modo Sugestão,
+          duas mudam, porque a resposta sai em nome de uma pessoa: a IA não se apresenta nem escreve
+          que não vê o que o cliente enviou.
         </Text>
         <List size="sm" spacing={4}>
           {REGRAS_FIXAS_ATENDIMENTO_IA.map((r) => (

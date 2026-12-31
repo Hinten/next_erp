@@ -3253,6 +3253,20 @@
       ]
     },
     {
+      "collectionGroup": "chat",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "estadoConversa",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "atendimentoIa.aguardandoPessoaDesde",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "orderML",
       "queryScope": "COLLECTION_GROUP",
       "fields": [

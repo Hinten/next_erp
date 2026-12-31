@@ -90,7 +90,7 @@ import {
   type WhatsAppClient,
 } from '@delfrance/integrations-whatsapp-cloud-api';
 
-import { prepararRespostaDePessoa } from '@/lib/ia/sugestao';
+import { prepararRespostaDePessoa, voltarAEsperar } from '@/lib/ia/sugestao';
 import { mensagemDocId } from './ids';
 import { telefoneAtual } from './contatos';
 import {
@@ -179,8 +179,8 @@ async function failMensagem(
     const ref = mensagemCollection.docRef(db, { conversaId }, mensagemId);
     const snap = await tx.get(ref);
     if (!snap.exists || snap.data()?.mid != null) return false;
+    const conversation = await tx.get(conversaCollection.docRef(db, {}, conversaId));
     if (guard.kind === 'snapshot') {
-      const conversation = await tx.get(conversaCollection.docRef(db, {}, conversaId));
       if (
         !guard.mensagemUpdateTime ||
         !snap.updateTime?.isEqual(guard.mensagemUpdateTime) ||
@@ -197,6 +197,16 @@ async function failMensagem(
       ref,
       mensagemCollection.parseMerge({ estadoEnvio: ESTADO_ENVIO.erro, error: message }),
     );
+    const mensagem = mensagemCollection.parseRead(snap.data());
+    // The claim or the sent suggestion ended the wait of a customer who got nothing.
+    if (conversation.exists && (guard.kind === 'claim' || mensagem.sugestaoIa))
+      voltarAEsperar(
+        tx,
+        db,
+        conversaId,
+        conversaCollection.parseRead(conversation.data()),
+        mensagem,
+      );
     return true;
   });
   if (!applied) return skip('mensagem alterada; erro da tentativa anterior ignorado');
@@ -466,6 +476,14 @@ async function claimOutbound(
       ? conversaCollection.parseRead(conversationSnap.data())
       : null;
     const destination = fresh.whatsappDestino;
+    /** ⚠️ Writes: nothing may be read after it. */
+    const recusar = (error: string, reason: string): ClaimResult => {
+      txn.update(ref, { estadoEnvio: ESTADO_ENVIO.erro, error });
+      // Sending the suggestion ended the wait. For any other message this claim would have.
+      if (conversation && fresh.sugestaoIa)
+        voltarAEsperar(txn, db, conversaId, conversation, fresh);
+      return { kind: 'skip', reason };
+    };
     if (
       !conversation ||
       !destination ||
@@ -473,27 +491,18 @@ async function claimOutbound(
       idFromRef(conversation.integracaoOuterRef ?? '') !== integracaoId ||
       fresh.whatsappIntegracaoId !== integracaoId
     ) {
-      txn.update(ref, {
-        estadoEnvio: ESTADO_ENVIO.erro,
-        error: 'O destino WhatsApp mudou. Revise e envie novamente.',
-      });
-      return { kind: 'skip', reason: 'destino alterado' };
+      return recusar('O destino WhatsApp mudou. Revise e envie novamente.', 'destino alterado');
     }
     const accountSnap = await txn.get(integracaoCollection.docRef(db, {}, integracaoId));
     const account = accountSnap.exists ? integracaoCollection.parseRead(accountSnap.data()) : null;
     if (!account || account.tipo !== INTEGRACAO_TIPO.whatsapp) {
-      txn.update(ref, {
-        estadoEnvio: ESTADO_ENVIO.erro,
-        error: 'Integração WhatsApp indisponível. Revise a conta antes de enviar.',
-      });
-      return { kind: 'skip', reason: 'integração indisponível' };
+      return recusar(
+        'Integração WhatsApp indisponível. Revise a conta antes de enviar.',
+        'integração indisponível',
+      );
     }
     if (fresh.whatsappTemplateWabaId && fresh.whatsappTemplateWabaId !== account.waba_id) {
-      txn.update(ref, {
-        estadoEnvio: ESTADO_ENVIO.erro,
-        error: 'A conta WhatsApp mudou. Selecione o modelo novamente.',
-      });
-      return { kind: 'skip', reason: 'conta alterada' };
+      return recusar('A conta WhatsApp mudou. Selecione o modelo novamente.', 'conta alterada');
     }
     // The context loader caches account configuration. A changed number or
     // portfolio invalidates the client prepared outside the transaction.
@@ -523,21 +532,19 @@ async function claimOutbound(
         telefoneAtual(clienteCollection.parseRead(cliente.data())) !==
           identityData?.telefoneClienteNoVinculo)
     ) {
-      txn.update(ref, {
-        estadoEnvio: ESTADO_ENVIO.erro,
-        error: 'Identidade WhatsApp inativa ou incompatível. Revise o vínculo antes de enviar.',
-      });
-      return { kind: 'skip', reason: 'identidade inativa' };
+      return recusar(
+        'Identidade WhatsApp inativa ou incompatível. Revise o vínculo antes de enviar.',
+        'identidade inativa',
+      );
     }
     if (
       !fresh.whatsappTemplate &&
       !janelaWhatsappAberta(conversation.whatsappDestino?.ultimaMensagemEm, Date.now())
     ) {
-      txn.update(ref, {
-        estadoEnvio: ESTADO_ENVIO.erro,
-        error: 'Janela de atendimento encerrada. Envie um modelo aprovado.',
-      });
-      return { kind: 'skip', reason: 'janela encerrada' };
+      return recusar(
+        'Janela de atendimento encerrada. Envie um modelo aprovado.',
+        'janela encerrada',
+      );
     }
     if (expectedUpdateTime && !snap.updateTime?.isEqual(expectedUpdateTime))
       return { kind: 'skip', reason: 'conteúdo alterado; aguarda nova tentativa' };

@@ -27,6 +27,7 @@ import {
   RETENCAO_TURNO_IA_DIAS,
   STATUS_SESSAO_IA,
   versaoPromptIaSchema,
+  type AtendimentoIaConversa,
   type ConfigAtendimentoIa,
   type ControleIa,
   type Conversa,
@@ -106,18 +107,17 @@ export function chamarPessoa(
   tx: Transaction,
   db: Firestore,
   conversaId: string,
-  sessao: NonNullable<Conversa['atendimentoIa']>,
-  {
-    motivo,
-    resumo,
-    agora,
-  }: Pick<NonNullable<Conversa['atendimentoIa']>, 'motivo' | 'resumo'> & { agora: number },
+  { config, conversa }: { config: ConfigAtendimentoIa | null; conversa: Conversa },
+  { motivo, resumo, agora }: Pick<AtendimentoIaConversa, 'motivo' | 'resumo'> & { agora: number },
 ): void {
+  const sessao = conversa.atendimentoIa!;
+  // ⚠️ By the mode of now: an account lowered to shadow has open sessions of a higher one.
+  const emSombra = modoEfetivo({ config, conversa }) === MODO_ATENDIMENTO_IA.sombra;
   tx.update(
     conversaCollection.docRef(db, {}, conversaId),
     conversaCollection.parseMerge({
       atendimentoIa: {
-        ...comEsperaDePessoa(sessao, agora),
+        ...(emSombra ? sessao : comEsperaDePessoa(sessao, agora)),
         status: STATUS_SESSAO_IA.aguardandoHumano,
         motivo,
         resumo,
@@ -215,7 +215,7 @@ function abrirTurno(
       }),
     );
     if (estourou) {
-      chamarPessoa(tx, db, conversaId, sessao, { motivo, resumo: null, agora });
+      chamarPessoa(tx, db, conversaId, { config, conversa }, { motivo, resumo: null, agora });
       mudarControle(tx, db, conversaId, {
         seqAtendida: controle.seq,
         prazoTurno: null,
@@ -480,7 +480,7 @@ function concluirTurno(
       resultado.fim === 'transferir'
         ? resultado
         : { motivo: MOTIVO_TRANSFERENCIA_IA.falhaTecnica, resumo: null };
-    chamarPessoa(tx, db, conversaId, sessao, { motivo, resumo, agora });
+    chamarPessoa(tx, db, conversaId, { config, conversa }, { motivo, resumo, agora });
     mudarControle(tx, db, conversaId, {
       seqAtendida: controle.seq,
       prazoTurno: null,
@@ -492,6 +492,24 @@ function concluirTurno(
       detalhe: resultado.detalhe,
     });
   });
+}
+
+/**
+ * The conversation up to the last thing the customer said.
+ *
+ * What the shop said after that is left out in shadow mode (`devidas` null): a person's
+ * answer is what this one is compared with. Otherwise it goes before the messages this turn
+ * still owes an answer to. Its time is later than theirs, but it did not answer them: "Enviar
+ * mesmo assim", or a reply that left while the newest message was still being stored.
+ */
+export function ateOCliente<T extends { de: string }>(lidas: T[], devidas: number | null): T[] {
+  const fim = lidas.map((m) => m.de).lastIndexOf('cliente') + 1;
+  const ate = lidas.slice(0, fim);
+  if (devidas === null || fim === 0 || fim === lidas.length) return ate;
+  let i = fim;
+  // Never across another answer of the shop, and always with one message left to answer.
+  for (let n = Math.max(1, devidas); n > 0 && i > 0 && ate[i - 1]!.de === 'cliente'; n--) i--;
+  return [...ate.slice(0, i), ...lidas.slice(fim), ...ate.slice(i)];
 }
 
 /**
@@ -521,11 +539,12 @@ export async function processarTurnoIa(
     ...novoRegistroTurno(),
     modelo: aberto.controle.modelo,
   };
-  // It stops at the last thing the customer said. In shadow mode a person's answer after
-  // that is what this one is compared with; in suggestion mode there is none, or the claim
-  // that sent it would have closed this turn.
-  const lidas = await lerHistorico(db, tarefa.conversaId, aberto.sessao.iniciadoEm);
-  const mensagens = lidas.slice(0, lidas.map((m) => m.de).lastIndexOf('cliente') + 1);
+  const mensagens = ateOCliente(
+    await lerHistorico(db, tarefa.conversaId, aberto.sessao.iniciadoEm),
+    modoEfetivo(aberto) === MODO_ATENDIMENTO_IA.sombra
+      ? null
+      : aberto.seq - aberto.controle.seqAtendida,
+  );
   const pendentes = mensagens.slice(mensagens.map((m) => m.de).lastIndexOf('loja') + 1);
   let resultado: Resultado;
   try {

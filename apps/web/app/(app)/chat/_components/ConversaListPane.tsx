@@ -102,6 +102,9 @@ export function ConversaListPane({ activeId }: { activeId?: string }) {
               <Tabs.Tab
                 key={tab}
                 value={tab}
+                // Four tabs and two badges on one line of this narrow pane.
+                px={6}
+                fz={13}
                 rightSection={
                   badge ? (
                     <Badge size="xs" circle color="orange" variant="filled">

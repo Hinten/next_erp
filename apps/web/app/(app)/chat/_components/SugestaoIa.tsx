@@ -1,10 +1,11 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Button,
   Checkbox,
+  CopyButton,
   Group,
   Image,
   Paper,
@@ -51,23 +52,56 @@ interface Props {
   conversa: Conversa;
 }
 
+/** Between two suggestions that take each other's place, so a click does not land on the new one. */
+const PAUSA_NA_TROCA_MS = 1_000;
+
+/**
+ * What a person is writing over a suggestion. Above the card, because the customer may write
+ * meanwhile and another suggestion, or a hand-over, takes the place of the one on the screen.
+ */
+interface Rascunho {
+  sessaoId: string;
+  turnoId: string;
+  texto: string;
+  /** Sent or discarded: it stays only until its card leaves the screen. */
+  acabou: boolean;
+}
+
 /**
  * What the AI attendant left for a person in this chat, above the message box: the answer
  * it suggests, or why it stopped. Nothing in shadow mode.
  */
 export function SugestaoIa({ conversaId, conversa }: Props) {
+  const [rascunho, setRascunho] = useState<Rascunho | null>(null);
   const sessao = conversa.atendimentoIa;
   if (!sessao || sessao.modo === MODO_ATENDIMENTO_IA.sombra) return null;
   if (sessao.status === STATUS_SESSAO_IA.ativa)
     // A new session starts with a new listener, never with the last suggestion of the old one.
-    return <Sugestao key={sessao.sessaoId} conversaId={conversaId} conversa={conversa} />;
+    return (
+      <Sugestao
+        key={sessao.sessaoId}
+        conversaId={conversaId}
+        conversa={conversa}
+        rascunho={rascunho}
+        setRascunho={setRascunho}
+      />
+    );
+  const meu = rascunho?.sessaoId === sessao.sessaoId && !rascunho.acabou ? rascunho.texto : null;
   // Once a person answered, the note is in the way.
   return sessao.aguardandoPessoaDesde === null ? null : (
-    <Passagem sessao={sessao} conversa={conversa} />
+    <Passagem sessao={sessao} conversa={conversa} naoEnviado={meu} />
   );
 }
 
-function Passagem({ sessao, conversa }: { sessao: AtendimentoIaConversa; conversa: Conversa }) {
+function Passagem({
+  sessao,
+  conversa,
+  naoEnviado,
+}: {
+  sessao: AtendimentoIaConversa;
+  conversa: Conversa;
+  naoEnviado: string | null;
+}) {
   const { resumo } = sessao;
   const linhas = resumo
     ? [
@@ -88,11 +122,30 @@ function Passagem({ sessao, conversa }: { sessao: AtendimentoIaConversa; convers
           {linha}
         </Text>
       ))}
+      {naoEnviado !== null && (
+        <Group gap="xs" mt="xs" align="flex-start" wrap="nowrap">
+          <Text size="sm" style={{ flex: 1, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+            O texto que você escrevia não foi enviado: {naoEnviado}
+          </Text>
+          <CopyButton value={naoEnviado}>
+            {({ copied, copy }) => (
+              <Button size="compact-xs" variant="default" onClick={copy}>
+                {copied ? 'Copiado' : 'Copiar'}
+              </Button>
+            )}
+          </CopyButton>
+        </Group>
+      )}
     </Alert>
   );
 }
 
-function Sugestao({ conversaId, conversa }: Props) {
+interface ComRascunho {
+  rascunho: Rascunho | null;
+  setRascunho: (r: Rascunho | null) => void;
+}
+
+function Sugestao({ conversaId, conversa, rascunho, setRascunho }: Props & ComRascunho) {
   const { allowed } = usePermission(PERM.chat.write | PERM.mensagem.read | PERM.mensagem.write);
   const query = useMemo(
     () =>
@@ -109,12 +162,19 @@ function Sugestao({ conversaId, conversa }: Props) {
   const turno = useSnapshot<TurnoIa>(query).data?.[0];
   if (!turno || bloqueioSugestao(conversa, turno.data) !== null) return null;
   return (
+    // ⚠️ No key by turno: a new suggestion must not take the box away from who is typing in it.
     <Cartao
-      key={turno.id}
       conversaId={conversaId}
       conversa={conversa}
       turnoId={turno.id}
       turno={turno.data}
+      rascunho={
+        rascunho?.sessaoId === turno.data.sessaoId &&
+        (rascunho.turnoId === turno.id || !rascunho.acabou)
+          ? rascunho
+          : null
+      }
+      setRascunho={setRascunho}
     />
   );
 }
@@ -129,12 +189,39 @@ function Cartao({
   conversa,
   turnoId,
   turno,
-}: Props & { turnoId: string; turno: TurnoIa }) {
+  rascunho,
+  setRascunho,
+}: Props & ComRascunho & { turnoId: string; turno: TurnoIa }) {
   const { user } = useAuth();
   const client = useWhatsappClient();
-  const [texto, setTexto] = useState(turno.resposta ?? '');
-  const [editando, setEditando] = useState(false);
-  const [comImagem, setComImagem] = useState(turno.imagemArquivoId !== null);
+  const editando = rascunho !== null;
+  const texto = rascunho?.texto ?? turno.resposta ?? '';
+  const escrever = (novo: string) =>
+    setRascunho({
+      sessaoId: turno.sessaoId,
+      turnoId: rascunho?.turnoId ?? turnoId,
+      texto: novo,
+      acabou: false,
+    });
+  /** Written over an older suggestion: the text is still theirs, and this one is news. */
+  const chegouOutra = editando && rascunho.turnoId !== turnoId;
+  const [escolhaImagem, setEscolhaImagem] = useState<{ turnoId: string; vale: boolean } | null>(
+    null,
+  );
+  const comImagem =
+    escolhaImagem?.turnoId === turnoId
+      ? escolhaImagem.vale
+      : // Nobody chose the picture of the new suggestion for the text of the old one.
+        turno.imagemArquivoId !== null && !chegouOutra;
+  /** Only a click opens the box, so only a click moves the focus into it. */
+  const [focar, setFocar] = useState(false);
+  const [lida, setLida] = useState(turnoId);
+  const acabouDeTrocar = lida !== turnoId;
+  useEffect(() => {
+    if (!acabouDeTrocar) return;
+    const espera = setTimeout(() => setLida(turnoId), PAUSA_NA_TROCA_MS);
+    return () => clearTimeout(espera);
+  }, [acabouDeTrocar, turnoId]);
   const { arquivo } = useArquivo(
     turno.imagemArquivoId ? toOuterRef(`arquivos/${turno.imagemArquivoId}`) : null,
   );
@@ -149,23 +236,26 @@ function Cartao({
 
   const responder = useMutation({
     /** `mesmoAssim`: the button the person pressed said that the customer wrote again. */
-    mutationFn: async (clique: { acao: 'descartar' } | { acao: 'enviar'; mesmoAssim: boolean }) => {
-      if (clique.acao === 'descartar')
-        return client!.iaSugestao({ ...clique, conversaId, turnoId });
+    mutationFn: async (
+      clique: { turnoId: string } & (
+        | { acao: 'descartar' }
+        | { acao: 'enviar'; mesmoAssim: boolean }
+      ),
+    ) => {
+      if (clique.acao === 'descartar') return client!.iaSugestao({ ...clique, conversaId });
       const actor = resolveActor(user);
       if (foraDaConversa && actor) await entrarNaConversa(actor, conversaId);
-      return client!.iaSugestao({
-        ...clique,
-        conversaId,
-        turnoId,
-        texto,
-        comImagem,
-      });
+      return client!.iaSugestao({ ...clique, conversaId, texto, comImagem });
+    },
+    onSuccess: (_, clique) => {
+      if (rascunho) setRascunho({ ...rascunho, turnoId: clique.turnoId, acabou: true });
     },
     // The card stays, with the text the person changed; anything unforeseen goes up.
     throwOnError: (err) => !ehRecusa(err),
   });
-  const erro = responder.error;
+  // The card outlives a suggestion: what happened to the last one says nothing about this one.
+  const desta = responder.variables?.turnoId === turnoId;
+  const erro = desta ? responder.error : null;
   // Shown before the click that sends anyway, so that click means the person read it.
   const escreveuDepois =
     (conversa.whatsappDestino?.ultimaMensagemEm ?? 0) > turno.criadoEm ||
@@ -174,7 +264,7 @@ function Cartao({
   const tamanho = texto.trim().length;
 
   // Sent: the listener takes the card away in a moment, and a second click must not find it.
-  const ocupado = responder.isPending || responder.isSuccess;
+  const ocupado = responder.isPending || (responder.isSuccess && desta) || acabouDeTrocar;
   const enviar = [foraDaConversa ? 'Entrar e enviar' : 'Enviar', escreveuDepois && 'mesmo assim']
     .filter(Boolean)
     .join(' ');
@@ -210,15 +300,32 @@ function Cartao({
             sugestão.
           </Text>
         )}
+        {chegouOutra && (
+          <Group gap="xs">
+            <Text size="sm" c="orange">
+              O cliente escreveu e chegou outra sugestão. O seu texto continua aqui.
+            </Text>
+            <Button
+              size="compact-xs"
+              variant="default"
+              onClick={() => setRascunho(null)}
+              disabled={ocupado}
+            >
+              Ver a nova
+            </Button>
+          </Group>
+        )}
         {editando ? (
           <Textarea
+            autoFocus={focar}
             aria-label="Texto da sugestão"
             autosize
             minRows={3}
             maxRows={8}
             value={texto}
-            onChange={(e) => setTexto(e.currentTarget.value)}
-            disabled={ocupado}
+            onChange={(e) => escrever(e.currentTarget.value)}
+            // Not in the pause between two suggestions: it would throw the cursor out.
+            disabled={ocupado && !acabouDeTrocar}
             error={tamanho > maximo ? `Use até ${maximo} caracteres.` : undefined}
           />
         ) : (
@@ -237,7 +344,7 @@ function Cartao({
               size="xs"
               label="Enviar a foto junto"
               checked={comImagem}
-              onChange={(e) => setComImagem(e.currentTarget.checked)}
+              onChange={(e) => setEscolhaImagem({ turnoId, vale: e.currentTarget.checked })}
               disabled={ocupado}
             />
           </Group>
@@ -257,7 +364,9 @@ function Cartao({
         <Group gap="xs">
           <Button
             size="xs"
-            onClick={() => responder.mutate({ acao: 'enviar', mesmoAssim: escreveuDepois })}
+            onClick={() =>
+              responder.mutate({ acao: 'enviar', turnoId, mesmoAssim: escreveuDepois })
+            }
             loading={responder.isPending && responder.variables.acao === 'enviar'}
             disabled={ocupado || client === null || tamanho === 0 || tamanho > maximo}
           >
@@ -267,7 +376,10 @@ function Cartao({
             <Button
               size="xs"
               variant="default"
-              onClick={() => setEditando(true)}
+              onClick={() => {
+                setFocar(true);
+                escrever(texto);
+              }}
               disabled={ocupado}
             >
               Editar
@@ -277,7 +389,7 @@ function Cartao({
             size="xs"
             variant="subtle"
             color="gray"
-            onClick={() => responder.mutate({ acao: 'descartar' })}
+            onClick={() => responder.mutate({ acao: 'descartar', turnoId })}
             loading={responder.isPending && responder.variables.acao === 'descartar'}
             disabled={ocupado || client === null}
           >
