@@ -100,6 +100,7 @@ function rawColl(integracaoId: string) {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   __resetAllReadCaches();
   __setAccessTokenCacheClockForTests();
 });
@@ -275,6 +276,11 @@ describe.skipIf(!EMULATED)('createTokenDuravelStore (Firestore emulator)', () =>
         await new Promise((resolve) => setTimeout(resolve, 20));
       });
       const opts = { now: NOW, refresh, sleep };
+      // `REFRESH_POLL_BUDGET_MS` counts real time, Firestore included, and the emulator
+      // can hold the losing transaction for longer than that (9 s measured). The waiter
+      // would then give up on its first look, before `sleep` lets ML answer. Only `Date`
+      // stops: the timers, the transactions and their contention stay real.
+      vi.useFakeTimers({ toFake: ['Date'] });
 
       const tokens = await Promise.all([
         getOrRefreshAccessToken(createTokenDuravelStore(db, integracaoId), config, opts),
