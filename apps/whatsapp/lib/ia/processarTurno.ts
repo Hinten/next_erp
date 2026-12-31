@@ -1,9 +1,11 @@
 import { FieldValue, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import { createVertexConversarFn, type ConversarFn } from '@delfrance/ai/admin';
 import {
+  ferramentaDeFrete,
   ferramentasDeCatalogo,
   ferramentasDoCliente,
   novaMemoriaDoTurno,
+  type ContextoDoFrete,
 } from '@delfrance/data/admin/atendimento-ia';
 import {
   controleIaCollection,
@@ -36,6 +38,7 @@ import {
 } from '@delfrance/schemas';
 import { ConfigIaRecusadaError } from './config';
 import { falhaDoProvedor } from './falhas';
+import { criarCotador } from './frete';
 import { agendarTurnoIa, type AgendarTurnoIa, type TarefaTurnoIa } from './fila';
 import { AUDIO_NAO_TRANSCRITO, lerHistorico, type MensagemLida } from './historico';
 import { contadoresDeTurnos, expiraContador, gastoHoje, somarGasto } from './limites';
@@ -75,6 +78,7 @@ export interface ProcessarTurnoDeps {
   agendar?: AgendarTurnoIa;
   baixar?: BaixarArquivo;
   buscarTexto?: Parameters<typeof ferramentasDeCatalogo>[0]['buscarTexto'];
+  cotar?: ContextoDoFrete['cotar'];
   relogio?: () => number;
 }
 
@@ -313,6 +317,7 @@ async function gerar(
       else
         await controleIaRef(db, conversaId).update('audiosIlegiveis', FieldValue.arrayUnion(m.id));
     }
+    const textosDoCliente = mensagens.filter((m) => m.de === 'cliente').map((m) => m.texto);
     const resultado = await gerarTurno({
       conversar: deps.conversar,
       ferramentas: {
@@ -324,13 +329,20 @@ async function gerar(
           memoria,
           buscarTexto: deps.buscarTexto,
         }),
+        ...ferramentaDeFrete({
+          db,
+          integracoes: config.integracoesFrete,
+          textosDoCliente,
+          memoria,
+          cotar: deps.cotar ?? criarCotador(),
+        }),
         ...ferramentasDoCliente({
           db,
           conversaId,
           sessaoId: sessao.sessaoId,
           telefone:
             conversa.whatsappDestino?.tipo === 'telefone' ? conversa.whatsappDestino.valor : null,
-          textosDoCliente: mensagens.filter((m) => m.de === 'cliente').map((m) => m.texto),
+          textosDoCliente,
           agora,
           memoria,
         }),

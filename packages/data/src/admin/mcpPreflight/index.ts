@@ -13,17 +13,11 @@ import type { Firestore } from 'firebase-admin/firestore';
 import { hasPerm } from '@delfrance/auth';
 import { SUPERUSER_MASK } from '@delfrance/schemas';
 import { cachedActiveSuperUser } from '../cargoClaims';
+import { checkServiceIdentity, type ServiceGate } from '../contaDeServico';
 
 /** The only URL shape accepted as an audience, on both ends of the call. */
 export const MCP_PREFLIGHT_URL = /^https:\/\/[a-z0-9.-]+\/api\/internal\/mcp\/preflight$/;
 const MAX_BODY_BYTES = 48_000;
-
-interface TokenIdentity {
-  readonly aud: string;
-  readonly iss: string;
-  readonly email?: string;
-  readonly email_verified?: boolean;
-}
 
 export interface McpPreflightGate<T extends { readonly uid: string }> {
   /** This backend's own preflight URL, as deployed; the token must be minted for it. */
@@ -31,10 +25,7 @@ export interface McpPreflightGate<T extends { readonly uid: string }> {
   /** The one service account the MCP functions run as. */
   readonly serviceAccount: string | undefined;
   /** google-auth-library's `OAuth2Client.verifyIdToken`. */
-  readonly verifyIdToken: (options: {
-    idToken: string;
-    audience: string;
-  }) => Promise<{ getPayload(): TokenIdentity | undefined }>;
+  readonly verifyIdToken: ServiceGate['verifyIdToken'];
   readonly getAdminAuth: () => Pick<Auth, 'getUser'>;
   readonly getAdminFirestore: () => Firestore;
   /** The channel's body schema; what it throws reaches the caller. */
@@ -54,30 +45,20 @@ export async function authorizeMcpPreflight<T extends { readonly uid: string }>(
   request: Request,
   gate: McpPreflightGate<T>,
 ): Promise<McpPreflightAccess<T>> {
-  const { audience, serviceAccount } = gate;
-  const bearer = request.headers.get('authorization')?.match(/^Bearer ([\w.-]{20,8192})$/)?.[1];
+  const { audience, serviceAccount, verifyIdToken } = gate;
   if (
     process.env.ERP_MCP_ENABLED !== '1' ||
     !audience ||
     !MCP_PREFLIGHT_URL.test(audience) ||
-    !serviceAccount ||
-    !serviceAccount.endsWith('.gserviceaccount.com') ||
-    !bearer
+    !serviceAccount
   )
     return { status: 401 };
-  // google-auth-library exposes no common typed token rejection. Fail closed for any refusal.
-  const identity = await gate.verifyIdToken({ idToken: bearer, audience }).then(
-    (ticket) => ticket.getPayload(),
-    () => null,
-  );
-  if (
-    !identity ||
-    identity.aud !== audience ||
-    identity.email_verified !== true ||
-    identity.email !== serviceAccount ||
-    !['accounts.google.com', 'https://accounts.google.com'].includes(identity.iss)
-  )
-    return { status: 403 };
+  const identity = await checkServiceIdentity(request, {
+    audience,
+    serviceAccounts: [serviceAccount],
+    verifyIdToken,
+  });
+  if (identity !== 200) return { status: identity };
   if (Number(request.headers.get('content-length') ?? 0) > MAX_BODY_BYTES) return { status: 413 };
   const input = gate.parse(await request.json());
   const db = gate.getAdminFirestore();

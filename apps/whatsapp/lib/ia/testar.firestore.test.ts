@@ -1,18 +1,25 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { Firestore } from 'firebase-admin/firestore';
 import { VertexApiError, type RespostaModelo } from '@delfrance/ai/admin';
-import { integracaoCollection, produtoCollection } from '@delfrance/data/admin/collections';
+import {
+  integracaoCollection,
+  intFreteCollection,
+  produtoCollection,
+} from '@delfrance/data/admin/collections';
 import {
   CLIENTE_DE_TESTE_IA,
+  configAtendimentoIaSchema,
+  INTEGRACAO_FRETE,
   INTEGRACAO_TIPO,
   PROMPT_PADRAO_ATENDIMENTO_IA,
   testarIaPedidoSchema,
   testarIaRespostaSchema,
+  UF_SIGLA,
   type TestarIaPedido,
 } from '@delfrance/schemas';
 import { ConfigIaRecusadaError, IaIndisponivelError } from './config';
-import { testarIa } from './testar';
+import { testarIa, type TestarIaDeps } from './testar';
 
 // The turn has unit tests with fake tools. Here: the real catalogue, the test customer,
 // and that nothing is written.
@@ -37,6 +44,10 @@ beforeAll(async () => {
     nome: 'Camiseta de teste',
     sku,
     precos: { [lista]: { valor: 59.9 } },
+    pesoBrutoKg: 0.4,
+    alturaCm: 4,
+    larguraCm: 20,
+    profundidadeCm: 25,
   });
 });
 
@@ -53,7 +64,11 @@ const chama = (nome: string, args: unknown): RespostaModelo => ({
   chamadas: [{ id: null, nome, args }],
   conteudo: {},
 });
-const testar = async (roteiro: RespostaModelo[], pedido: Partial<TestarIaPedido>) => {
+const testar = async (
+  roteiro: RespostaModelo[],
+  pedido: Partial<TestarIaPedido>,
+  cotar?: TestarIaDeps['cotar'],
+) => {
   let i = 0;
   const saida = await testarIa(
     db,
@@ -67,6 +82,7 @@ const testar = async (roteiro: RespostaModelo[], pedido: Partial<TestarIaPedido>
     {
       conversar: async () => roteiro[i++]!,
       modelo: async (escolhido) => ({ modelo: escolhido ?? 'gemini-3.5-flash-lite' }),
+      cotar,
     },
   );
   // The page validates it with this same schema.
@@ -131,6 +147,48 @@ it('uses the policies, the words and the model of the page', async () => {
   expect((await testar([], { config, mensagens: atacado })).transferencia).toMatchObject({
     motivo: 'pediuPessoa',
   });
+});
+
+it('quotes the freight chosen on the page, by the weight on file', async () => {
+  await intFreteCollection.set(db, {}, id, {
+    tipo: INTEGRACAO_FRETE.melhorEnvios,
+    nome: 'Conta interna',
+    ativo: true,
+    dataCadastro: 1,
+    filialIntegracaoFreteOuterRef: 'documents/filial/f',
+    enderecoDeOrigem: {
+      cep: '04001000',
+      logradouro: 'Rua do Exemplo',
+      numero: '100',
+      bairro: 'Centro',
+      cidade: 'São Paulo',
+      estado: UF_SIGLA.SP,
+    },
+  });
+  const cotar = vi.fn(async () => [{ nome: 'Correios PAC', preco: 25.3, prazoDiasUteis: 8 }]);
+  const mensagens = [{ de: 'cliente' as const, texto: 'quanto o frete pra 01310-100?' }];
+  const roteiro = () => [
+    chama('cotar_frete', { cep: '01310100', itens: [{ produtoId: id, quantidade: 2 }] }),
+    diz('Temos {{frete:f1}}.'),
+  ];
+  const config = configAtendimentoIaSchema.parse({ integracoesFrete: [id] });
+
+  const r = await testar(roteiro(), { mensagens, config }, cotar);
+  expect(r.resposta).toContain(
+    'Temos Correios PAC por R$\u00a025,30, prazo estimado de 8 dias úteis após o envio.',
+  );
+  expect(cotar).toHaveBeenCalledWith({
+    intFreteId: id,
+    de: '04001000',
+    para: '01310100',
+    volume: expect.objectContaining({ pesoBruto: 0.8 }) as unknown,
+  });
+
+  // With none chosen the tool does not exist, and nothing backs the block.
+  const sem = await testar([...roteiro(), diz('Temos {{frete:f1}}.')], { mensagens }, cotar);
+  expect(sem.ferramentas).toMatchObject([{ ok: false }]);
+  expect(sem.resposta).toBeNull();
+  expect(cotar).toHaveBeenCalledTimes(1);
 });
 
 it('says when the account or the model is not there', async () => {

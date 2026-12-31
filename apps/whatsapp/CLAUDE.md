@@ -578,6 +578,11 @@ varrerAtendimentoIa, every 5 min                    → a person, for a turn tha
   set by a suggestion and by a hand-over, never while the account is in shadow mode, and
   cleared by an answer. A refused send (`failMensagem`) sets it again (`voltarAEsperar`).
   Entering a conversa is enough to leave the queue (`esperaPessoaDesde`).
+- **Freight**: `lib/ia/frete.ts` asks `apps/melhor-envio` for carrier quotes, as this service
+  and not as a user. The tool (`cotar_frete`, in `@delfrance/data`) exists only while
+  `configAtendimentoIa.integracoesFrete` names an integration, and only quotes a CEP the
+  customer wrote. ⚠️ A product with no weight or measures gets no carrier quote: nobody checks
+  the price before a customer reads it.
 - A customer's text is masked before it reaches Google and before it reaches the log. Logs
   of the function carry ids and codes only.
 - **`scripts/avaliar-atendente.ts`** runs that same turn (`gerarTurno`, the real tools, the

@@ -403,6 +403,7 @@ export * from './atendimentoIaRegras';
 export * from './atendimentoIaRevisao';
 export * from './atendimentoIaSugestao';
 export * from './atendimentoIaTeste';
+export * from './atendimentoIaFrete';
 export * from './analiseChats';
 export * from './turnoIa';
 

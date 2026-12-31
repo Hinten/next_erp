@@ -37,6 +37,16 @@ function coerceQuantidade(q: number | null | undefined): number {
   return q;
 }
 
+/** The weight on file for one unit, its parent's when it has none. Null when neither has one. */
+export function pesoCadastrado(
+  produto: ProdutoMedidas,
+  produtoPesoById: Readonly<Record<string, ProdutoMedidas | null | undefined>>,
+): number | null {
+  const semPeso = (produto.pesoBrutoKg ?? 0) === 0 && (produto.pesoLiquidoKg ?? 0) === 0;
+  const fonte = semPeso && produto.paiId ? produtoPesoById[produto.paiId] : produto;
+  return fonte?.pesoBrutoKg ?? fonte?.pesoLiquidoKg ?? null;
+}
+
 /**
  * Port of `getPesoPedido` (`.old/lib/pedido/providers/cadastroPedidoProvider.dart:1394-1448`,
  * see issue #371's legacy-context comment for the full trace) — the pedido's
@@ -90,12 +100,7 @@ export function pesoPedido(
       peso += 1 * quantidade;
       continue;
     }
-    let pesoProduto = produto.pesoBrutoKg ?? produto.pesoLiquidoKg ?? 1;
-    if ((produto.pesoBrutoKg ?? 0) === 0 && (produto.pesoLiquidoKg ?? 0) === 0 && produto.paiId) {
-      const pai = produtoPesoById[produto.paiId];
-      pesoProduto = pai?.pesoBrutoKg ?? pai?.pesoLiquidoKg ?? 1;
-    }
-    peso += pesoProduto * quantidade;
+    peso += (pesoCadastrado(produto, produtoPesoById) ?? 1) * quantidade;
   }
   return peso <= 0 ? 1 : peso;
 }

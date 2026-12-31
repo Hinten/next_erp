@@ -37,6 +37,10 @@ runConfig:
 #                                REAL default — <projectId>.firebasestorage.app for a
 #                                project created after late 2024), so set this only to
 #                                OVERRIDE. Last resort: <projectId>.appspot.com.
+#   MELHOR_ENVIO_PUBLIC_URL      OPTIONAL — origin of apps/melhor-envio, the same value that
+#                                backend uses. The AI attendant asks it for freight quotes;
+#                                unset, it offers no carrier. The Functions need it too
+#                                (functions/DEPLOY.md, "Freight quotes")
 #   WEB_APP_URL                  apps/web origin (the panel that drives the routes)
 #   ALLOWED_ADMIN_ORIGINS        CSV of apps/web origins for CORS (no localhost in prod)
 

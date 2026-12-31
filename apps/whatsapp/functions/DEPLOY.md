@@ -109,6 +109,26 @@ To check: write to the account from a phone that never did. Within a minute "Con
 shows the answer, and the phone receives nothing from the AI.
 To stop: turn the attendant off. The next turn reads it.
 
+### Freight quotes (optional)
+
+The attendant asks `apps/melhor-envio` for carrier quotes. Without this it still offers
+motoboy and pickup, and calls a person when the customer wants a carrier.
+
+1. **`apps/melhor-envio` first**: set `ATENDIMENTO_IA_SERVICE_ACCOUNTS` to the two accounts
+   that will ask, separated by a comma: the runtime SA of this codebase and the one of the
+   `apps/whatsapp` App Hosting backend (the "Testar" tab). They need no IAM role for it.
+   Check that `MELHOR_ENVIO_PUBLIC_URL` there is the backend's public HTTPS origin. Deploy.
+2. **Then here and in the `apps/whatsapp` backend**: `MELHOR_ENVIO_PUBLIC_URL` with that same
+   value. The functions read it at runtime, from `.env.deploy`.
+3. **Then the page**: in "Geral", choose the integrations the AI may quote. The products need
+   weight and measures, or no carrier is quoted for them.
+
+To check: in the "Testar" tab, ask for the freight of a product to a real CEP and open "Ver como
+a IA chegou aqui". An `aviso` in `cotar_frete` means the carriers were not quoted, and says why.
+Missing weight or measures: fix the product. "O serviço de cotação não respondeu": the cause is in
+the log, under `[atendimento-ia] transportadora não cotada`; HTTP 401 or 403 there is step 1.
+To stop: clear the list on the page. The next turn reads it.
+
 ### Before an account goes to suggestion mode
 
 1. **Rules and indexes first**: `chat` (`estadoConversa`, `atendimentoIa.aguardandoPessoaDesde`)

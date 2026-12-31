@@ -13,7 +13,15 @@ export {
   type ContextoDoCliente,
   type FerramentaAtendente,
   type MemoriaDoTurno,
+  type OpcaoDeFrete,
 } from './contexto';
+export {
+  CotacaoIndisponivelError,
+  ferramentaDeFrete,
+  type ContextoDoFrete,
+  type CotacaoDeTransportadora,
+  semCepsDoCliente,
+} from './frete';
 
 /** The tools that only read the catalogue and the approved texts, by the name the model sees. */
 export function ferramentasDeCatalogo(ctx: ContextoAtendente): Record<string, FerramentaAtendente> {

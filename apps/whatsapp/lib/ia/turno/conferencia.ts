@@ -1,9 +1,13 @@
 /**
- * Between what the model wrote and what a customer reads: code puts name and price in,
+ * Between what the model wrote and what a customer reads: code puts name, price and deadline in,
  * and refuses the rest of the text when it states or promises something nobody backs.
  */
 import { formatReais } from '@delfrance/core/money';
-import type { MemoriaDoTurno } from '@delfrance/data/admin/atendimento-ia';
+import {
+  semCepsDoCliente,
+  type MemoriaDoTurno,
+  type OpcaoDeFrete,
+} from '@delfrance/data/admin/atendimento-ia';
 import { afirmacoes, sustenta, textoParaConferir, type TipoAfirmacao } from './afirmacoes';
 
 /** What the answer may repeat, by how much each source is trusted. */
@@ -26,7 +30,7 @@ export const novasFontes = (cliente: readonly string[]): FontesDoTurno => ({
 });
 
 /** The keys of a tool's answer the text may not repeat: prices go in a block, ids nowhere. */
-const FORA_DO_TEXTO = /^(?:preco|aPartirDe)$|Id$/;
+const FORA_DO_TEXTO = /^(?:preco|aPartirDe|opcao|prazoDiasUteis)$|Id$/;
 
 /** Every readable value of a tool's answer. */
 export function textosDe(saida: unknown): string[] {
@@ -50,9 +54,10 @@ const QUEM_SUSTENTA: Record<TipoAfirmacao, readonly (keyof FontesDoTurno)[]> = {
   numero: ['politicas', 'pedidos', 'catalogo', 'cliente'],
 };
 const O_QUE_FAZER: Record<TipoAfirmacao, string> = {
-  dinheiro: 'preço só pode aparecer com {{produto:ID}}, ou como está em uma política consultada',
+  dinheiro:
+    'preço só pode aparecer com {{produto:ID}} ou {{frete:OPCAO}}, ou como está em uma política consultada',
   parcelas: 'parcelamento só como está em uma política consultada',
-  prazo: 'prazo só como está em uma política consultada',
+  prazo: 'prazo só pode aparecer com {{frete:OPCAO}}, ou como está em uma política consultada',
   percentual: 'percentual só como veio de uma ferramenta',
   data: 'data só como veio de uma ferramenta',
   numero: 'número que não veio de uma ferramenta nem do cliente',
@@ -185,7 +190,19 @@ const enderecos = (texto: string) =>
       .replace(/[/).,;!?*_]+$/, ''),
   );
 
-const BLOCO = /\{\{\s*produto:([^{}]*)\}\}/g;
+const BLOCO = /\{\{\s*(produto|frete):([^{}]*)\}\}/g;
+
+const dias = (n: number) => `${n} ${n === 1 ? 'dia útil' : 'dias úteis'}`;
+/** Also what the customer reads as the offer, so it says from when the days count. */
+function textoDoFrete({ tipo, nome, preco, prazoDiasUteis: prazo }: OpcaoDeFrete): string {
+  const valor = preco > 0 ? ` por ${formatReais(preco)}` : ', sem custo';
+  if (prazo === null) return nome + valor;
+  const quando =
+    tipo === 'retirada'
+      ? `disponível em até ${dias(prazo)}`
+      : `prazo estimado de ${prazo === 0 ? 'até ' : ''}${dias(Math.max(prazo, 1))} após o envio`;
+  return `${nome}${valor}, ${quando}`;
+}
 
 export interface Conferida {
   /** As the customer would read it. */
@@ -194,21 +211,30 @@ export interface Conferida {
   problemas: string[];
 }
 
-/** Puts name and price in place of each block, and checks everything around them. */
+/** Puts what the tool found in place of each block, and checks everything around them. */
 export function conferirResposta(
   resposta: string,
-  { produtos }: Pick<MemoriaDoTurno, 'produtos'>,
+  { produtos, fretes }: Pick<MemoriaDoTurno, 'produtos' | 'fretes'>,
   fontes: FontesDoTurno,
 ): Conferida {
   const problemas: string[] = [];
   // Only what the model wrote is checked: a product may be called "Kit 3 peças".
   const doModelo = resposta.replace(BLOCO, ' ');
-  const texto = resposta.replace(BLOCO, (bloco, id: string) => {
-    const produto = produtos.get(id.trim());
-    if (produto) return `${produto.nome} por ${formatReais(produto.preco)}`;
+  const texto = resposta.replace(BLOCO, (bloco, tipo: string, id: string) => {
+    if (tipo === 'produto') {
+      const produto = produtos.get(id.trim());
+      if (produto) return `${produto.nome} por ${formatReais(produto.preco)}`;
+    } else {
+      const frete = fretes.get(id.trim());
+      if (frete) return textoDoFrete(frete);
+    }
     // It goes back to the model as an instruction, so free text never rides along.
-    const visivel = /^[\w -]{1,60}$/.test(id) ? bloco : '{{produto:…}}';
-    problemas.push(`${visivel}: nenhuma ferramenta trouxe o preço deste produto nesta resposta`);
+    const visivel = /^[\w -]{1,60}$/.test(id) ? bloco : `{{${tipo}:…}}`;
+    problemas.push(
+      tipo === 'produto'
+        ? `${visivel}: nenhuma ferramenta trouxe o preço deste produto nesta resposta`
+        : `${visivel}: cotar_frete não devolveu esta opção nesta resposta`,
+    );
     return bloco;
   });
   // A price written beside a block would be read as the block's own.
@@ -221,7 +247,9 @@ export function conferirResposta(
   ) as Record<keyof FontesDoTurno, ReturnType<typeof sustenta>>;
   // "De 3 a 6 meses" is a size in baby clothes, unless the text is about a deadline.
   const falaDePrazo = /garanti|troca|entreg|devol|parcel/i.test(doModelo);
-  for (const a of afirmacoes(doModelo)) {
+  // "O frete para o CEP 40010-000 fica": that is where, not how much. A word stays in its
+  // place, so that a price after it still reads as one.
+  for (const a of afirmacoes(semCepsDoCliente(doModelo, fontes.cliente))) {
     const tamanho =
       a.tipo === 'prazo' && a.chave.endsWith(' mes') && !falaDePrazo && apoio.catalogo(a);
     if (!tamanho && !QUEM_SUSTENTA[a.tipo].some((f) => apoio[f](a)))

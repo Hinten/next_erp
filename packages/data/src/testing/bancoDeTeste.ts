@@ -69,6 +69,9 @@ export function banco(docs: Record<string, Doc>) {
   };
   const db = {
     doc: ref,
+    // The last one may be the read options.
+    getAll: async (...refs: { path?: string }[]) =>
+      refs.flatMap(({ path }) => (path === undefined ? [] : [snap(path)])),
     collection: (caminho: string) => ({
       ...consulta((p) => p.slice(0, p.lastIndexOf('/')) === caminho),
       doc: (id: string) => ref(`${caminho}/${id}`),

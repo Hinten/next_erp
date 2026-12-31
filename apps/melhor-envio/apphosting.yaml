@@ -28,6 +28,10 @@ runConfig:
 #   MELHOR_ENVIO_TASKS_REGION   notification function/queue region; falls back
 #                               to FUNCTIONS_REGION, with no implicit default
 #   WEB_APP_URL                 apps/web origin (the callback redirects back here)
+#   ATENDIMENTO_IA_SERVICE_ACCOUNTS  OPTIONAL — CSV of the service accounts that may
+#                               quote with no user (POST /api/internal/atendimento/cotar):
+#                               the ones apps/whatsapp and its Functions run as.
+#                               Unset = the route refuses everyone
 #   ALLOWED_ADMIN_ORIGINS       CSV of apps/web origins for CORS (no localhost in prod)
 
 # The three Secret Manager values this backend reads. Before this block existed

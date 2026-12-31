@@ -2,9 +2,11 @@ import type { Firestore } from 'firebase-admin/firestore';
 import { custoUsd } from '@delfrance/ai';
 import { createVertexConversarFn, type ConversarFn } from '@delfrance/ai/admin';
 import {
+  ferramentaDeFrete,
   ferramentasDeCatalogo,
   ferramentasDoClienteDeTeste,
   novaMemoriaDoTurno,
+  type ContextoDoFrete,
 } from '@delfrance/data/admin/atendimento-ia';
 import { integracaoCollection } from '@delfrance/data/admin/collections';
 import {
@@ -16,6 +18,7 @@ import {
 import type { z } from 'zod';
 import { ConfigIaRecusadaError } from './config';
 import { falhaDoProvedor } from './falhas';
+import { criarCotador } from './frete';
 import { escolherModelo } from './modelo';
 import { gerarTurno, novoRegistroTurno, type ResultadoTurno } from './turno';
 
@@ -29,6 +32,7 @@ const cortar = (v: unknown) =>
 export interface TestarIaDeps {
   conversar?: ConversarFn;
   modelo?: (escolhido: string | null) => Promise<{ modelo: string }>;
+  cotar?: ContextoDoFrete['cotar'];
   agora?: number;
 }
 
@@ -42,6 +46,7 @@ export async function testarIa(
   {
     conversar = createVertexConversarFn(),
     modelo: escolher = escolherModelo,
+    cotar = criarCotador(),
     agora = Date.now(),
   }: TestarIaDeps = {},
 ): Promise<TestarIaResposta> {
@@ -55,6 +60,7 @@ export async function testarIa(
   const registro = novoRegistroTurno();
   const ferramentas: TestarIaResposta['ferramentas'] = [];
   const estado = { ...cliente };
+  const textosDoCliente = mensagens.filter((m) => m.de === 'cliente').map((m) => m.texto);
   const sinal = AbortSignal.timeout(PRAZO_MS);
   const { modelo } = await escolher(config.modelo);
 
@@ -70,14 +76,14 @@ export async function testarIa(
           politicas: config.politicas,
           memoria,
         }),
-        ...ferramentasDoClienteDeTeste(
-          {
-            agora,
-            memoria,
-            textosDoCliente: mensagens.filter((m) => m.de === 'cliente').map((m) => m.texto),
-          },
-          estado,
-        ),
+        ...ferramentaDeFrete({
+          db,
+          integracoes: config.integracoesFrete,
+          textosDoCliente,
+          memoria,
+          cotar,
+        }),
+        ...ferramentasDoClienteDeTeste({ agora, memoria, textosDoCliente }, estado),
       },
       memoria,
       modelo,
