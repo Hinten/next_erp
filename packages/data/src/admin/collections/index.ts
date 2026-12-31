@@ -11,6 +11,12 @@
 export { cmunCollection } from './cmunCollection';
 export { mcpRecords } from './erpMcpCollection';
 export { configIaCollection } from './configIaCollection';
+export {
+  configAtendimentoIaCollection,
+  controleIaCollection,
+  turnoIaCollection,
+  versaoPromptIaCollection,
+} from './atendimentoIaCollection';
 export { nfev4Collection } from './nfev4Collection';
 export { enviNfeMsgCollection } from './enviNfeMsgCollection';
 export { nfeConfigCollection } from './nfeConfigCollection';

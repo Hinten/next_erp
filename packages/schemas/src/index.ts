@@ -33,6 +33,7 @@ export {
   RETENCAO_HISTORICO_OPERACAO_ANOS,
   RETENCAO_HISTORICO_PEDIDO_ANOS,
   RETENCAO_HISTORICO_PRODUTO_DIAS,
+  RETENCAO_TURNO_IA_DIAS,
   RETENCAO_VINCULO_WHATSAPP_DIAS,
   expiraEmApos,
   expiraEmAposAnos,
@@ -344,6 +345,8 @@ export {
   type ProvedorIa,
 } from './configIa';
 
+export * from './configAtendimentoIa';
+
 export {
   PRODUTO_ASSISTENTE_CALLABLE,
   PRODUTO_ASSISTENTE_MAX_FOTOS,
@@ -391,6 +394,11 @@ export {
   type EstadoEnvioMensagem,
   type TipoMensagem,
 } from './conversa';
+
+// The WhatsApp AI attendant (ADR 0017).
+export * from './atendimentoIa';
+export * from './atendimentoIaRegras';
+export * from './turnoIa';
 
 export {
   ORIGEM_RULES,

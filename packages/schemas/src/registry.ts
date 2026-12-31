@@ -27,7 +27,9 @@ import {
 } from './pedido';
 import { counter } from './counter';
 import { configIa } from './configIa';
+import { configAtendimentoIa, versaoPromptIa } from './configAtendimentoIa';
 import { conversa, mensagem } from './conversa';
+import { turnoIa } from './turnoIa';
 import { integracao, brandShopee } from './integracao';
 import { cargo } from './cargo';
 import { cmun } from './cmun';
@@ -84,8 +86,11 @@ export const ALL_DOMAINS: ReadonlyArray<DomainSchema<z.ZodTypeAny>> = [
   linkPgtoMercadoPago,
   counter,
   configIa,
+  configAtendimentoIa,
+  versaoPromptIa,
   conversa,
   mensagem,
+  turnoIa,
   integracao,
   brandShopee,
   aviso,

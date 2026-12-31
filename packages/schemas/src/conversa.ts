@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { atendimentoIaConversaSchema, autorIaSchema } from './atendimentoIa';
 import { whatsappDestinoSchema } from './whatsappContato';
 import { millisSinceEpoch } from './shared/datetime';
 import { outerRefLooseSchema, outerRefSchema } from './shared/outerRef';
@@ -194,6 +195,20 @@ export const conversaSchema = z.object({
    * provider and is the only authority.
    */
   respostaBloqueada: z.string().nullable().default(null),
+
+  /**
+   * The AI attendant's session (ADR 0017). Absent = no AI in this conversa. Not
+   * an `estadoConversa`, for the reason `respostaBloqueada` gives above.
+   */
+  atendimentoIa: atendimentoIaConversaSchema.nullable().optional(),
+  /**
+   * When a person last took this conversa from the AI; cleared by the server when
+   * a session starts. Every takeover must write it: the operator's browser, and
+   * the template route of `apps/whatsapp`, where a person can write to the customer
+   * without entering the conversa. ⚠️ Only ask whether it is null: the clock may be
+   * the operator's computer.
+   */
+  iaPausadaEm: millisSinceEpoch().nullable().default(null),
 });
 // No `.passthrough()`: every field the legacy Flutter app and its webchat widget
 // wrote to `chat/*` is modeled above, so unknown top-level keys are stripped and
@@ -206,7 +221,7 @@ export type Conversa = z.infer<typeof conversaSchema>;
 
 export const conversaMeta: CollectionMetadata = {
   collectionPath: 'chat',
-  serverOwnedFields: ['whatsappDestino'],
+  serverOwnedFields: ['whatsappDestino', 'atendimentoIa'],
   permissions: {
     read: PERM_CONVERSA_READ,
     write: PERM_CONVERSA_WRITE,
@@ -233,7 +248,11 @@ export const conversaMeta: CollectionMetadata = {
    * ⚠️ Like every trigger in that codebase, it does nothing until
    * `functions:storage` is deployed — a manual step.
    */
-  cascade: [{ path: 'chat/{conversaId}/mensagem', onDelete: 'cascade' }],
+  cascade: [
+    { path: 'chat/{conversaId}/mensagem', onDelete: 'cascade' },
+    { path: 'chat/{conversaId}/turnosIa', onDelete: 'cascade' },
+    { path: 'chat/{conversaId}/controleIa', onDelete: 'cascade' },
+  ],
 };
 
 export const conversa = { schema: conversaSchema, meta: conversaMeta };
@@ -380,6 +399,8 @@ export const mensagemSchema = z.object({
    * written against it. Do not restate it without checking the renderer.
    */
   clienteMensagemOuterRef: outerRefSchema.nullable().default(null),
+  /** Set only on a message the AI sent on its own; `user_id` is null there. */
+  autorIa: autorIaSchema.nullable().optional(),
   urlAvatar: z.string().nullable().default(null),
   mid: z.string().nullable().default(null),
   midGroup: z.string().nullable().default(null),
@@ -527,6 +548,7 @@ export const mensagemMeta: CollectionMetadata = {
     'whatsappTemplateIdioma',
     'whatsappTemplateWabaId',
     'whatsappEnvioClaimId',
+    'autorIa',
   ],
   permissions: {
     read: PERM_MENSAGEM_READ,

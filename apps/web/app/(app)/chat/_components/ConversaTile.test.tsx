@@ -69,6 +69,7 @@ function conversa(partial: Partial<Conversa> = {}): Conversa {
     clienteOuterRef: null,
     whatsappDestino: null,
     respostaBloqueada: null,
+    iaPausadaEm: null,
     integracaoOuterRef: null,
     pedidoOuterRef: null,
     incidenteOuterRef: null,
