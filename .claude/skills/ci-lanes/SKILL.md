@@ -127,6 +127,32 @@ non-`pull_request` event — all run it. Only two things skip: a path attributed
 a workspace outside the closure, and a short inert list (`*.md`, `.claude/`,
 `.changeset/`, `.vscode/`, `LICENSE`, …).
 
+⚠️ **Two inert entries are code, not documentation**, and each holds only while
+no lane executes what it skips: `.codex/`, and every `*.test.js` under
+`packages/config-eslint/rules/` (the backstops — collected by that workspace's
+own vitest config, which only `ci.yml`'s always-on `CI test` runs). The rule
+SOURCES and the helpers in `rules/lib/` stay attributable: every workspace lints
+with the former and index tests across the repo import the latter. Inert is
+decided per path and can only fail to trigger, so a workflow or a rule source
+edited together with a backstop still runs its lane. `e2e-affected.test.js` pins
+the pattern, the near-misses and the premise: no workflow names either
+workspace, and every `--filter` in `ci.yml` is one whole package name (`CI test`
+runs these suites only by not filtering them out, so a filter that dropped them
+would leave a backstop-only PR running them nowhere).
+
+⚠️ **The walk sees `workspace:*` specs and nothing else**, so a relative import
+into another workspace is an edge it cannot see: the importer's lanes skip when
+the imported file changes. Seven app manifests imported `tools/deploy-env` that
+way, and a change to it skipped nine of the eleven lanes — six of those nine
+build a functions bundle with it.
+`cross-workspace-relative-imports.test.js` fails on an undeclared one; the fix is
+a `devDependencies` line (never `dependencies` — `apps/functions`' block ships in
+a deploy artifact), or a reasoned row in that test's allow-list when declaring
+the edge would drag an app into another lane's closure. The same test fails when
+a workspace file imports an inert path. ⚠️ It reads import syntax only: a path
+handed to `readFileSync`, `new URL(…, import.meta.url)` or `vi.mock` is an edge
+neither it nor the walk can see.
+
 ⚠️ **`--self` exists because `.github/**` as "unattributable therefore run" was
 far too broad** — any workflow edit ran every lane (17 of 30 PRs in a sample).
 A lane's own workflow still triggers it; another lane's does not. **An empty

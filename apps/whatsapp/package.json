@@ -29,6 +29,8 @@
   "devDependencies": {
     "@delfrance/config-eslint": "workspace:*",
     "@delfrance/config-tsconfig": "workspace:*",
+    "@delfrance/deploy-env": "workspace:*",
+    "@delfrance/migrations": "workspace:*",
     "@types/node": "catalog:",
     "@types/react": "catalog:",
     "esbuild": "catalog:",

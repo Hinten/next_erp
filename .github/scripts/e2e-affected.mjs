@@ -18,6 +18,14 @@
  * Add a dependency to `apps/web` tomorrow and the closure grows by itself. There
  * is nothing left to keep in sync.
  *
+ * ...as long as the manifests tell the truth. The walk reads `workspace:` specs
+ * and nothing else, so a RELATIVE import into another workspace is an edge it
+ * cannot see: seven app manifests imported `tools/deploy-env` that way, and a
+ * change there skipped all but two lanes — six of the skipped ones build a
+ * functions bundle with it.
+ * `packages/config-eslint/rules/cross-workspace-relative-imports.test.js` fails
+ * on an undeclared one.
+ *
  * DIRECTION OF FAILURE. Every uncertainty runs the suite. A path that belongs to
  * no known workspace — a root config, `firestore.rules`, a new top-level
  * directory nobody anticipated — runs it. Only two things skip: a path attributed
@@ -74,14 +82,51 @@ export const WORKSPACE_GLOB_ROOTS = ['apps', 'infra', 'packages', 'packages/inte
  * `pnpm format:check` in ci.yml — it is not going unchecked, it is just not e2e's
  * business. Note what is NOT here: `.github/**` is absent on purpose, so a change
  * to any workflow re-runs the lane and the lane self-tests on the PR that edits it.
+ *
+ * Two entries need their reasoning written down, because neither is "boring":
+ *
+ * `.codex/` is a pnpm workspace (`@delfrance/codex-config`) that this script
+ * deliberately does not load — it sits under none of `WORKSPACE_GLOB_ROOTS` — so
+ * its files were unattributable and ran EVERY lane. Nothing outside the directory
+ * imports it; its `node --test` suite and its lint run in ci.yml's always-on
+ * `CI test` and `CI lint`, exactly like `.claude/hooks`.
+ *
+ * Every `*.test.js` under `packages/config-eslint/rules/` is a repo-state backstop
+ * or a lint rule's unit test. `@delfrance/config-eslint` is a devDependency of
+ * almost every workspace, so it is in every lane's closure and each edit to one of
+ * these files ran all eleven lanes, the billed staging jobs included — yet no lane
+ * executes them. They are collected by that workspace's own vitest config (its
+ * `include` is the glob this pattern mirrors), which only ci.yml's always-on
+ * `CI test` runs: every lane passes turbo and pnpm an explicit `--filter` list
+ * that never names `@delfrance/config-eslint`.
+ *
+ * ⚠️ The pattern is the TEST files only, and the `.test.js` suffix is the whole
+ * boundary. The rule SOURCES beside them (`rules/no-focused-test.js`, …) and the
+ * helpers in `rules/lib/` stay attributable: every workspace's lint loads the
+ * former, and index tests in `apps/web`, `apps/shopee`, `packages/schemas` and
+ * others import `rules/lib/required-index.js`. `e2e-affected.test.js` pins both
+ * halves and the premise: it fails if a workflow names either workspace, or if a
+ * `--filter` in ci.yml is anything but one whole package name. `CI test` runs
+ * these files only by NOT filtering them out, so a filter that dropped them
+ * would leave a backstop-only PR running them nowhere.
+ * `cross-workspace-relative-imports.test.js` fails if a workspace file that is
+ * not itself inert imports an inert path, by relative path or through the
+ * workspace's package name (`@delfrance/config-eslint/rules/x.test.js`). It reads
+ * import syntax only: a path handed to `readFileSync` or `new URL` is not seen.
+ *
+ * An inert verdict is per PATH and can only ever fail to trigger: `decide()` runs
+ * the lane on the first non-inert path that requires it, so a PR that edits a
+ * workflow or a rule source together with a backstop still runs.
  */
 export const INERT_PATTERNS = [
   /\.md$/,
   /^\.claude\//,
+  /^\.codex\//,
   /^\.changeset\//,
   /^\.husky\//,
   /^\.vscode\//,
   /^\.grok\//,
+  /^packages\/config-eslint\/rules\/.*\.test\.js$/,
   /^LICENSE$/,
   /^\.gitignore$/,
   /^\.gitattributes$/,

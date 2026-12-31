@@ -53,6 +53,7 @@
     "@delfrance/config-eslint": "workspace:*",
     "@delfrance/config-tsconfig": "workspace:*",
     "@delfrance/config-vitest": "workspace:*",
+    "@delfrance/deploy-env": "workspace:*",
     "@types/node": "catalog:",
     "@types/react": "catalog:",
     "esbuild": "catalog:",
