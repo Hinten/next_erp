@@ -1,6 +1,6 @@
 /**
  * The emulator lane's D11 refusals (`guardaDaLaneDeTarefas.ts`), proved offline
- * in `CI test` — the setup that runs them throws on import under `CI`, so this
+ * in `CI test channels` — the setup that runs them throws on import under `CI`, so this
  * is the only place they can be exercised without the emulators. Pure: an
  * in-memory reader, no disk, no network.
  */

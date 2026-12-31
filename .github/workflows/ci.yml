@@ -24,13 +24,18 @@ concurrency:
   cancel-in-progress: true
 
 # ---------------------------------------------------------------------------
-# Seven sibling jobs, not one job running them in sequence.
+# Eight sibling jobs, not one job running them in sequence.
 #
 # They used to be a single `lint-typecheck-test` job, which cost ~13m26s of wall
 # clock while every other lane finished in under 5. The steps are independent, so
 # splitting them took the critical path down to the slowest single job — `test`,
 # at 5m18s. @delfrance/web was 241.8s of that on its own, so it now runs as two
 # `--shard` jobs and the wall is ~3m25s.
+#
+# The eighth is `test-channels` (`CI test channels`): the unit suites of the
+# Shopee, Loja Integrada and Amazon apps, which `test` excludes. They arrived
+# after the figures in this header were taken and put `test` back on the
+# critical path; the reason and the measurement are on that job.
 #
 # ⚠️ That is the floor, and further test sharding cannot beat it: `CI lint` is
 # 205s and `CI build` 185s, so those are the wall now. Web dominates lint too
@@ -47,25 +52,25 @@ concurrency:
 #
 # There is also no turbo remote cache and no `.turbo` persistence anywhere, so
 # every task already ran cold in the single-job form — the split loses no cache
-# locality. The seven jobs DO share the pnpm-store cache key, and on a lockfile
-# change six of them will log "Unable to reserve cache with key ..., another job
-# may be creating this cache". That is not an error and not new: the six other
+# locality. The eight jobs DO share the pnpm-store cache key, and on a lockfile
+# change seven of them will log "Unable to reserve cache with key ..., another
+# job may be creating this cache". That is not an error and not new: the other
 # lanes already share that key namespace concurrently.
 #
-# ⚠️ None of the seven carries an `if:` and the workflow has no `paths:`, so all
-# seven are unskippable and each is directly pinnable — which is why this file
+# ⚠️ None of the eight carries an `if:` and the workflow has no `paths:`, so all
+# eight are unskippable and each is directly pinnable — which is why this file
 # needs no `gate` job (see .claude/skills/ci-lanes/SKILL.md). Adding an `if:` to
 # any of them would make it skippable, and GitHub counts a `skipped` job as
 # SATISFYING a required check. Don't.
 #
-# ⚠️ The `env:` block and the first six steps are BYTE-IDENTICAL in all seven
+# ⚠️ The `env:` block and the first six steps are BYTE-IDENTICAL in all eight
 # jobs, deliberately — that is what lets `diff` prove they have not drifted, the
 # same discipline the domain lanes apply to their gate bodies. Every comment
 # that used to sit inside them lives here instead, once:
 #
 #   · FUNCTIONS_REGION — required by the `build` job; the reason is recorded on
 #     that job, next to the command that needs it. It is replicated on the other
-#     six rather than scoped to `build` because it was a job-level env before
+#     seven rather than scoped to `build` because it was a job-level env before
 #     the split, so the test suite ran with it set, and `requireRegion`
 #     (@delfrance/core/region) THROWS when it is unset. Keeping it everywhere
 #     preserves the previous behaviour exactly.
@@ -202,8 +207,9 @@ jobs:
   test:
     name: CI test
     runs-on: ubuntu-latest
-    # Everything EXCEPT @delfrance/web, which has its own two shard jobs below.
-    # It used to run here too and was 241.8s of the step's 275s turbo wall — the
+    # Everything EXCEPT @delfrance/web, which has its own two shard jobs below,
+    # and the three channel apps, which have `test-channels` below.
+    # Web used to run here too and was 241.8s of the step's 275s turbo wall — the
     # other 17 packages all finish inside its shadow, so it WAS this workflow's
     # critical path. Expect ~2m20s now.
     timeout-minutes: 25
@@ -239,8 +245,11 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Test
-        # Every exclusion here is owned by exactly one domain lane, which runs
-        # those tests instead. NF-e → ci-nfe.yml (offline + live). Freight
+        # Every exclusion here has exactly one owner that runs those tests
+        # instead. For the eight listed right after `@delfrance/web` it is a
+        # domain lane; web and the last three, the channel apps, are owned by
+        # jobs of this file (see the two notes at the end). NF-e → ci-nfe.yml
+        # (offline + live). Freight
         # (Melhor Envio) → ci-freight.yml (offline + the live sandbox lane, whose
         # *.sandbox.test.ts THROWS in CI without a token — so it must not be
         # collected here). storage/functions → ci-storage.yml (unit + emulator).
@@ -270,13 +279,22 @@ jobs:
         # Lint / typecheck / build are their own jobs and stay full-graph and
         # unfiltered, so cross-package breaks still surface on every PR.
         #
-        # ⚠️ `@delfrance/web` is the ninth exclusion and the only one whose owner
-        # is in THIS file — the two `test-web-*` shard jobs below. That makes the
+        # ⚠️ `@delfrance/web` is the ninth exclusion and its owner is in THIS file
+        # — the two `test-web-*` shard jobs below. That makes the
         # exclusion-is-a-promise rule hold by construction rather than by trust:
         # unlike a domain lane, those jobs carry no `if:` and cannot skip. The
         # partition itself (every `--shard=i/N` present exactly once, and web
         # excluded here) is asserted by ci-lane-gates.test.js — without that, a
         # file in no shard would simply never run and nothing would say so.
+        #
+        # ⚠️ The last three exclusions have their owner in this file too: the
+        # `test-channels` job below runs exactly those three workspaces, with no
+        # `if:`. Their domain lanes (ci-shopee.yml, ci-loja-integrada.yml,
+        # ci-amazon.yml) do NOT own them — those run only the emulator suites
+        # (`test:tasks`) and skip out of scope. Add or drop a name here and the
+        # same name must be added to or dropped from `test-channels`, or a
+        # workspace runs twice or NOWHERE with every job green; assertion 5f in
+        # ci-lane-gates.test.js compares the two lists.
         run: |
           pnpm turbo run test \
             --filter '!@delfrance/web' \
@@ -287,7 +305,124 @@ jobs:
             --filter '!@delfrance/storage' \
             --filter '!@delfrance/functions' \
             --filter '!@delfrance/mercado-livre-app' \
-            --filter '!@delfrance/integrations-mercado-livre'
+            --filter '!@delfrance/integrations-mercado-livre' \
+            --filter '!@delfrance/shopee-app' \
+            --filter '!@delfrance/loja-integrada-app' \
+            --filter '!@delfrance/amazon-app'
+
+  # ⚠️ `test-channels` and `test` are two halves of ONE split, not two
+  # independent jobs: this job runs exactly the three workspaces `test` excludes
+  # for it. A name on one side only is a workspace that runs twice (dropped from
+  # the exclusions) or NOWHERE (dropped from here) with every job green — the
+  # same hazard as the web shards below, one level up. Assertion 5f in
+  # ci-lane-gates.test.js reads both lists and every lane's, and fails unless
+  # each workspace with a `test` script has exactly one owner.
+  #
+  # Why they left `test`: the three apps are 850 test files (313 + 305 + 232,
+  # counted 2026-12-31), and in `test` they shared one 4-vCPU runner with 22
+  # other test tasks. That job has no spare CPU to give them — only another
+  # runner shortens it, the same finding as the e2e-emulator shards.
+  #
+  # ⚠️ Still always-on, which is the point of keeping them in THIS file: no
+  # `paths:` and no `if:`, so the three unit suites run on every PR and every
+  # push to `main`, exactly as they did inside `test`. Their domain lanes
+  # (ci-shopee.yml, ci-loja-integrada.yml, ci-amazon.yml) skip out of scope and
+  # run only the emulator suites: each app's `vitest.config.ts` excludes
+  # `*.tasks.test.ts` and `*.firestore.test.ts`, which `test:tasks` collects
+  # there. Nothing moved between the two.
+  #
+  # ⚠️ `CI test channels` is pinnable, and it is NOT on the `protect-main`
+  # ruleset until the repository owner adds it, after it has published on
+  # `main`. Until then a red here is visible on the PR (and reported by
+  # `report-failure`) but does not block the merge.
+  #
+  # Version skew (the YAML is the merge ref's, the checkout the PR head's): this
+  # job needs nothing a head older than it lacks. The three workspaces and their
+  # `test` scripts have been on `main` since 2026-10-15 (Amazon, the last), and
+  # the step below runs the head's own script. `test`'s three new exclusions
+  # rest on the same fact: turbo exits 1 on a `--filter '!<name>'` whose
+  # workspace the head does not have, so a head older than a workspace must
+  # never meet an exclusion of it.
+  test-channels:
+    name: CI test channels
+    runs-on: ubuntu-latest
+    # Measured 2026-12-31 on a 4-vCPU machine running nothing else: the test
+    # step below took 5m19s, 5m36s, 5m38s and 6m37s over four runs (turbo wall,
+    # 0 cached). The same three suites one after another through `pnpm --filter`
+    # took 6m45s, 7m11s and 7m32s over three, which is why this is one
+    # `turbo run` and not three commands. Not yet observed on a runner.
+    timeout-minutes: 20
+    env:
+      FUNCTIONS_REGION: us-central1
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Setup pnpm via corepack
+        run: |
+          corepack enable
+          pnpm --version
+
+      - name: Get pnpm store path
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v5
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-store-${{ runner.os }}-
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # ⚠️ Mandatory, not decoration. Measured on turbo 2.11.14 (the lockfile's):
+      #
+      #   turbo run test --filter '@delfrance/nope'    → "No package found with
+      #                                                   name", exit 1
+      #   turbo run test --filter <pkg with no "test"> → "Tasks: 0 successful,
+      #                                                   0 total", exit 0
+      #
+      # So a renamed workspace fails the test step on its own, but a renamed or
+      # removed `test` SCRIPT does not: turbo runs the tasks that remain and
+      # exits 0. With `test` excluding these workspaces, that suite would then
+      # run nowhere. The dry run lists what the same filters resolve to; an entry
+      # for a package without the script is tagged `"command": "<NONEXISTENT>"`
+      # and is not counted. Same guard as `ml-offline` in ci-mercado-livre.yml.
+      # (A name that matches no package emits no JSON, so `JSON.parse` throws and
+      # `pipefail` fails the step — the guard does not depend on turbo's exit 1,
+      # which an older head's turbo may not have.)
+      #
+      # ⚠️ The count is the number of `--filter` lines, here and in the test
+      # step, and the two lists are the same three names. Assertion 5f compares
+      # all three.
+      - name: Assert the three channel test tasks exist and are runnable
+        run: |
+          set -euo pipefail
+          n=$(pnpm turbo run test --dry=json \
+                --filter @delfrance/shopee-app \
+                --filter @delfrance/loja-integrada-app \
+                --filter @delfrance/amazon-app \
+              | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const t=JSON.parse(s).tasks;console.log(t.filter(x=>x.task==="test"&&x.command&&x.command!=="<NONEXISTENT>").length)})')
+          echo "runnable \`test\` tasks resolved: $n"
+          if [ "$n" != "3" ]; then
+            echo "::error::turbo resolved $n runnable \`test\` tasks, expected 3 — the test step below would exit 0 without running one of the channel suites."
+            exit 1
+          fi
+
+      - name: Test (channel apps)
+        run: |
+          pnpm turbo run test \
+            --filter @delfrance/shopee-app \
+            --filter @delfrance/loja-integrada-app \
+            --filter @delfrance/amazon-app
 
   # ⚠️ The two shard jobs below are a PARTITION of @delfrance/web's 222-file
   # vitest suite, not a sample. `vitest --shard=i/N` splits by FILE, so the union
@@ -312,9 +447,11 @@ jobs:
   # So pnpm has the SAME silent-exit-0 hazard as `turbo run`, in both the bad-name
   # and the missing-script shape — an earlier version of this comment claimed the
   # opposite and was simply wrong. Rename @delfrance/web without updating these two
-  # lines and `CI test`'s `--filter '!@delfrance/web'` fails safe (web just runs
-  # there again), while both shard jobs report green having executed NONE of the
-  # 222 files. The flag is what turns that into a red job; assertion 5c in
+  # lines and `CI test`'s `--filter '!@delfrance/web'` cannot pass silently (turbo
+  # 2.11.14 exits 1 on an exclusion that names no package, measured 2026-12-31; a
+  # turbo that ignored it would just run web there again), while both shard jobs
+  # report green having executed NONE of the 222 files. The flag is what turns
+  # that into a red job; assertion 5c in
   # ci-lane-gates.test.js pins both the flag and the package it targets, because a
   # `--shard=i/N` substring alone says nothing about what is being sharded.
   test-web-1:
@@ -502,7 +639,7 @@ jobs:
     # jobs que falharam (via API actions:read) e posta como comentário no PR.
     # Substitui o antigo workflow externo post-ci-logs.yml — agora o próprio
     # workflow reporta a falha, sem depender de um workflow_run separado.
-    needs: [typecheck, lint, format-check, test, test-web-1, test-web-2, build]
+    needs: [typecheck, lint, format-check, test, test-channels, test-web-1, test-web-2, build]
     if: ${{ failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

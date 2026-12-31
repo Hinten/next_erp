@@ -1034,7 +1034,7 @@ job also drives the second queue: the real
 **`failed` on the first attempt**, because its `integracao` is of the WRONG
 `tipo` and `loadShopeeContext` refuses before a Shopee client is ever
 constructed — **zero Shopee calls**, proved by call ORDER rather than by a mock,
-and by `retryCount: 0` on the single dispatch. `ci.yml`'s `CI test`
+and by `retryCount: 0` on the single dispatch. `ci.yml`'s `CI test channels`
 runs every unit suite in this app, this codebase included.
 
 Since step 12 that same job drives a THIRD end-to-end shape: the real

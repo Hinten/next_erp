@@ -1,6 +1,6 @@
 /**
  * The D17 refusals of the emulator lane (`ci-loja-integrada.yml`), proved
- * OFFLINE — in `CI test`, where every unit test of this app runs unfiltered.
+ * OFFLINE — in `CI test channels`, where every unit test of this app runs.
  * The setup that runs them (`vitest.tasks.setup.ts`) throws on import under
  * `CI` without an emulator host, so it can be read here but never imported;
  * the last block pins that it calls each refusal and throws on its answer.

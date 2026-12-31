@@ -1515,9 +1515,11 @@ its header lists every suite file and what each hop proves. The rules:
   every suite's writes, and conta ids `int-1`…`int-4` belong to the round trips:
   read `vitest.tasks.config.ts`'s header before seeding a trigger path or a
   conta id.
-- ⚠️ **This lane owns no exclusion**: `ci.yml`'s `CI test` still runs every
-  `@delfrance/shopee-app` unit test. Do not add a `ci.yml` filter for this
-  workspace without moving the offline job into this lane in the same commit.
+- ⚠️ **This lane owns no exclusion**: `ci.yml` still runs every
+  `@delfrance/shopee-app` unit test, in its always-on `CI test channels` job
+  (`CI test` excludes the workspace for that job, not for this lane). Do not
+  drop the workspace from `CI test channels` without moving the offline job
+  into this lane in the same commit.
 - `push: paths:` is the closure of what the lane's code reaches (commented in
   groups in the lane); `pull_request:` has **no** `paths:` and never may.
 

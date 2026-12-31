@@ -1,7 +1,7 @@
 /**
  * The discipline of the `etiqueta/` folder (#1523, step 15; review 1, R5-1 /
  * R5-2): the raw-text searches that keep the folder's module split honest, run
- * as a test in every `CI test`. The mechanics are `nfe/disciplinaDaPasta.test.ts`'s
+ * as a test in every `CI test channels`. The mechanics are `nfe/disciplinaDaPasta.test.ts`'s
  * — the same universe reader, exact exception sets, and a PAIR plus a
  * NEAR-MISS per rule.
  *

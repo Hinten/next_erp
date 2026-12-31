@@ -8,7 +8,7 @@ description: >-
   `protect-main` ruleset, or when deciding what should trigger a lane. Covers
   the `changes` scope job and `.github/scripts/e2e-affected.mjs` (--roots,
   --self, --only-paths, --kind), the unskippable `gate` job and its
-  required/optional guard manifest, the eighteen pinnable check names, the
+  required/optional guard manifest, the nineteen pinnable check names, the
   `ci-lane-gates.test.js` backstop, and the three GitHub behaviours that make
   naive CI silently green — a non-matching `paths:` publishing no check at all,
   a `skipped` job satisfying a required check, and check-run names carrying no
@@ -46,7 +46,7 @@ Everything here exists because of these. None is obvious, all three bite.
    repo-wide — three lanes once published an identical
    `Lint / typecheck / unit / build (offline)`.
 
-## The eighteen pinnable checks
+## The nineteen pinnable checks
 
 | lane | gate | roots |
 | --- | --- | --- |
@@ -64,14 +64,15 @@ Everything here exists because of these. None is obvious, all three bite.
 | ci.yml | `CI typecheck` | — (full graph) |
 | ci.yml | `CI lint` | — (full graph) |
 | ci.yml | `CI format check` | — (whole repo) |
-| ci.yml | `CI test` | — (full graph minus the eight lane-owned workspaces, minus `web`) |
+| ci.yml | `CI test` | — (full graph minus the eight lane-owned workspaces, minus `web`, minus the three channel apps) |
+| ci.yml | `CI test channels` | — (`@delfrance/{shopee,loja-integrada,amazon}-app`, their unit `test` scripts) |
 | ci.yml | `CI test web 1of2` | — (`@delfrance/web`, `vitest --shard=1/2`) |
 | ci.yml | `CI test web 2of2` | — (`@delfrance/web`, `vitest --shard=2/2`) |
 | ci.yml | `CI build` | — (full graph) |
 
-`ci.yml` needs no gate: it has no `paths:` and **none of its seven jobs carries an
+`ci.yml` needs no gate: it has no `paths:` and **none of its eight jobs carries an
 `if:`**, so each is already unskippable and directly pinnable. That property is
-the whole reason it can stay gateless — adding an `if:` to any of the seven would
+the whole reason it can stay gateless — adding an `if:` to any of the eight would
 make it skippable, and behaviour 2 above turns a skippable pinned check into a
 permanent free pass.
 
@@ -83,11 +84,27 @@ executed. Nothing at runtime can see that, so `ci-lane-gates.test.js` asserts th
 numerators are exactly 1..N for one N, that web is excluded from `CI test`, and
 that at least two `--shard=` commands exist at all.
 
-⚠️ **Sixteen of the seventeen are REQUIRED.** `protect-main` (id `16348427`) has
+⚠️ **`CI test` and `CI test channels` are a PARTITION too, by workspace.**
+`CI test channels` (job `test-channels`) runs the unit `test` script of the three
+channel apps and `CI test` excludes exactly those three. It has no `if:`, so the
+suites run on every PR and every push to `main`, as they did inside `CI test`;
+the channel lanes still run only `test:tasks` and still own no exclusion. A name
+dropped from the job while `CI test` still excludes it runs NOWHERE, and an
+exclusion dropped while the job still names it runs twice — green either way.
+Assertion 5f reads `CI test`'s exclusions, the job's names (and its `--dry=json`
+guard's), the shard package and every lane's `turbo run test --filter`, and
+fails unless each workspace with a `test` script has exactly one owner
+(`@delfrance/rules-gen` is the one declared duplicate, `TEST_RUN_TWICE`).
+See "`CI test channels`" below for why the job exists.
+
+⚠️ **Sixteen of the nineteen are REQUIRED.** `protect-main` (id `16348427`) has
 carried a `required_status_checks` rule since #1052 (closed 2026-08-24):
 `strict_required_status_checks_policy: false`, every context on
 `integration_id: 15368`, `bypass_actors: []`. `CI gate (shopee)` joined it on
-2026-10-19; only `CI gate (loja-integrada)` is pinnable but not required. So
+2026-10-19. Three are pinnable but not required (ruleset read on 2026-12-31):
+`CI gate (loja-integrada)`, `CI gate (amazon)` and `CI test channels` — the last
+is new, and the owner adds it once it has published on `main`. Until then a red
+`CI test channels` shows on the PR and does not block the merge. So
 **renaming a required check needs the RULESET changed BEFORE the renaming PR
 merges, never after**: that PR's own run publishes only the new name, the
 ruleset waits for the old one, and with no bypass the PR can never merge. The
@@ -536,7 +553,7 @@ other than GET, on purpose.
 
 Order matters. Merge first, let the gates publish, **then** pin. That is the
 order for a NEW gate; RENAMING a required one is the reverse — the ruleset
-changes first (see "The seventeen pinnable checks" above).
+changes first (see "The nineteen pinnable checks" above).
 
 Read the names back from the merged PR's **head SHA**, not from `main` — the e2e
 lanes have no `push:` trigger and the domain lanes' `push:` keeps a narrow
@@ -592,7 +609,10 @@ mitigates the staleness it leaves.
   — each owned by exactly one domain lane. If that lane skips, those tests run
   nowhere. That is why the domain lanes matter and why their scope must be derived.
   An exclusion is a **promise** that the owning lane runs them; never add a filter
-  without an owner on the other side.
+  without an owner on the other side. (`CI test`'s own filter list is twelve
+  names long: the other four — `@delfrance/web` and the three channel apps —
+  are owned by ci.yml's always-on shard and `test-channels` jobs, so they leave
+  that job without leaving the workflow.) Assertion 5f checks every owner.
 - **A lane's `test` script is not always `test`.** `ci-mercado-livre` needs four
   jobs because `apps/mercado-livre` splits its suite across four vitest configs,
   disjoint by filename suffix: `vitest.config.ts` (`ML offline (unit)`, required)
@@ -721,9 +741,9 @@ before anyone assumes it still is:
 3. **Fan-out is free.** The repo is public, so `ubuntu-latest` is 4 vCPU / 16 GB
    on unmetered minutes.
 
-The seven jobs share the pnpm-store cache key; on a lockfile change six of them
+The eight jobs share the pnpm-store cache key; on a lockfile change seven of them
 log `Unable to reserve cache with key …, another job may be creating this cache`.
-Not an error, and not new — the six other lanes already share that namespace.
+Not an error, and not new — the other lanes already share that namespace.
 
 ### Sharding `@delfrance/web`, and where the floor actually is — measured
 
@@ -754,6 +774,48 @@ passthrough args to EVERY matched package, so that shards `@delfrance/schemas`,
 signal. Use `pnpm --filter <pkg> exec vitest run --shard=i/N`, which targets one
 workspace and exits 1 on an unknown package name (unlike `turbo run`, so the
 `--dry=json` guard the other lanes need has no equivalent hazard here).
+
+### `CI test channels`: the three channel apps on a runner of their own
+
+The floor above was measured before `apps/shopee`, `apps/loja-integrada` and
+`apps/amazon` had unit suites. Counted on 2026-12-31 they hold 850 test files
+(313 + 305 + 232; 32,828 tests), and inside `CI test` they ran beside 22 other
+`test` tasks on one 4-vCPU runner. Like the e2e-emulator lane, that job is
+CPU-bound: only another runner shortens it. So `ci.yml` gained an eighth job,
+`test-channels`, and `CI test` excludes the three workspaces.
+
+Measured the same day on a 4-vCPU machine running nothing else (0 cached):
+
+| command | wall |
+| --- | --- |
+| `pnpm turbo run test --filter` ×3, the job's command | 5 m 19 s, 5 m 36 s, 5 m 38 s, 6 m 37 s (four runs) |
+| the same suites one after another, `pnpm --fail-if-no-match --filter <app> run test` | 6 m 45 s, 7 m 11 s, 7 m 32 s (three runs) |
+
+That is why the job is ONE `turbo run`. The spread between identical runs is
+over a minute and the slowest `turbo run` is within seconds of the fastest
+sequential one, so read these as an order of size. The runner figures for the
+two jobs are not in this table: they are taken from real runs once the job has
+published.
+
+- ⚠️ **It stays in `ci.yml` on purpose.** Moving each suite into its channel
+  lane (the Mercado Livre shape) adds no check name, but those lanes skip out of
+  scope, do not run on an unrelated push to `main`, and two of their gates are
+  not required. In `ci.yml` the suites keep running on every PR and every push.
+- ⚠️ **One more name to pin.** `CI test channels` is published on every PR and
+  is not required until the owner adds it to `protect-main`; `CI test` (required)
+  no longer runs those 850 files. The pin is the owner's step, after the job has
+  published on `main`.
+- ⚠️ **The job carries the `--dry=json` guard, and here it is the missing
+  SCRIPT it is for** (re-measured on turbo 2.11.14, next section): turbo fails on
+  an unknown name by itself, but runs the remaining tasks and exits 0 when one
+  package has no `test` script. Assertion 5f pins the guard's names and count to
+  the run's.
+- ⚠️ **An exclusion needs the workspace to exist on the PR head.**
+  `turbo run test --filter '!@delfrance/nope'` exits 1 on turbo 2.11.14, so a
+  `CI test` exclusion naming a workspace that a branch older than it lacks reds
+  that branch until it merges `main`. The three apps have been on `main` since
+  2026-10-15 and every open PR head has them (checked 2026-12-31). Exclude a
+  workspace only once it is older than the oldest branch still open.
 
 ### Sharding an e2e lane: `e2e-vendas` in two, `e2e-emulator` in four plus a carve-out — measured
 
@@ -838,6 +900,13 @@ Both verified in this repo:
 | --- | --- | --- | --- |
 | bad package **name** | `turbo run test --filter '@delfrance/nope'` | `x No package found with name …` | **0** |
 | missing **script** | `turbo run test --filter <pkg with no "test">` | `Tasks: 0 successful, 0 total` | **0** |
+
+⚠️ **Re-measured on turbo 2.11.14 (the lockfile's) on 2026-12-31: the first row
+now exits 1**, with the same message, for an inclusion, for a `'!name'`
+exclusion and beside a name that does match. The second row is unchanged — and
+with several filters turbo simply runs the tasks that exist. The `--dry=json`
+guards stay as they are: they are what catches the second row, and a PR head
+may still carry a turbo that exits 0 on the first.
 
 ⚠️ **`pnpm` is NOT the safe alternative — this page said it was, and that was
 wrong.** Re-measured on **pnpm 11.2.2**, the version `packageManager` pins:

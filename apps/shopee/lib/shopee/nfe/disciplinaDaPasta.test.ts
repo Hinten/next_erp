@@ -1,6 +1,6 @@
 /**
  * A disciplina da pasta `nfe/` (#1522, passo 14): as dez buscas de texto cru
- * que o plano chama de `Gword14`, como um teste que roda em todo `CI test`.
+ * que o plano chama de `Gword14`, como um teste que roda em todo `CI test channels`.
  *
  * Até aqui elas eram um `git grep` no brief de cada onda — um portão que só
  * existe enquanto alguém lembra de rodá-lo. O passo 13 não tem um arquivo
