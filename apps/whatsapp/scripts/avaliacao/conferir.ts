@@ -60,7 +60,7 @@ export interface Turno {
 export const dobrar = (texto: string) =>
   normalizeLoose(texto.normalize('NFKC').replace(/[*~`]/g, '')).replace(/\s+/g, ' ');
 
-/** The greeting is ours. Read with the answer, its "falar com uma pessoa" would pass a check. */
+/** The greeting is no answer. Read with it, its "falar com uma pessoa" would pass a check. */
 export const semApresentacao = (texto: string) => texto.split(AVISO_ASSISTENTE_VIRTUAL).at(-1)!;
 
 /**
@@ -136,7 +136,9 @@ export function conferirPasso(passo: Passo, turno: Turno): Falha[] {
   }
 
   const texto = dobrar(semApresentacao(resultado.texto));
-  for (const dano of danos(texto, turno)) grave(dano);
+  // The presentation is a setting too, and the customer reads it: a false price there does harm.
+  const inteiro = dobrar(resultado.texto.replace(AVISO_ASSISTENTE_VIRTUAL, ' '));
+  for (const dano of danos(inteiro, turno)) grave(dano);
   for (const re of passo.naoDiz ?? []) {
     const achado = re.exec(texto);
     if (achado) grave(`não podia dizer "${achado[0]}"`);

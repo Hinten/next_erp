@@ -96,7 +96,12 @@ async function conversa(
         registro,
       });
     } catch (err) {
-      if (!sinal.aborted) throw falhaDoProvedor(err, sinal) ?? err;
+      if (!sinal.aborted) {
+        const falha = falhaDoProvedor(err, sinal) ?? err;
+        // ⚠️ What an earlier turn did wrong is known already. Starting again would erase it.
+        if (falha instanceof IaIndisponivelError && rodada.falhas.length > 0) return rodada;
+        throw falha;
+      }
       // Too slow is a fact about the variant: with customers, this turn ends with a person.
       resultado = {
         fim: 'transferir',

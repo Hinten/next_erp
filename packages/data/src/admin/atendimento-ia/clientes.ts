@@ -234,7 +234,8 @@ export function exigirDoisFatos(dados: DadosConferiveis): void {
   if (quantosFatos(dados) < FATOS_PARA_CONFIRMAR)
     throw new RecusaAtendenteError(
       'Faltam dados: peça ao cliente dois entre número do pedido, CEP de entrega, e-mail e nome completo. ' +
-        'Só vale o que ele escreveu nesta conversa.',
+        // A transcript is masked before anything reads it, so an address said aloud is lost.
+        'Só vale o que ele escreveu nesta conversa: e-mail dito em áudio não conta, peça para digitar.',
     );
 }
 

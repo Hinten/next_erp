@@ -43,6 +43,11 @@ const EMAIL = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
 const DOCUMENTO =
   /(?<!\d)(?:\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}|\d{3}\.?\d{3}\.?\d{3}-?\d{2})(?!\d)/g;
 
+/** A phone, written with something before its last four digits. */
+const TELEFONE = /(?<!\d)(?:\(?\d{2}\)?[ .-]*9?\d{4}|9\d{4})[ .-]\d{4}(?!\d)/g;
+/** "cep 25555 000": with only a space, the word is what tells a CEP from two numbers. */
+const CEP_ROTULADO = /(?<!\p{L})cep\P{L}{0,4}\d{2}\.?\d{3}[ .-]{0,3}\d{3}(?!\d)/giu;
+
 const soDigitos = (v: string) => v.replace(/\D/g, '');
 const semSimbolos = (v: string) => v.toUpperCase().replace(/[^\p{L}\d]/gu, '');
 
@@ -59,9 +64,23 @@ export function numeroDigitado(v: string): string {
   return numero === '' ? '' : buscaNumeroPedido(numero).value;
 }
 
+/**
+ * `valor` as a whole, however it is punctuated. ⚠️ Never a piece of something longer: the
+ * model may know an order number from an older conversation, and "25555" is also in
+ * "25555-000" and in "11 25555-1234".
+ */
+function comoEscrito(valor: string): RegExp {
+  const partes = [...semSimbolos(valor)].join('[ .\\-_/]{0,3}');
+  return new RegExp(
+    `(?<!\\p{L}|\\d[.\\-/]?)(?:pedido|cep|n[ºo]?|n[uú]mero)?[ .#:°]{0,3}${partes}(?!\\p{L}|[.\\-/]?\\d)`,
+    'giu',
+  );
+}
+
 /** Without "da", "dos", "e", which people leave out of their own name. */
 const palavrasDoNome = (v: unknown) =>
   normalizarNomeBusca(v)
+    .replace(/[^\p{L}\d]+/gu, ' ')
     .split(' ')
     .filter((p) => p !== '' && !/^(?:d[aeo]s?|e)$/.test(p));
 
@@ -99,25 +118,39 @@ export function dadosQueOClienteEscreveu(
   informados: DadosInformados,
   textos: readonly string[],
 ): DadosConferiveis {
-  const escreveu = (
-    valor: string | null | undefined,
-    dobra: (v: string) => string,
-    onde = textos,
-  ) => {
-    const procurado = dobra(valor ?? '');
-    return procurado !== '' && onde.some((t) => dobra(t).includes(procurado)) ? valor! : null;
-  };
   const achados = (re: RegExp) => textos.flatMap((t) => t.match(re) ?? []);
   const cep = soDigitos(informados.cep ?? '');
+  const reCep = cep.length === 8 ? comoEscrito(cep) : null;
+  // ⚠️ One thing written proves one fact: what is a CEP, a phone or an e-mail is not also an
+  // order number, and the name inside an address is not also the name.
+  const semEmail = textos.map((t) => t.replace(EMAIL, '\n'));
+  const semOutros = semEmail.map((t) =>
+    [reCep, CEP_ROTULADO, TELEFONE].reduce((s, re) => (re ? s.replace(re, '\n') : s), t),
+  );
+  // "ven 42" is VEN-000042 on file, so the text is searched for what was typed.
+  const numero = semSimbolos(informados.numeroPedido ?? '').replace(
+    /^(?:PEDIDO|N[ºO]?|NUMERO|NÚMERO)(?=\d)/u,
+    '',
+  );
+  const reNumero = numero === '' ? null : comoEscrito(numero);
+  const nome = palavrasDoNome(informados.nome).join(' ');
+  const telefone = soDigitos(informados.telefone ?? '');
   return {
-    // "ven 42" is VEN-000042 on file, so the text is searched for what was typed.
-    numeroPedido: escreveu(informados.numeroPedido, (v) =>
-      semSimbolos(v).replace(/^(?:PEDIDO|N[ºO]?|NUMERO|NÚMERO)(?=\d)/u, ''),
-    ),
-    cep: cep.length === 8 ? escreveu(cep, soDigitos) : null,
+    numeroPedido:
+      reNumero && semOutros.some((t) => t.search(reNumero) !== -1)
+        ? informados.numeroPedido!
+        : null,
+    cep: reCep && semEmail.some((t) => t.search(reCep) !== -1) ? cep : null,
     // People send their name in two messages. Digits of two messages must not join.
-    nome: escreveu(informados.nome, (v) => palavrasDoNome(v).join(' '), [textos.join(' ')]),
-    telefone: escreveu(informados.telefone, soDigitos),
+    nome:
+      nome !== '' && ` ${palavrasDoNome(semEmail.join(' ')).join(' ')} `.includes(` ${nome} `)
+        ? informados.nome!
+        : null,
+    // Not a fact, so a looser match does no harm: it only finds who to ask about.
+    telefone:
+      telefone !== '' && textos.some((t) => soDigitos(t).includes(telefone))
+        ? informados.telefone!
+        : null,
     // The last one, so a correction counts and a list of guesses does not.
     email: achados(EMAIL).at(-1) ?? null,
     documentos: [...new Set(achados(DOCUMENTO).slice(-3).map(normalizeDocumento))],
