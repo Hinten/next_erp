@@ -5,7 +5,7 @@ in production. Treat the original project cutover as historical. Rehearse
 changes in staging, preserve compatible reads during rollout and guard every
 write against concurrent changes. See root `CLAUDE.md` rule 8.
 
-Fifty-two dated subfolders live under `src/` today — thirty-eight that write
+Fifty-three dated subfolders live under `src/` today — thirty-eight that write
 (`migrate.ts`, or `backfill.ts`; `2026-09-produto-sem-variacoes` also carries an
 `audit.ts`), twelve read-only audits (`audit.ts` alone, or `auditar.ts`), and two read-only
 measurement probes (`medir.ts`): `2026-12-medir-caminhadas-pedidos`, which times
@@ -13,7 +13,10 @@ the whole-`pedidos` walks and plans the queries proposed to speed them up
 ([`medir-caminhadas-pedidos.README.md`](medir-caminhadas-pedidos.README.md)), and
 `2026-12-medir-leituras-por-pai`, which plans the app's per-parent subcollection
 reads against the migration-only group key indexes
-([`medir-leituras-por-pai.README.md`](medir-leituras-por-pai.README.md)). Most
+([`medir-leituras-por-pai.README.md`](medir-leituras-por-pai.README.md)), and one
+read-only tool that is no migration: `2027-01-mineracao-chats`, which turns the old
+WhatsApp chats into a masked draft for the AI attendant
+([`mineracao-chats.README.md`](mineracao-chats.README.md)). Most
 carry a runbook beside this file — `telefone-e164.README.md`,
 `historico-estoque-v2.README.md`, and so on — with the reasoning, the target
 ordering and the verification for that one job. This file is only the contract

@@ -6,6 +6,7 @@
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "scripts": {
+    "analisar:chats": "dotenv -e ../../.env.local -- tsx src/2027-01-mineracao-chats/analisar.ts",
     "audit:estoque-reservada-negativa": "dotenv -e ../../.env.local -- tsx src/2026-08-estoque-reservada-negativa/audit.ts",
     "audit:frete-modalidade": "dotenv -e ../../.env.local -- tsx src/2026-12-frete-modalidade-audit/audit.ts",
     "audit:integracao-modalidade-frete": "dotenv -e ../../.env.local -- tsx src/2026-12-integracao-modalidade-frete-audit/audit.ts",
@@ -21,8 +22,10 @@
     "audit:variacoes-preco-divergente": "dotenv -e ../../.env.local -- tsx src/2026-12-variacoes-preco-divergente-audit/audit.ts",
     "clean": "rm -rf dist .turbo out *.tsbuildinfo",
     "cutover": "tsx src/cutover/cli.ts",
+    "exportar:chats": "dotenv -e ../../.env.local -- tsx src/2027-01-mineracao-chats/coletar.ts --exportar",
     "lint": "eslint .",
     "medir:censo-whatsapp": "tsx src/2026-09-whatsapp-contato-cliente/medirCenso.ts",
+    "medir:chats": "dotenv -e ../../.env.local -- tsx src/2027-01-mineracao-chats/coletar.ts",
     "medir:leituras-por-pai": "dotenv -e ../../.env.local -- tsx src/2026-12-medir-leituras-por-pai/medir.ts",
     "medir:pedidos": "dotenv -e ../../.env.local -- tsx src/2026-12-medir-caminhadas-pedidos/medir.ts",
     "migrate:acesso-legado": "dotenv -e ../../.env.local -- tsx src/2026-12-acesso-legado/migrate.ts",
@@ -68,12 +71,14 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@delfrance/ai": "workspace:*",
     "@delfrance/auth": "workspace:*",
     "@delfrance/core": "workspace:*",
     "@delfrance/data": "workspace:*",
     "@delfrance/integrations-nfe": "workspace:*",
     "@delfrance/schemas": "workspace:*",
-    "firebase-admin": "catalog:"
+    "firebase-admin": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@delfrance/config-eslint": "workspace:*",
