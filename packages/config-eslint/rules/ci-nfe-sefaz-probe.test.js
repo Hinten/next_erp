@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+import { findBash, gateEnv, gateScript } from './lib/gate-exec.js';
 import { REPO_ROOT } from './lib/repo-scan.js';
 import { jobBlocks, stripComments } from './lib/workflow-scan.js';
 
@@ -344,77 +345,7 @@ describe('ci-nfe.yml — the SEFAZ probe decides, alone and first', () => {
 // The gate, executed.
 // ---------------------------------------------------------------------------
 
-/**
- * A bash that can run the gate. On Linux (CI) that is plain `bash`; on Windows
- * it must be Git Bash — `bash` on a Windows PATH can be the WSL launcher, which
- * cannot see these temp paths.
- */
-function findBash() {
-  if (process.platform !== 'win32') return 'bash';
-  return (
-    [
-      process.env.GATE_TEST_BASH,
-      'C:/Program Files/Git/bin/bash.exe',
-      'C:/Program Files/Git/usr/bin/bash.exe',
-    ].find((p) => p && existsSync(p)) ?? null
-  );
-}
 const BASH = findBash();
-
-/** The Verdict step's `env:` block: static values, plus the set of dynamic keys. */
-function gateEnv(gateBody) {
-  const lines = gateBody.split('\n');
-  const at = lines.findIndex((l) => /^\s+env:\s*$/.test(l));
-  const indent = lines
-    .slice(at + 1)
-    .find((l) => /^\s+[A-Z_]+:/.test(l))
-    ?.match(/^\s*/)[0];
-  const stat = {};
-  const dynamic = new Set();
-  let heredocKey = null;
-  let heredoc = [];
-  for (const line of lines.slice(at + 1)) {
-    if (heredocKey) {
-      if (line.trim() === '' || line.match(/^\s*/)[0].length > indent.length) {
-        heredoc.push(line);
-        continue;
-      }
-      const deeper = Math.min(
-        ...heredoc.filter((l) => l.trim()).map((l) => l.match(/^\s*/)[0].length),
-      );
-      stat[heredocKey] =
-        heredoc
-          .map((l) => l.slice(deeper))
-          .join('\n')
-          .trim() + '\n';
-      heredocKey = null;
-    }
-    if (/^\s+run:/.test(line)) break;
-    if (!line.startsWith(indent) || /^\s*#/.test(line) || !line.trim()) continue;
-    const m = line.match(/^\s+([A-Z_]+):\s*(.*)$/);
-    if (!m) continue;
-    if (m[2] === '|') {
-      heredocKey = m[1];
-      heredoc = [];
-    } else if (m[2].includes('${{')) dynamic.add(m[1]);
-    else stat[m[1]] = m[2].replace(/^['"]|['"]$/g, '');
-  }
-  return { stat, dynamic };
-}
-
-/** The Verdict step's `run: |` script, dedented. */
-function gateScript(gateBody) {
-  const lines = gateBody.split('\n');
-  const at = lines.findIndex((l) => /^\s+run:\s*\|\s*$/.test(l));
-  const body = lines.slice(at + 1);
-  const indent = body.find((l) => l.trim()).match(/^\s*/)[0].length;
-  const out = [];
-  for (const line of body) {
-    if (line.trim() && line.match(/^\s*/)[0].length < indent) break;
-    out.push(line.slice(indent));
-  }
-  return out.join('\n');
-}
 
 describe.skipIf(!BASH)('CI gate (nfe) — the SEFAZ verdict, executed with synthetic inputs', () => {
   const gate = jobBlocks(read(FILE)).gate ?? '';

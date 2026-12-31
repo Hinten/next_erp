@@ -78,13 +78,29 @@ import { checkName, jobBlocks, stripComments, topBlock } from './lib/workflow-sc
  * where each guard names a recorded input the gate is allowed to accept as an
  * explanation for a skip. Keep in sync with each gate's `JOBS:` manifest —
  * assertion 9 checks that.
+ *
+ * `shards` is the N of the lane's `shard: i/N` jobs, and absent on a lane that
+ * does not shard. Assertion 5d compares it with what the workflow declares, in
+ * both directions, so un-sharding a lane or changing its count is an edit here.
  */
 const LANES = {
   '.github/workflows/e2e-cadastros.yml': {
     gate: 'E2E gate (cadastros)',
     scope: 'E2E scope (cadastros)',
     roots: ['@delfrance/web', '@delfrance/functions'],
-    jobs: [{ id: 'cadastros', check: 'cadastros / e2e', class: 'required' }],
+    // ⚠️ The two jobs are a PARTITION of one selection (`--shard=i/2`), the same
+    // relationship as e2e-vendas' two. `--shard` splits the top-level projects
+    // only, and `crud-cadastros` is a `dependencies` target of
+    // `crud-cadastros-recalculo`, so it runs whole in the shard that keeps the
+    // recalculo spec: `playwright test --list` on 1.65.2 gave 93 smoke tests in
+    // 1/2 and 89 smoke + 70 + 3 in 2/2, union 255, intersection empty
+    // (2026-12-31). Certifying either job alone would report a lane where the
+    // other half ran NOWHERE. Assertion 5d pins the numerators and the gate rows.
+    shards: 2,
+    jobs: [
+      { id: 'cadastros-1', check: 'cadastros-1 / e2e', class: 'required' },
+      { id: 'cadastros-2', check: 'cadastros-2 / e2e', class: 'required' },
+    ],
   },
   '.github/workflows/e2e-vendas.yml': {
     gate: 'E2E gate (vendas)',
@@ -94,7 +110,8 @@ const LANES = {
     // ⚠️ The two jobs are a PARTITION of one suite (`--shard=i/2`), not two
     // independent suites — same relationship as ci.yml's `CI test web 1of2|2of2`.
     // Certifying either alone would report a lane where half the specs ran
-    // NOWHERE while both jobs went green. Assertion 16 pins the numerators.
+    // NOWHERE while both jobs went green. Assertion 5d pins the numerators.
+    shards: 2,
     jobs: [
       { id: 'vendas-1', check: 'vendas-1 / e2e', class: 'required' },
       { id: 'vendas-2', check: 'vendas-2 / e2e', class: 'required' },
@@ -125,6 +142,7 @@ const LANES = {
     // 264 tests already saturated the runner's 4 vCPUs, so only more runners
     // could shorten it. Certifying fewer than all four would report a lane where
     // a quarter of the specs ran NOWHERE. Assertion 5d pins the numerators.
+    shards: 4,
     jobs: [
       { id: 'emulator-1', check: 'emulator-1 / e2e', class: 'required' },
       { id: 'emulator-2', check: 'emulator-2 / e2e', class: 'required' },
@@ -561,6 +579,64 @@ function stepScript(lines, i) {
 /** Same discovery shape as `env-example-location.test.js` — see its long note. */
 function findByPathspec(pathspec) {
   return gitLsFiles(pathspec);
+}
+
+/**
+ * What a gate fails to require of the given shard jobs, one line per broken
+ * link of the chain a shard's result travels:
+ *
+ *   needs: [… <id> …]  →  <VAR>: ${{ needs.<id>.result }}  →  <VAR>|required|<id> / e2e
+ *
+ * Comment lines are dropped first, so a link that exists only in prose is no
+ * link. The `needs:` list is split into ids and compared whole — a pattern with
+ * word boundaries accepts `x-1` for an id `x`. The last segment of the row is
+ * the name a call of e2e-reusable.yml publishes, `<caller job id> / e2e`: the
+ * gate looks the job up in the jobs API by that exact string.
+ */
+function shardGateOffences(gateBody, sharded) {
+  const lines = stripComments(gateBody).split('\n');
+  const needs = (
+    lines.map((l) => /^\s+needs\s*:\s*\[([^\]]*)\]\s*$/.exec(l)).find(Boolean)?.[1] ?? ''
+  )
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const bindings = lines
+    .map((l) =>
+      /^\s+([A-Z][A-Z0-9_]*)\s*:\s*\$\{\{\s*needs\.([A-Za-z0-9_-]+)\.result\s*\}\}\s*$/.exec(l),
+    )
+    .filter(Boolean)
+    .map((m) => ({ variable: m[1], job: m[2] }));
+  // The manifest is the `JOBS: |` block scalar: every line indented deeper
+  // than its key.
+  const at = lines.findIndex((l) => /^\s+JOBS\s*:\s*\|\s*$/.test(l));
+  const rows = [];
+  if (at !== -1) {
+    const indent = lines[at].match(/^\s*/)[0].length;
+    for (const line of lines.slice(at + 1)) {
+      if (line.trim() && line.match(/^\s*/)[0].length <= indent) break;
+      if (line.trim()) rows.push(line.trim());
+    }
+  }
+
+  const bad = [];
+  for (const id of sharded) {
+    if (!needs.includes(id)) bad.push(`gate does not \`needs:\` \`${id}\``);
+    const vars = bindings.filter((b) => b.job === id).map((b) => b.variable);
+    if (vars.length !== 1) {
+      bad.push(
+        `${vars.length} env var(s) of the gate are bound to \`needs.${id}.result\`, want exactly 1`,
+      );
+      continue;
+    }
+    const want = `${vars[0]}|required|${id} / e2e`;
+    const mine = rows.filter((r) => r.split('|')[0] === vars[0]);
+    if (mine.length !== 1 || mine[0] !== want) {
+      const found = mine.length ? mine.map((r) => `\`${r}\``).join(', ') : 'missing';
+      bad.push(`manifest row for \`${id}\` is ${found}, want \`${want}\``);
+    }
+  }
+  return bad;
 }
 
 /**
@@ -1975,6 +2051,24 @@ describe('CI lanes always report', () => {
       // every lane fell through and (a)–(e) evaporated with the test still
       // green. Same anti-vacuity lesson as 5c's `(a0)`.
       const sharded = Object.keys(jobs).filter((id) => /^\s+shard\s*:/m.test(jobs[id]));
+
+      // (a0) Per-lane anti-vacuity, BEFORE the `continue`. (f) below only says
+      //      that SOME lane is still detected as sharded, so one lane could lose
+      //      every `shard:` key and skip the whole block unnoticed: its jobs
+      //      would then each run the full selection, every test N times over,
+      //      all green. `shards` in LANES makes that a deliberate edit, and
+      //      catches the reverse too (a lane sharded without being registered).
+      expect(
+        sharded.length,
+        [
+          `${file} declares ${sharded.length} \`shard:\` job(s) (${sharded.join(', ') || 'none'}), but LANES pins \`shards: ${lane.shards ?? 0}\`.`,
+          '',
+          'Either the lane was (un)sharded on purpose — then change `shards` in LANES,',
+          'its `jobs:` rows and the gate manifest together — or a `shard:` input was',
+          'dropped, and the jobs that lost it now each run the WHOLE selection.',
+        ].join('\n'),
+      ).toBe(lane.shards ?? 0);
+
       if (sharded.length > 0) declaresShard.push(file);
       if (sharded.length === 0) continue;
       shardedLanes.push(file);
@@ -2012,6 +2106,9 @@ describe('CI lanes always report', () => {
       //     hole as ci.yml's vitest shards (5c).
       const ns = [...new Set(specs.map((x) => x.n))];
       expect(ns, `${file} mixes shard denominators: ${ns.join(', ')}.`).toHaveLength(1);
+      expect(ns[0], `${file} shards by ${ns[0]}, but LANES pins \`shards: ${lane.shards}\`.`).toBe(
+        lane.shards,
+      );
       expect(
         specs.map((x) => x.i).sort((a, b) => a - b),
         [
@@ -2079,6 +2176,106 @@ describe('CI lanes always report', () => {
         sharded.filter((id) => !lane.jobs.some((j) => j.id === id)),
         `${file} has shard jobs its gate does not certify.`,
       ).toEqual([]);
+
+      // (e2) ⭐ ...and the gate REQUIRES each of them, read off the WORKFLOW
+      //      alone. (e) and assertions 3, 8 and 9 all go through LANES, and 3
+      //      matches text: `needs.<id>.result` in a comment satisfies it, and
+      //      its `needs:` pattern accepts `cadastros-1` for an id `cadastros`.
+      //      Here the chain is followed link by link — shard job → the gate's
+      //      `needs:` list → the env var bound to that job's result → the
+      //      `required` manifest row carrying that var and the published name.
+      //      e2e-shard-gates.test.js then RUNS the verdict over those rows.
+      expect(
+        sharded.filter(
+          (id) =>
+            !/^\s+uses\s*:\s*\.\/\.github\/workflows\/e2e-reusable\.yml\s*$/m.test(
+              stripComments(jobs[id]),
+            ),
+        ),
+        `${file}: these \`shard:\` jobs do not call e2e-reusable.yml, so they publish no \`<id> / e2e\` check for the gate to find.`,
+      ).toEqual([]);
+      const gateOffences = shardGateOffences(jobs.gate ?? '', sharded);
+      expect(
+        gateOffences,
+        [
+          `${file}: the gate does not require every shard job the workflow declares.`,
+          '',
+          'The shard jobs are a PARTITION of one suite. One the gate does not need,',
+          'read and require can fail — or never run — under a green required check.',
+          '',
+          ...gateOffences.map((o) => `  - ${o}`),
+        ].join('\n'),
+      ).toEqual([]);
+    }
+
+    // (e3) Positive control for (e2): the same function over a gate that needs
+    //      one shard of two, binds the other's variable to the wrong job and
+    //      lets a shard skip must object to each. Without it, a pattern that
+    //      quietly matched nothing would report every gate as complete.
+    const control = shardGateOffences(
+      [
+        '    name: E2E gate (fixture)',
+        '    needs: [changes, fixture-1]',
+        '    if: always()',
+        '    steps:',
+        '      - name: Verdict',
+        '        env:',
+        '          # RESULT_SHARD_2: ${{ needs.fixture-2.result }}',
+        '          RESULT_SHARD_1: ${{ needs.fixture-1.result }}',
+        '          RESULT_SHARD_2: ${{ needs.fixture-1.result }}',
+        '          RESULT_SHARD_3: ${{ needs.fixture-3.result }}',
+        '          JOBS: |',
+        '            RESULT_SHARD_1|required|fixture-1 / e2e',
+        '            RESULT_SHARD_3|optional:not_fork|fixture-3 / e2e',
+        '        run: |',
+        '          set -uo pipefail',
+      ].join('\n'),
+      ['fixture-1', 'fixture-2', 'fixture-3'],
+    );
+    expect(control, 'the (e2) scanner no longer objects to an incomplete gate').toEqual([
+      '2 env var(s) of the gate are bound to `needs.fixture-1.result`, want exactly 1',
+      'gate does not `needs:` `fixture-2`',
+      '0 env var(s) of the gate are bound to `needs.fixture-2.result`, want exactly 1',
+      'gate does not `needs:` `fixture-3`',
+      'manifest row for `fixture-3` is `RESULT_SHARD_3|optional:not_fork|fixture-3 / e2e`, want `RESULT_SHARD_3|required|fixture-3 / e2e`',
+    ]);
+
+    // (e4) `<id> / e2e` holds only while the engine's suite job is still
+    //      called `e2e`. (That each shard job calls the engine is checked per
+    //      lane, under (e2).)
+    expect(
+      Object.keys(jobBlocks(read('.github/workflows/e2e-reusable.yml'))),
+      'e2e-reusable.yml no longer declares a job `e2e`: every `<caller> / e2e` manifest row now names a job that does not exist.',
+    ).toContain('e2e');
+
+    // (e5) The engine must APPLY what the callers declare. Everything above
+    //      reads the callers' `shard:` and `run_slot:` inputs; none of it holds
+    //      if the engine drops or rewrites them. An engine that ignores `shard`
+    //      runs the whole selection in every job, and one that passes a fixed
+    //      `--shard=1/2` runs the first half in every job and the rest in none,
+    //      with every job green. Same exact-line pin as 5e (f) for `grep`.
+    const engine = stripComments(read('.github/workflows/e2e-reusable.yml'));
+    for (const line of [
+      'E2E_SHARD: ${{ inputs.shard }}',
+      'if [ -n "$E2E_SHARD" ]; then args+=("--shard=$E2E_SHARD"); fi',
+      'E2E_RUN_SLOT: ${{ inputs.run_slot }}',
+    ]) {
+      expect(
+        engine.includes(line),
+        `e2e-reusable.yml no longer contains \`${line}\` — the \`shard\` or \`run_slot\` input of every sharded lane is dropped or rewritten.`,
+      ).toBe(true);
+    }
+    //      ...and nothing else may set them: a second `--shard` argument, or a
+    //      second binding of either variable, overrides the pinned one.
+    for (const [what, pattern] of [
+      ['a `--shard` argument', /args\+=\(\s*["']?--shard\b/g],
+      ['a binding of `E2E_SHARD`', /^\s+E2E_SHARD\s*:/gm],
+      ['a binding of `E2E_RUN_SLOT`', /^\s+E2E_RUN_SLOT\s*:/gm],
+    ]) {
+      expect(
+        (engine.match(pattern) ?? []).length,
+        `e2e-reusable.yml must contain ${what} exactly once.`,
+      ).toBe(1);
     }
 
     // (f) ⭐ Anti-vacuity for the LOOP itself, mirroring 5c's `(a0)`. Everything
@@ -2631,22 +2828,20 @@ describe('CI lanes always report', () => {
             );
           }
         }
-        // Two gate shapes exist on purpose, and the split is by JOB COUNT, not by
-        // lane family: a multi-job gate carries a `JOBS:` manifest, a single-job
-        // gate names its one job in `E2E_JOB_NAME`. The four domain lanes,
-        // e2e-vendas (sharded in two) and e2e-emulator (sharded in four) are
-        // manifest-shaped; e2e-cadastros is single-job. Unifying the two shapes is a deliberate
-        // follow-up. Either way the invariant is the same: the gate must look the
-        // job up by the name that job actually publishes.
-        if (gate.includes('JOBS: |')) {
-          if (!gate.includes(`|${job.class}|${job.check}`)) {
-            offenders.push(
-              `${file} → manifest row missing or changed for \`${job.check}\` (${job.class})`,
-            );
-          }
-        } else if (!gate.includes(`E2E_JOB_NAME: ${job.check}`)) {
+        // ONE gate shape: a `JOBS:` manifest, one row per certified job, whatever
+        // the job count. There used to be a second, a single-job gate naming
+        // its one job in `E2E_JOB_NAME`; e2e-cadastros was the last lane on it,
+        // until it was sharded in two. A gate without a manifest is refused
+        // rather than checked a second way: a shape no workflow uses is a shape
+        // nothing here exercises. The invariant under both was the same — the
+        // gate must look the job up by the name that job actually publishes.
+        if (!gate.includes('JOBS: |')) {
           offenders.push(
-            `${file} → single-job gate does not declare \`E2E_JOB_NAME: ${job.check}\``,
+            `${file} → the gate carries no \`JOBS:\` manifest, so \`${job.check}\` is certified by nothing this file can read`,
+          );
+        } else if (!gate.includes(`|${job.class}|${job.check}`)) {
+          offenders.push(
+            `${file} → manifest row missing or changed for \`${job.check}\` (${job.class})`,
           );
         }
       }
@@ -3588,8 +3783,10 @@ describe('CI lanes always report', () => {
       }
       const { loop, bad } = scan(file, gate);
       offenders.push(...bad);
-      // The manifest gates certify N jobs through a `$CERTIFY` file; the two
-      // single-suite e2e gates resolve one job name. Two shapes, one contract.
+      // The manifest gates certify N jobs through a `$CERTIFY` file; a
+      // single-suite gate resolves one job name. Two shapes, one contract —
+      // though since e2e-cadastros was sharded every lane is manifest-shaped,
+      // and only the positive control below still exercises the other branch.
       if (loop) variants[gate.includes('$CERTIFY') ? 'manifest' : 'single'].push({ file, loop });
     }
 

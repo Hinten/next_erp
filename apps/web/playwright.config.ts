@@ -108,6 +108,11 @@ export default defineConfig({
       // (including each spec's `afterAll` cleanup) to completion FIRST, so
       // by the time this spec's `Aplicar` fires the shared catalog is
       // quiescent.
+      //
+      // ⚠️ The same line decides how e2e-cadastros.yml's two `--shard=i/2`
+      // jobs split. Playwright shards top-level projects only, so
+      // `crud-cadastros` — a dependency here — is never divided: it runs
+      // whole in the shard that holds this spec (the last one).
       name: 'crud-cadastros-recalculo',
       testMatch: /recalcular-precos\.cadastros\.e2e\.spec\.ts$/,
       dependencies: ['crud-cadastros'],

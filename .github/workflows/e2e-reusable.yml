@@ -37,8 +37,14 @@ on:
           shard boundary falls between files, never inside a serial block. A
           spec that is NOT serial (theme-readability.emulator) can be split
           between shards, which is safe only because each of its tests is
-          independent: every worker seeds its own `e2ePrefix` graph.
+          independent: every worker seeds its own `e2ePrefix` graph. The
+          `*.smoke` specs e2e-cadastros shards are not serial either, and have
+          no `beforeAll`/`afterAll` and no seeded fixture of their own.
           ⚠️ It balances by TEST COUNT, not duration.
+          ⚠️ It splits the TOP-LEVEL projects only. A project that another
+          selected project lists in `dependencies` runs WHOLE in every shard
+          that keeps a test of the dependent one — `crud-cadastros` under
+          `crud-cadastros-recalculo`; see e2e-cadastros.yml.
         required: false
         default: ''
         type: string

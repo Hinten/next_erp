@@ -248,7 +248,9 @@ all, given that some NF-e defects only surface against the real SEFAZ server.
 `if: always()` and **nothing else**. Any other condition and it goes green in
 exactly the cases it exists to report on (behaviour 2 above).
 
-Multi-job lanes carry a manifest, one row per certified job:
+Every gate carries a manifest, one row per certified job — a one-job lane
+included (assertion 9 refuses a gate without one; `e2e-cadastros` was the last
+on the older single-job shape, until it was sharded):
 
 ```
 <result env var>|required|<published check-run name>
@@ -817,13 +819,21 @@ published.
   2026-10-15 and every open PR head has them (checked 2026-12-31). Exclude a
   workspace only once it is older than the oldest branch still open.
 
-### Sharding an e2e lane: `e2e-vendas` in two, `e2e-emulator` in four plus a carve-out — measured
+### Sharding an e2e lane: `e2e-cadastros` and `e2e-vendas` in two, `e2e-emulator` in four plus a carve-out — measured
 
-Both lanes call `e2e-reusable.yml` once per shard (`shard: i/N`, `run_slot`,
+All three lanes call `e2e-reusable.yml` once per shard (`shard: i/N`, `run_slot`,
 `slug`, `emulator: true`), each job with its own Emulator Suite, build and
 `next start`. Assertion 5d in `ci-lane-gates.test.js` covers any lane that
-declares a `shard:`: numerators exactly 1..N, identical `projects:`, distinct
-`run_slot` and `slug`, every shard certified by the gate.
+declares a `shard:`: the count `LANES` pins for it (`shards`), numerators
+exactly 1..N, identical `projects:`, distinct `run_slot` and `slug`, and a gate
+that requires every shard — the job in its `needs:`, one env var bound to
+`needs.<id>.result`, and a `required` manifest row carrying that var and the
+name `<id> / e2e`. It also pins the engine's side by exact line: `inputs.shard`
+reaches Playwright as the one `--shard` argument and `inputs.run_slot` as
+`E2E_RUN_SLOT`. `e2e-shard-gates.test.js` then RUNS each of the three gates
+under bash with synthetic results: red when any ONE shard failed, was
+cancelled, was skipped in scope, has no result or is missing from the run's job
+list; green when all passed, or when the scope job said skip.
 
 `e2e-emulator` was ONE job until 2026-12-29 and the slowest check on every PR.
 Over 8 runs that day:
@@ -881,6 +891,34 @@ no match; only a real run fails, so do not use `--list` as the proof.
 
 ⚠️ The three specs that retried did so again in the carved shard 4, so the theme
 spec was not what made them flaky. Their retries are still the lane's variance.
+
+⚠️ **`--shard` splits the TOP-LEVEL projects only, and `e2e-cadastros` is
+shaped by that.** The lane selects `smoke crud-cadastros
+crud-cadastros-recalculo`, and `crud-cadastros` is a `dependencies` target of
+the recalculo project (`playwright.config.ts`, #544). Playwright sets a
+dependency project aside before it computes the shard and puts it back WHOLE
+in each shard that still holds a test of the project depending on it (read in
+`createRootSuite`, 1.65.2). The recalculo spec is one `describe.serial` group
+and the last project of the selection, so that is the last shard alone. Listed
+with `playwright test --list` on 2026-12-31 — 255 tests unsharded, the union of
+the two shards equal to it and their intersection empty:
+
+| job | tests |
+| --- | --- |
+| `cadastros-1 / e2e` | 93 — `smoke` only, all 80 of `all-pages.smoke` among them |
+| `cadastros-2 / e2e` | 162 — `smoke` 89, `crud-cadastros` 70, `crud-cadastros-recalculo` 3 |
+
+- The count balance is over `smoke` plus the recalculo spec (185 tests), not
+  over the lane. Every CRUD spec runs in `cadastros-2`, one added later
+  included; `cadastros-1` grows with the route list of `all-pages.smoke`.
+- The quiescence the recalculo spec needs holds as it did in one job: in
+  `cadastros-2` every `crud-cadastros` test still finishes first.
+- ⚠️ Do not give the recalculo spec a job of its own: selecting its project
+  drags all of `crud-cadastros` into that job too (`--no-deps` is not an engine
+  input). And keep the three projects in BOTH shards — 5d fails two shards with
+  different `projects:`.
+- No job time is recorded here: the lane ran as one job until this split, and
+  the per-job figures come from real runs once both jobs have published.
 
 ⚠️ **Never split an e2e lane by adding a Playwright project.** The workflow YAML
 comes from the merge ref and `playwright.config.ts` from the PR head, so a
