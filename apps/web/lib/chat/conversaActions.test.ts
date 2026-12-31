@@ -80,7 +80,13 @@ describe('enterConversa', () => {
     enterConversa({ batch, db: DB, conversaId: 'c1', actor: ME, now: NOW });
 
     const patch = patchOf(set);
-    expect(Object.keys(patch).sort()).toEqual(['estadoConversa', 'ultima_modificacao', 'usuarios']);
+    expect(Object.keys(patch).sort()).toEqual([
+      'estadoConversa',
+      'iaPausadaEm',
+      'ultima_modificacao',
+      'usuarios',
+    ]);
+    expect(patch.iaPausadaEm).toBe(NOW);
     expect(patch.usuarios).toEqual({ __arrayUnion: 'op1' });
     expect(patch.estadoConversa).toBe(1);
     expect(patch.ultima_modificacao).toBe(NOW);
@@ -293,5 +299,30 @@ describe('setEtiqueta', () => {
     expect(evt.conteudo).toBe('Cor da conversa alterada');
     expect(evt.user_id).toBeNull();
     expect(evt.usarioMensagemOuterRef).toBeNull();
+  });
+});
+
+describe('iaPausadaEm', () => {
+  const target = { uid: 'op2', displayName: 'Bruno' };
+  const ctx = { db: DB, conversaId: 'c1', actor: ME, now: NOW, usuarios: ['op1'] };
+  it.each<[string, (batch: never) => void]>([
+    ['enter', (batch) => enterConversa({ ...ctx, batch })],
+    ['leave', (batch) => leaveConversa({ ...ctx, batch })],
+    ['finish', (batch) => finishConversa({ ...ctx, batch })],
+    ['transfer', (batch) => transferConversa({ ...ctx, batch, target })],
+    ['include', (batch) => includeAtendente({ ...ctx, batch, target })],
+  ])('%s takes the conversa from the AI', (_, agir) => {
+    const { batch, set } = fakeBatch();
+    agir(batch as never);
+    expect(patchOf(set).iaPausadaEm).toBe(NOW);
+  });
+
+  it.each<[string, (batch: never) => void]>([
+    ['a new name', (batch) => renameConversa({ ...ctx, batch, oldNome: 'A', newNome: 'B' })],
+    ['a colour', (batch) => setEtiqueta({ ...ctx, batch, cor: null })],
+  ])('%s does not', (_, agir) => {
+    const { batch, set } = fakeBatch();
+    agir(batch as never);
+    expect('iaPausadaEm' in patchOf(set)).toBe(false);
   });
 });

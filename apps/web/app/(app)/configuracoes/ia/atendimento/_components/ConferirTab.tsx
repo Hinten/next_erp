@@ -3,11 +3,12 @@
 import { Alert, Anchor, Button, Card, Group, Loader, SimpleGrid, Stack, Text } from '@mantine/core';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import Link from 'next/link';
-import type { ItemRevisaoIa } from '@delfrance/schemas';
+import { ESTADO_TURNO_IA, type EstadoTurnoIa, type ItemRevisaoIa } from '@delfrance/schemas';
 import { RetryAlert } from '@/components/feedback/RetryAlert';
 import { queryRetry } from '@/lib/query/queryRetry';
 import { useWhatsappClient } from '@/lib/whatsapp/client';
-import { ehErroDoWhatsapp, emDolar, rotuloDoMotivo } from './campos';
+import { rotuloDoMotivo } from '@/lib/chat/atendimentoIa';
+import { ehErroDoWhatsapp, emDolar } from './campos';
 
 function Coluna({ titulo, children }: { titulo: string; children: React.ReactNode }) {
   return (
@@ -24,6 +25,13 @@ const Texto = ({ children }: { children: React.ReactNode }) => (
     {children}
   </Text>
 );
+
+/** What became of a suggestion. In shadow mode there is nothing to say. */
+const DESTINO: Partial<Record<EstadoTurnoIa, string>> = {
+  [ESTADO_TURNO_IA.sugerido]: 'IA (ninguém usou ainda)',
+  [ESTADO_TURNO_IA.publicado]: 'IA (uma pessoa enviou)',
+  [ESTADO_TURNO_IA.recusado]: 'IA (não foi usada)',
+};
 
 function Item({ item }: { item: ItemRevisaoIa }) {
   const usadas = [...new Set(item.ferramentas.map((f) => f.nome))];
@@ -42,7 +50,7 @@ function Item({ item }: { item: ItemRevisaoIa }) {
           <Texto>{item.entrada || '(sem texto)'}</Texto>
         </Coluna>
         <SimpleGrid cols={{ base: 1, sm: 2 }}>
-          <Coluna titulo="IA">
+          <Coluna titulo={DESTINO[item.estado] ?? 'IA'}>
             {item.resposta !== null ? (
               <Texto>{item.resposta}</Texto>
             ) : (
@@ -125,7 +133,8 @@ export function ConferirTab() {
       )}
       {query.isSuccess && itens.length === 0 && !query.hasNextPage && (
         <Text size="sm" c="dimmed">
-          Nenhuma resposta ainda. Ligue o atendente e ponha uma conta no modo Sombra, na aba Geral.
+          Nenhuma resposta ainda. Ligue o atendente e ponha uma conta no modo Sombra ou Sugestão, na
+          aba Geral.
         </Text>
       )}
       {itens.map((item) => (

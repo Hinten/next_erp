@@ -11,6 +11,7 @@ import {
 } from '../../lib/whatsapp/notificacao';
 import { sweepStaleOutbound } from '../../lib/whatsapp/outbound';
 import { TURNO_IA_QUEUE } from '../../lib/ia/fila';
+import { avisarEsperaIa } from '../../lib/ia/avisar';
 import { varrerTurnosIa } from '../../lib/ia/varrer';
 import { readCacheDelta, readCacheMark } from '@delfrance/data/admin/cache';
 import { getDb } from './lib/admin';
@@ -137,14 +138,19 @@ export const reprocessStaleOutbound = onSchedule(
 );
 
 /**
- * AI attendant backstop: a customer message whose turn never finished goes to a person.
- * With the AI off the query is empty, so a tick costs one small indexed read.
+ * AI attendant backstop: a customer message whose turn never finished goes to a person, and
+ * a chat that waits too long for one rings the bell. With the AI off every query is empty,
+ * so a tick costs a few small indexed reads.
  */
 export const varrerAtendimentoIa = onSchedule(
   { schedule: 'every 5 minutes', timeZone: 'America/Sao_Paulo' },
   async () => {
     const { vistas, transferidas, erros } = await varrerTurnosIa(getDb());
-    if (vistas > 0) logger.info('[whatsapp] varrerAtendimentoIa', { vistas, transferidas });
+    const avisos = await avisarEsperaIa(getDb());
+    erros.push(...avisos.erros);
+    const { criados, resolvidos } = avisos;
+    if (vistas + criados + resolvidos > 0)
+      logger.info('[whatsapp] varrerAtendimentoIa', { vistas, transferidas, criados, resolvidos });
     if (erros.length > 0)
       logger.warn('[whatsapp] varrerAtendimentoIa had per-doc failures', {
         erros: erros.slice(0, 10),

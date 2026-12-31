@@ -69,8 +69,8 @@ firebase deploy --only firestore:indexes --project <project-id>
 | -------------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `processWhatsappNotification`    | `onTaskDispatched` (Cloud Tasks queue)                                                             | #527 — process one queued WhatsApp webhook change (resolve `Conta_Whatsapp` by `phone_number_id`, discover/create the contact, create-or-reopen the chat, attach the mensagem, auto-reply, advance status). Rate-limited + retry-with-backoff; the receiver enqueues, this runs in-process. Persists to `notificacoesWhatsapp` ONLY on retry-exhaustion / unresolved account. |
 | `reprocessWhatsappNotifications` | `onSchedule('every 10 minutes')`                                                                   | #527 — reprocess backstop for persisted `failed` notifications older than 1h (deletes on success, parks at the cap).                                                                                                                                                                                                                                                          |
-| `processarTurnoIa`               | `onTaskDispatched` (Cloud Tasks queue)                                                             | ADR 0017 — one turn of the AI attendant: transcribes voice notes, asks Vertex, writes the turn log. In shadow mode, the only one that works today, it sends nothing.                                                                                                                                                                                                          |
-| `varrerAtendimentoIa`            | `onSchedule('every 5 minutes')`                                                                    | ADR 0017 — hands to a person every customer message whose AI turn never finished.                                                                                                                                                                                                                                                                                             |
+| `processarTurnoIa`               | `onTaskDispatched` (Cloud Tasks queue)                                                             | ADR 0017 — one turn of the AI attendant: transcribes voice notes, asks Vertex, writes the turn log. It never sends anything itself: in suggestion mode a person does.                                                                                                                                                                                                         |
+| `varrerAtendimentoIa`            | `onSchedule('every 5 minutes')`                                                                    | ADR 0017 — hands to a person every customer message whose AI turn never finished, and rings the bell for a chat that waits too long for one.                                                                                                                                                                                                                                  |
 | `sendOutbound`                   | `onDocumentCreated` (`chat/{conversaId}/mensagem/{mensagemId}`, named `default` DB, `retry: true`) | #529 — send one outbound `mensagem` (operator reply / daily auto-reply) via the Cloud API and re-anchor it to the wamid. Delegates to `dispatchOutbound`; a TRANSACTIONAL claim (salva→enviando) makes concurrent redelivery send exactly once. Binds the **named `default`** DB (gotcha #8) — needs `FIREBASE_DATABASE_ID` inlined at build (see build.mjs).                 |
 | `reprocessStaleOutbound`         | `onSchedule('every 15 minutes')`                                                                   | #529 — stuck-outbound backstop (`sweepStaleOutbound`): re-drives `mensagem` docs stuck in `salva` OR `enviando` (with `mid == null`, a claim that crashed pre-re-anchor) between 10 min and 24 h old, via two collection-group queries on the `mensagem(estadoEnvio, timestamp)` index, each paged through the whole window (cap 500 per pass).                               |
 
@@ -108,6 +108,20 @@ AND raises an account from "Desligada". Before that:
 To check: write to the account from a phone that never did. Within a minute "Conferir"
 shows the answer, and the phone receives nothing from the AI.
 To stop: turn the attendant off. The next turn reads it.
+
+### Before an account goes to suggestion mode
+
+1. **Rules and indexes first**: `chat` (`estadoConversa`, `atendimentoIa.aguardandoPessoaDesde`)
+   is behind the "IA" tab, its badge, the alert of every open page and the bell; `avisos`
+   (`tipo`, `resolvidoEm`) is behind the bell. Without them each one scans its collection.
+2. **Then the functions and the App Hosting backend of this app, and `apps/web` last.** Older
+   functions drop the link between a message and its suggestion when they send it, and do not
+   end a suggestion that a person answered.
+
+To check: write to the account from a test phone. The suggestion shows in the chat, the "IA" tab
+and the sound on another page; the phone receives nothing until a person sends it.
+To stop: lower the account to "Sombra" or turn the attendant off. A suggestion that is already
+on the screen can still be sent.
 
 ## ⚠️ One-time IAM — the App Hosting backend enqueues Cloud Tasks
 

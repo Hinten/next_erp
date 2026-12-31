@@ -21,6 +21,7 @@ import { mensagemKey, useMensagensWindow, type TargetSpec } from '../_hooks/useM
 import { useThreadSearch } from '../_hooks/useThreadSearch';
 import { MensagemBubble } from './thread/MensagemBubble';
 import { ChatComposer } from './composer/ChatComposer';
+import { SugestaoIa } from './SugestaoIa';
 import { ThreadSearchBar } from './search/ThreadSearchBar';
 
 /** Distance (px) from the bottom under which we consider the view "stuck". */
@@ -374,6 +375,7 @@ export function MensagemThread({
         )}
       </Box>
 
+      <SugestaoIa conversaId={conversaId} conversa={conversa} />
       {searchMode ? (
         <ThreadSearchBar
           term={term}

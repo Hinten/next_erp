@@ -1237,3 +1237,50 @@ describe('dispatchOutbound — stale failure ownership', () => {
     expect(db.docs(MSG_COL).get('m1')).not.toHaveProperty('error');
   });
 });
+
+describe('dispatchOutbound — the AI attendant', () => {
+  function seedSugestao(db: FakeDb) {
+    seedWhatsappConversa(db);
+    Object.assign(db.docs(CHAT).get(CONV_ID)!, {
+      atendimentoIa: {
+        sessaoId: 's1',
+        status: 'ativa',
+        modo: 'sugestao',
+        motivo: null,
+        resumo: null,
+        iniciadoEm: TS_NOON,
+        aguardandoPessoaDesde: TS_NOON,
+      },
+    });
+    db.seed(`chat/${CONV_ID}/controleIa`, 'atual', { sessaoId: 's1', seq: 2, prazoTurno: 1 });
+  }
+  const espera = (db: FakeDb) =>
+    (db.docs(CHAT).get(CONV_ID)!.atendimentoIa as DocData).aguardandoPessoaDesde;
+  const enviar = async (db: FakeDb, extra: DocData) => {
+    const doc = outboundDoc(extra);
+    db.seed(MSG_COL, 'm1', doc);
+    return dispatchOutbound(asDb(db), CONV_ID, 'm1', doc as never, fakeDeps(fakeClient()));
+  };
+
+  it('a message a person typed ends the wait in the claim that sends it', async () => {
+    const db = new FakeDb();
+    seedSugestao(db);
+    expect((await enviar(db, { user_id: 'op1' })).kind).toBe('sent');
+    expect(espera(db)).toBeNull();
+    expect(db.docs(`chat/${CONV_ID}/controleIa`).get('atual')).toMatchObject({
+      seqAtendida: 2,
+      prazoTurno: null,
+    });
+  });
+
+  it('one that does not leave ends nothing', async () => {
+    const db = new FakeDb();
+    seedSugestao(db);
+    const { kind } = await enviar(db, {
+      user_id: 'op1',
+      whatsappDestino: { ...DESTINO, valor: '5511000000001' },
+    });
+    expect(kind).not.toBe('sent');
+    expect(espera(db)).toBe(TS_NOON);
+  });
+});

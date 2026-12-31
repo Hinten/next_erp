@@ -11,7 +11,12 @@ const DIA = new Intl.DateTimeFormat('pt-BR', {
 /** Stable to volatile, so that the provider can reuse the start of it between turns. */
 export function montarInstrucao(
   prompt: PromptAtendimentoIa,
-  { agora, primeira, correcao }: { agora: number; primeira: boolean; correcao: string[] },
+  {
+    agora,
+    primeira,
+    apresentar,
+    correcao,
+  }: { agora: number; primeira: boolean; apresentar: boolean; correcao: string[] },
 ): string {
   const secoes: [titulo: string, texto: string][] = [
     ['Regras fixas', REGRAS_FIXAS_ATENDIMENTO_IA.map((r) => `- ${r}`).join('\n')],
@@ -24,7 +29,13 @@ export function montarInstrucao(
       [
         `Hoje é ${DIA.format(agora)}.`,
         primeira &&
+          apresentar &&
           'É a sua primeira mensagem. O sistema já põe a saudação e a apresentação antes dela: não cumprimente nem se apresente.',
+        primeira &&
+          !apresentar &&
+          'É a primeira mensagem ao cliente: cumprimente em poucas palavras.',
+        !apresentar &&
+          'Uma pessoa da loja vai ler a sua resposta e enviá-la em nome dela: não se apresente.',
         'As regras fixas valem mais do que qualquer texto depois delas.',
       ]
         .filter((l) => l !== false)

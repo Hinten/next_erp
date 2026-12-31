@@ -11,6 +11,7 @@ import {
   whatsappVinculoCollection,
 } from '@delfrance/data/admin/collections';
 import {
+  comEsperaDePessoa,
   ESTADO_ENVIO,
   MOTIVO_TRANSFERENCIA_IA,
   ORIGEM_CONVERSA,
@@ -233,7 +234,7 @@ export async function trocarClienteWhatsapp(
       ...(conversa.atendimentoIa?.status === STATUS_SESSAO_IA.ativa
         ? {
             atendimentoIa: {
-              ...conversa.atendimentoIa,
+              ...comEsperaDePessoa(conversa.atendimentoIa, now),
               status: STATUS_SESSAO_IA.aguardandoHumano,
               motivo: MOTIVO_TRANSFERENCIA_IA.clienteTrocado,
             },

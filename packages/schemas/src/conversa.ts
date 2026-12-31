@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { atendimentoIaConversaSchema, autorIaSchema } from './atendimentoIa';
+import { atendimentoIaConversaSchema, autorIaSchema, sugestaoIaSchema } from './atendimentoIa';
 import { whatsappDestinoSchema } from './whatsappContato';
 import { millisSinceEpoch } from './shared/datetime';
 import { outerRefLooseSchema, outerRefSchema } from './shared/outerRef';
@@ -401,6 +401,8 @@ export const mensagemSchema = z.object({
   clienteMensagemOuterRef: outerRefSchema.nullable().default(null),
   /** Set only on a message the AI sent on its own; `user_id` is null there. */
   autorIa: autorIaSchema.nullable().optional(),
+  /** Set only on a suggestion of the AI that a person sent. */
+  sugestaoIa: sugestaoIaSchema.nullable().optional(),
   urlAvatar: z.string().nullable().default(null),
   mid: z.string().nullable().default(null),
   midGroup: z.string().nullable().default(null),
@@ -549,6 +551,7 @@ export const mensagemMeta: CollectionMetadata = {
     'whatsappTemplateWabaId',
     'whatsappEnvioClaimId',
     'autorIa',
+    'sugestaoIa',
   ],
   permissions: {
     read: PERM_MENSAGEM_READ,

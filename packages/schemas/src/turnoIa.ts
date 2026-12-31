@@ -15,6 +15,7 @@ export const estadoTurnoIaSchema = z.enum([
   'sombra',
   'sugerido',
   'publicado',
+  'recusado',
   'transferido',
   'descartado',
   'erro',
@@ -26,10 +27,12 @@ export const ESTADO_TURNO_IA = {
   gerando: 'gerando',
   /** Logged only: the account is in shadow mode. */
   sombra: 'sombra',
-  /** Waiting for a person to send, edit or ignore it. */
+  /** Waiting for a person to send, change or refuse it. */
   sugerido: 'sugerido',
   /** Became a mensagem. */
   publicado: 'publicado',
+  /** A suggestion a person discarded, or answered with a text of their own. */
+  recusado: 'recusado',
   /** Ended by calling a person. */
   transferido: 'transferido',
   /** Overtaken: a newer message, a person, a switch. */
@@ -58,8 +61,8 @@ export type UsoTurnoIa = z.infer<typeof usoTurnoIaSchema>;
  * deletes it too.
  *
  * It does not name the mensagem it became: `reanchor` (`apps/whatsapp` outbound)
- * re-creates a sent mensagem under another id. The link is `mensagem.autorIa.turnoId`,
- * which survives that.
+ * re-creates a sent mensagem under another id. The link is `mensagem.autorIa.turnoId`, or
+ * `mensagem.sugestaoIa.turnoId` when a person sent it: they survive that.
  */
 export const turnoIaSchema = z.object({
   sessaoId: z.string().min(1),
@@ -73,6 +76,13 @@ export const turnoIaSchema = z.object({
   entrada: z.string().default(''),
   /** The answer as the customer would read it. */
   resposta: z.string().nullable().default(null),
+  /** The picture that goes with the answer (`arquivos/{id}`). */
+  imagemArquivoId: z.string().min(1).nullable().default(null),
+  /**
+   * The customer proved to be this cliente, and the conversa is linked to another one. For
+   * the person to consider "Trocar cliente": nothing relinks by itself.
+   */
+  outroClienteId: z.string().min(1).nullable().default(null),
   motivo: motivoTransferenciaIaSchema.nullable().default(null),
   /** Technical detail of a block or a failure, for whoever investigates. */
   detalhe: z.string().max(500).nullable().default(null),
@@ -146,6 +156,8 @@ export const controleIaSchema = z.object({
     })
     .nullable()
     .default(null),
+  /** The turn whose suggestion waits for a person. There is one at most. */
+  sugestaoId: z.string().min(1).nullable().default(null),
   /** Messages whose audio gave no text: heard once, not in every turn. */
   audiosIlegiveis: z.array(z.string()).default([]),
   /** The turn being generated (its id), and until when no other may start. */

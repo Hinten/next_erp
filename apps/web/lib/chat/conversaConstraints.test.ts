@@ -26,6 +26,15 @@ describe('conversaConstraintSpecs — tab base filters', () => {
     ]);
   });
 
+  it('IA: whoever waits for a person, the longest first, whatever the saved order', () => {
+    expect(conversaConstraintSpecs({ tab: 'ia', ordem: 'cadastro_desc' })).toEqual([
+      { kind: 'where', op: '==', field: 'estadoConversa', value: 0 },
+      { kind: 'where', op: '>', field: 'atendimentoIa.aguardandoPessoaDesde', value: 0 },
+      { kind: 'orderBy', field: 'atendimentoIa.aguardandoPessoaDesde', direction: 'asc' },
+      { kind: 'limit', value: CONVERSA_PAGE_SIZE },
+    ]);
+  });
+
   it('Todas: no estado filter, default ultima_modificacao desc', () => {
     expect(conversaConstraintSpecs({ tab: 'todas', ordem: DEFAULT_ORDEM.todas })).toEqual([
       { kind: 'orderBy', field: 'ultima_modificacao', direction: 'desc' },

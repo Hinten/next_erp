@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import type { Firestore, Transaction } from 'firebase-admin/firestore';
+import type { Firestore, Transaction, UpdateData } from 'firebase-admin/firestore';
 import {
   configAtendimentoIaCollection,
   controleIaCollection,
   conversaCollection,
   mensagemCollection,
+  turnoIaCollection,
 } from '@delfrance/data/admin/collections';
 import {
   CONFIG_ATENDIMENTO_IA_WHATSAPP_DOC_ID,
@@ -18,6 +19,7 @@ import {
   type ConfigAtendimentoIa,
   type ControleIa,
   type Conversa,
+  type TurnoIa,
 } from '@delfrance/schemas';
 import { mensagemDoOperador } from '@/lib/whatsapp/autoria';
 import { sha256Hex } from '@/lib/whatsapp/ids';
@@ -54,6 +56,25 @@ export async function lerConfigIa(
 
 export const controleIaRef = (db: Firestore, conversaId: string) =>
   controleIaCollection.docRef(db, { conversaId }, CONTROLE_IA_DOC_ID);
+
+export const mudarControle = (
+  tx: Transaction,
+  db: Firestore,
+  conversaId: string,
+  patch: Partial<ControleIa>,
+) => tx.update(controleIaRef(db, conversaId), controleIaCollection.parseMerge(patch));
+
+export const mudarTurno = (
+  tx: Transaction,
+  db: Firestore,
+  conversaId: string,
+  turnoId: string,
+  patch: Partial<TurnoIa>,
+) =>
+  tx.update(
+    turnoIaCollection.docRef(db, { conversaId }, turnoId),
+    turnoIaCollection.parseMerge(patch) as UpdateData<TurnoIa>,
+  );
 
 /** The same conversa always gets the same answer, so the share is of customers. */
 export const sorteada = (conversaId: string, percentual: number) =>
@@ -136,6 +157,8 @@ export async function prepararSessaoIa(
       modo: conta.modo,
       motivo: comPessoa ? MOTIVO_TRANSFERENCIA_IA.atendenteRecente : null,
       resumo: null,
+      // Not even with a person: whoever wrote just now is still there.
+      aguardandoPessoaDesde: null,
       iniciadoEm: mensagemEm,
     },
     // A whole new document: nobody is confirmed and nothing is pending in a new session.

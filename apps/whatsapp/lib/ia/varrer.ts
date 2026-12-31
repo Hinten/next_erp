@@ -56,6 +56,7 @@ export async function varrerTurnosIa(
         chamarPessoa(tx, db, conversaId, sessao, {
           motivo: MOTIVO_TRANSFERENCIA_IA.falhaTecnica,
           resumo: null,
+          agora,
         });
         return true;
       });

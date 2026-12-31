@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
   verifyCaller: vi.fn(),
   get: vi.fn(),
   create: vi.fn(),
+  update: vi.fn(),
   dispatch: vi.fn(),
   messageRef: vi.fn(),
   list: vi.fn(),
@@ -16,7 +17,7 @@ const h = vi.hoisted(() => ({
 vi.mock('@/lib/firebase/admin', () => ({
   getAdminFirestore: () => ({
     runTransaction: async (callback: (tx: unknown) => Promise<unknown>) =>
-      callback({ get: h.get, create: h.create }),
+      callback({ get: h.get, create: h.create, update: h.update }),
   }),
 }));
 vi.mock('@delfrance/data/admin/collections', async (importActual) => {
@@ -144,6 +145,10 @@ describe('POST /api/whatsapp/template-message', () => {
     expect(await res.json()).toEqual({ ok: true, enviado: true, messageId: 'wamid.TEMPLATE' });
     expect(h.list).toHaveBeenCalledWith('123', template.name);
     const messageId = h.messageRef.mock.calls[0]![2];
+    // A person spoke to the customer: the AI does not answer alone.
+    expect(h.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'c1' }), {
+      iaPausadaEm: expect.any(Number),
+    });
     expect(h.create).toHaveBeenCalledWith(
       { id: 'outbox-doc' },
       expect.objectContaining({

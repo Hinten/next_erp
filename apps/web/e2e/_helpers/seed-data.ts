@@ -1727,6 +1727,50 @@ export async function seedSearchMessages(
 }
 
 /**
+ * Puts a conversa in the queue of the AI attendant, with one suggestion open: what
+ * `processarTurnoIa` leaves in suggestion mode. Returns the turn's id.
+ */
+export async function seedSugestaoIa(conversaId: string, resposta: string): Promise<string> {
+  const agora = Date.now();
+  const sessaoId = `${conversaId}-sessao-ia`;
+  const turnoId = `${conversaId}-turno-ia`;
+  const conversa = db().collection('chat').doc(conversaId);
+  await conversa.collection('turnosIa').doc(turnoId).set({
+    sessaoId,
+    seq: 1,
+    estado: 'sugerido',
+    modo: 'sugestao',
+    modelo: 'teste',
+    versaoPrompt: 0,
+    criadoEm: agora,
+    resposta,
+  });
+  await conversa.update({
+    atendimentoIa: {
+      sessaoId,
+      status: 'ativa',
+      modo: 'sugestao',
+      motivo: null,
+      resumo: null,
+      iniciadoEm: agora,
+      aguardandoPessoaDesde: agora,
+    },
+  });
+  return turnoId;
+}
+
+/** What the server does with a suggestion a person sent, for a route that is mocked. */
+export async function fecharSugestaoIa(conversaId: string, turnoId: string): Promise<void> {
+  const conversa = db().collection('chat').doc(conversaId);
+  await conversa.collection('turnosIa').doc(turnoId).update({ estado: 'publicado' });
+  await conversa.update({ 'atendimentoIa.aguardandoPessoaDesde': null });
+}
+
+export async function lerConversa(conversaId: string): Promise<Record<string, unknown>> {
+  return (await db().collection('chat').doc(conversaId).get()).data() ?? {};
+}
+
+/**
  * Teardown for `seedConversas`: delete each seeded conversa's `mensagem`
  * subcollection (Firestore never cascades) then the conversa docs — swept by
  * the run-scoped `nome` prefix, so UI-created rows on the prefix go too.
@@ -1749,8 +1793,10 @@ export async function cleanupConversas(prefix: string): Promise<void> {
     }
   };
   for (const convDoc of snap.docs) {
-    const msgs = await convDoc.ref.collection('mensagem').get();
-    await deleteChunked(msgs.docs.map((m) => m.ref));
+    for (const sub of ['mensagem', 'turnosIa']) {
+      const docs = await convDoc.ref.collection(sub).get();
+      await deleteChunked(docs.docs.map((m) => m.ref));
+    }
     const ids = whatsappFixtureIds(prefix, convDoc.id);
     await deleteChunked([
       db().collection('whatsappIdentidades').doc(ids.identidadeId),

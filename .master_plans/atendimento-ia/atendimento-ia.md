@@ -258,6 +258,7 @@ The repository is public: real chats, playbooks and prompts stay in Firestore or
 - An order the AI created for a customer nobody confirmed must not prove who that customer is (10a, 10c): its number and address came from the chat. `confirmar_cliente` ignores drafts; once `atendimentoIa` exists on the pedido, it must ignore those orders too, unless the session that made them was confirmed. The same for an e-mail the AI writes on a cliente.
 - The settings page offers only the modes in `MODOS_DISPONIVEIS_IA`. Steps 6, 8 and 12 each add theirs with the code that runs it. Discount, order value and the tool switches join the page in 10a, and the Devoluções tab in 11.
 - Step 6 runs the same `gerarTurno` as the Testar tab, with the real customer tools. It must read `memoria.transferencia`, pass the raw texts of the session as `textosDoCliente`, and count an unknown model in the daily spend with a high price, since `custoUsd` answers null for it.
+- Until step 12, a turn in automatic mode ends as a suggestion (`concluirTurno`). That step must then publish it, and give it back the presentation and "assistente virtual", which a suggestion leaves out because a person sends it (`apresentar` in `gerarTurno`).
 - Step 2 must be in production before step 6, or the function can start without its indexes.
 - New transactions go in `firestore-transaction-inventory.test.js`.
 

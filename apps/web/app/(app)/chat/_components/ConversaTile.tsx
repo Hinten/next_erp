@@ -16,10 +16,12 @@ import {
 import { IconAlertCircle, IconCheck, IconChecks, IconClock, IconPencil } from '@tabler/icons-react';
 import {
   ESTADO_ENVIO,
+  esperaPessoaDesde,
   idFromRef,
   type Conversa,
   type EstadoEnvioMensagem,
 } from '@delfrance/schemas';
+import { motivoDaEspera } from '@/lib/chat/atendimentoIa';
 import { etiquetaTint } from '@/lib/chat/etiquetaCores';
 import { lastMensagemPreview } from '@/lib/chat/preview';
 import { apresentacaoMensagem } from '@/lib/chat/direcao';
@@ -242,6 +244,11 @@ export function ConversaTile({
                 />
               </Group>
             </Group>
+            {esperaPessoaDesde(conversa) !== null && (
+              <Text size="xs" fw={600} c={tint ? tint.color : 'orange'} lineClamp={1}>
+                IA: {motivoDaEspera(conversa)}
+              </Text>
+            )}
           </Stack>
         </Group>
       </Box>

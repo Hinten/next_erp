@@ -67,7 +67,11 @@ export function BulkActionsBar({
         // default on parse, so a converted merge would clobber untouched fields
         // (nome/origem/…). Strip the converter to write only the intended keys.
         const patch: Record<string, unknown> = { ultima_modificacao: now };
-        if (estadoNum !== null) patch.estadoConversa = estadoNum;
+        if (estadoNum !== null) {
+          patch.estadoConversa = estadoNum;
+          // A person decided what happens to it: the AI does not answer alone.
+          patch.iaPausadaEm = now;
+        }
         if (alterarCor) patch.cor_etiqueta = cor;
         batch.set(conversaCollection.docRef(db, {}, conversaId).withConverter(null), patch, {
           merge: true,

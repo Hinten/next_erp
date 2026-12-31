@@ -22,6 +22,7 @@ const PERM_INTEGRACAO_DELETE = 1n << 58n;
 export const MODOS_DISPONIVEIS_IA: readonly ModoAtendimentoIa[] = [
   MODO_ATENDIMENTO_IA.desligada,
   MODO_ATENDIMENTO_IA.sombra,
+  MODO_ATENDIMENTO_IA.sugestao,
 ];
 
 /** What a WhatsApp account still needs before the AI can work on it. */

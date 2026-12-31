@@ -36,6 +36,7 @@ import {
   testarIaRespostaSchema,
   type ConfigAtendimentoIaEditavel,
   type TestarIaPedido,
+  type ResponderSugestaoIa,
   type RevisaoIaResposta,
   type TestarIaResposta,
 } from '@delfrance/schemas';
@@ -258,6 +259,8 @@ export interface WhatsappClient {
   iaTestar(pedido: TestarIaPedido): Promise<TestarIaResposta>;
   /** What the AI wrote beside what people answered. `null` = the newest. */
   iaRevisao(cursor: string | null): Promise<RevisaoIaResposta>;
+  /** Sends or discards what the AI suggested (PERM.chat.write + PERM.mensagem.write). */
+  iaSugestao(pedido: ResponderSugestaoIa): Promise<unknown>;
   templates(conversaId: string): Promise<{ modelos: WhatsappModelo[] }>;
   templateMessage(
     conversaId: string,
@@ -467,6 +470,7 @@ export function createWhatsappClient(config: {
         `/api/whatsapp/ia/revisao${cursor === null ? '' : `?cursor=${cursor}`}`,
         revisaoIaRespostaSchema,
       ),
+    iaSugestao: (pedido) => call('POST', '/api/whatsapp/ia/sugestao', okSchema, pedido),
     iaPublicar: (pedido) =>
       call('POST', '/api/whatsapp/ia/publicar', z.object({ numero: z.number().int() }), pedido),
     templates: (conversaId) =>

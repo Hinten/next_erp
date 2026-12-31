@@ -2,11 +2,7 @@
 
 import { useState } from 'react';
 import { NumberInput } from '@mantine/core';
-import {
-  motivoTransferenciaIaSchema,
-  type ConfigAtendimentoIaEditavel,
-  type MotivoTransferenciaIa,
-} from '@delfrance/schemas';
+import type { ConfigAtendimentoIaEditavel } from '@delfrance/schemas';
 import { DecimalInput } from '@delfrance/ui';
 import { WhatsappClientHttpError, WhatsappClientNetworkError } from '@/lib/whatsapp/client';
 
@@ -15,9 +11,6 @@ export const ehErroDoWhatsapp = (
   err: unknown,
 ): err is WhatsappClientHttpError | WhatsappClientNetworkError =>
   err instanceof WhatsappClientHttpError || err instanceof WhatsappClientNetworkError;
-
-export const rotuloDoMotivo = (m: MotivoTransferenciaIa) =>
-  (motivoTransferenciaIaSchema.meta()?.labels as Record<string, string> | undefined)?.[m] ?? m;
 
 export const emDolar = (usd: number | null) =>
   usd === null

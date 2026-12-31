@@ -34,14 +34,15 @@ const indexes = (
   }
 ).indexes;
 
-/** Equality / array-contains fields (any order), then the sort fields in order. */
+/** Equality / array-contains fields (any order), then the sort fields in order. A range is
+ * on the field it sorts by, so the sort entry covers it. */
 function requiredFields(specs: ConstraintSpec[]): { prefix: IndexField[]; sort: IndexField[] } {
   const prefix: IndexField[] = [];
   const sort: IndexField[] = [];
   for (const s of specs) {
     if (s.kind === 'where' && s.op === 'array-contains') {
       prefix.push({ fieldPath: s.field, arrayConfig: 'CONTAINS' });
-    } else if (s.kind === 'where') {
+    } else if (s.kind === 'where' && s.op === '==') {
       prefix.push({ fieldPath: s.field, order: 'ASCENDING' });
     } else if (s.kind === 'orderBy') {
       sort.push({

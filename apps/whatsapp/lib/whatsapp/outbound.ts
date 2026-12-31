@@ -90,6 +90,7 @@ import {
   type WhatsAppClient,
 } from '@delfrance/integrations-whatsapp-cloud-api';
 
+import { prepararRespostaDePessoa } from '@/lib/ia/sugestao';
 import { mensagemDocId } from './ids';
 import { telefoneAtual } from './contatos';
 import {
@@ -540,6 +541,16 @@ async function claimOutbound(
     }
     if (expectedUpdateTime && !snap.updateTime?.isEqual(expectedUpdateTime))
       return { kind: 'skip', reason: 'conteúdo alterado; aguarda nova tentativa' };
+    // Only on the first claim: a re-drive minutes later answers nothing new.
+    const encerrarIa =
+      fresh.estadoEnvio === ESTADO_ENVIO.salva
+        ? await prepararRespostaDePessoa(txn, db, {
+            conversaId,
+            conversa: conversation,
+            mensagem: fresh,
+            escritaEm: snap.createTime?.toMillis() ?? null,
+          })
+        : null;
     // Flip to `enviando` (a no-op for an already-`enviando` sweep re-drive).
     const claimId = randomUUID();
     txn.set(
@@ -550,6 +561,7 @@ async function claimOutbound(
       }),
       { merge: true },
     );
+    encerrarIa?.();
     return {
       kind: 'claimed',
       destino: destination,

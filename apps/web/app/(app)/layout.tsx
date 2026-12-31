@@ -13,6 +13,7 @@ import { RecordRecoveryProvider } from './_components/RecordRecoveryProvider';
 import { DebugBadge } from './_components/DebugBadge';
 import { TenantBadge } from './_components/TenantBadge';
 import { ColorSchemeToggle } from './_components/ColorSchemeToggle';
+import { AlertaFilaIa } from './_components/AlertaFilaIa';
 import { AvisosBell } from './_components/AvisosBell';
 import { UserMenu } from './_components/UserMenu';
 
@@ -77,6 +78,7 @@ function AuthenticatedShell({ children }: { children: ReactNode }) {
         </AppShell.Section>
       </AppShell.Navbar>
       <AppShell.Main>
+        <AlertaFilaIa key={`fila-ia-${user.uid}`} />
         <SavedDeletionProvider key={user.uid}>
           <RecordRecoveryProvider>{children}</RecordRecoveryProvider>
         </SavedDeletionProvider>

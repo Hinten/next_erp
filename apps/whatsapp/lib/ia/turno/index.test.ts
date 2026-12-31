@@ -65,8 +65,9 @@ function montar(
       executar: async () => ({ pedidos: [{ situacao: 'pagamento confirmado' }] }),
     },
   };
-  const rodar = () =>
+  const rodar = (extra: { apresentar?: boolean } = {}) =>
     gerarTurno({
+      ...extra,
       conversar: async (args) => {
         pedidos.push({ ...args, mensagens: [...args.mensagens] });
         const r = roteiro[pedidos.length - 1];
@@ -98,6 +99,35 @@ describe('gerarTurno', () => {
       fim: 'resposta',
       texto: 'Temos Camiseta por R$\u00a050,00.',
     });
+  });
+
+  it('does not introduce itself when a person sends the answer', async () => {
+    const t = montar([diz('Oi! Temos sim.')], [cliente('tem camiseta?')], {}, {});
+    expect(await t.rodar({ apresentar: false })).toEqual({
+      fim: 'resposta',
+      texto: 'Oi! Temos sim.',
+    });
+    const { instrucao } = t.pedidos[0]!;
+    expect(instrucao).toContain('cumprimente em poucas palavras');
+    expect(instrucao).not.toContain('não cumprimente');
+  });
+
+  it('counts the shorter limit of a message with a picture', async () => {
+    for (const [tamanho, fim] of [
+      [1_024, 'resposta'],
+      [1_025, 'transferir'],
+    ] as const) {
+      const t = montar(
+        [diz('a'.repeat(tamanho)), diz('a'.repeat(tamanho))],
+        [cliente('oi'), loja('Olá!'), cliente('tem foto?')],
+      );
+      // The answer that is refused leaves its picture behind, so the second one brings it back.
+      Object.defineProperty(t.memoria, 'imagem', {
+        get: () => ({ arquivoId: 'a1', url: 'https://x/a1' }),
+        set: () => {},
+      });
+      expect((await t.rodar()).fim).toBe(fim);
+    }
   });
 
   it('sends the rules first, the date of Brazil, and no CPF or e-mail', async () => {

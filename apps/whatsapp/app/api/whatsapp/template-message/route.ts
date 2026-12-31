@@ -117,6 +117,11 @@ export async function POST(req: Request): Promise<NextResponse> {
         data_cadastro: Date.now(),
       });
       tx.create(ref, data);
+      // A person spoke to the customer, even without entering: the AI does not answer alone.
+      tx.update(
+        conversaCollection.docRef(db, {}, body.conversaId),
+        conversaCollection.parseMerge({ iaPausadaEm: Date.now() }),
+      );
       return data;
     });
     const result = await dispatchOutbound(db, body.conversaId, messageId, data);

@@ -5,6 +5,7 @@ import { VertexApiError, type ConversarArgs, type RespostaModelo } from '@delfra
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
 import {
   arquivoCollection,
+  avisoCollection,
   clienteCollection,
   configAtendimentoIaCollection,
   controleIaCollection,
@@ -16,12 +17,14 @@ import {
   turnoIaCollection,
 } from '@delfrance/data/admin/collections';
 import {
+  CODIGO_SUGESTAO_MENSAGEM_NOVA,
   CONFIG_ATENDIMENTO_IA_WHATSAPP_DOC_ID,
   configAtendimentoIaSchema,
   ESTADO_CONVERSA,
   ESTADO_ENVIO,
   INTEGRACAO_TIPO,
   MODO_ATENDIMENTO_IA,
+  TIPO_AVISO,
   type ConfigAtendimentoIa,
 } from '@delfrance/schemas';
 import type { z } from 'zod';
@@ -30,8 +33,10 @@ import { trocarClienteWhatsapp } from '@/lib/whatsapp/trocarCliente';
 import type { TarefaTurnoIa } from './fila';
 import { gastoHoje } from './limites';
 import { LEASE_TURNO_MS, processarTurnoIa, type ProcessarTurnoDeps } from './processarTurno';
+import { avisarEsperaIa } from './avisar';
 import { lerRevisao } from './revisao';
 import { controleIaRef, PRAZO_TURNO_MS } from './sessao';
+import { prepararRespostaDePessoa, responderSugestaoIa } from './sugestao';
 import { varrerTurnosIa } from './varrer';
 
 // From the webhook to the turn log, on real transactions. Only Google and the queue are fake.
@@ -736,4 +741,315 @@ it('the counters expire, and are nobody else’s', async () => {
   const meus = docs.filter((d) => d.id.includes(id));
   expect(meus.map((d) => d.get('used') as number)).toEqual([1, 1]);
   for (const d of docs) expect(d.get('expiraEm').toMillis()).toBeGreaterThan(Date.now());
+});
+
+describe('suggestion mode', () => {
+  beforeEach(() => configurar({}, MODO_ATENDIMENTO_IA.sugestao));
+
+  /** A customer message answered by the AI: the chat with one suggestion open. */
+  async function sugerida(texto = 'tem camiseta?') {
+    await chega(texto);
+    await rodar([diz('Temos sim!')]);
+    const { id } = await conversaDaConta();
+    const { sugestaoId } = (await controle(id))!;
+    return { id, turnoId: sugestaoId! };
+  }
+  const entrar = (id: string, uid = 'operador-1') =>
+    conversaCollection.merge(db, {}, id, {
+      usuarios: [uid],
+      estadoConversa: ESTADO_CONVERSA.emResposta,
+    });
+  const enviar = (
+    { id, turnoId }: { id: string; turnoId: string },
+    extra: { texto?: string; comImagem?: boolean; mesmoAssim?: boolean } = {},
+  ) =>
+    responderSugestaoIa(db, 'operador-1', {
+      acao: 'enviar',
+      conversaId: id,
+      turnoId,
+      texto: 'Temos sim!',
+      comImagem: false,
+      mesmoAssim: false,
+      ...extra,
+    });
+  const enviadas = async (id: string) =>
+    (await mensagemCollection.ref(db, { conversaId: id }).where('user_id', '!=', null).get()).docs
+      .map((d) => mensagemCollection.parseRead(d.data()))
+      .filter((m) => m.sugestaoIa);
+  /** What the claim of `dispatchOutbound` does with a message a person typed. */
+  const saiMensagemDePessoa = (
+    conversaId: string,
+    {
+      escritaEm = Date.now(),
+      ...extra
+    }: { escritaEm?: number | null } & Record<string, unknown> = {},
+  ) =>
+    db.runTransaction(async (tx) => {
+      const conversa = conversaCollection.parseRead(
+        (await tx.get(conversaCollection.docRef(db, {}, conversaId))).data(),
+      );
+      const encerrar = await prepararRespostaDePessoa(tx, db, {
+        conversaId,
+        conversa,
+        escritaEm,
+        mensagem: mensagemCollection.parse({
+          user_id: 'operador-1',
+          conteudo: 'Oi',
+          timestamp: Date.now(),
+          ...extra,
+        }),
+      });
+      encerrar?.();
+      return encerrar !== null;
+    });
+
+  it('leaves the answer for a person, and sends nothing', async () => {
+    await chega('tem camiseta?');
+    const antes = await conversaDaConta();
+    const lista = await mensagens(antes.id);
+    const { pedidos } = await rodar([diz('Temos sim!')]);
+    const [turno] = await turnos(antes.id);
+    // Without the presentation: it leaves as a message of the person who sends it.
+    expect(turno).toMatchObject({ estado: 'sugerido', modo: 'sugestao', resposta: 'Temos sim!' });
+    expect(pedidos[0]!.instrucao).toContain('Uma pessoa da loja vai ler');
+    expect(await mensagens(antes.id)).toEqual(lista);
+    const depois = await conversaDaConta();
+    expect(depois.atendimentoIa).toEqual({
+      ...antes.atendimentoIa,
+      aguardandoPessoaDesde: expect.any(Number),
+    });
+    expect(depois).toEqual({ ...antes, atendimentoIa: depois.atendimentoIa });
+  });
+
+  it('a newer answer replaces it, and the wait counts from the first', async () => {
+    const { id, turnoId } = await sugerida();
+    const desde = (await conversaDaConta()).atendimentoIa!.aguardandoPessoaDesde;
+    await chega('e calça?');
+    await rodar([diz('Também.')]);
+    expect(await turnos(id)).toMatchObject([
+      { estado: 'descartado', detalhe: 'mensagemNova' },
+      { estado: 'sugerido', resposta: 'Também.' },
+    ]);
+    expect((await controle(id))!.sugestaoId).not.toBe(turnoId);
+    expect((await conversaDaConta()).atendimentoIa!.aguardandoPessoaDesde).toBe(desde);
+    await entrar(id);
+    await expect(enviar({ id, turnoId })).rejects.toThrow('já foi respondida');
+  });
+
+  it('a suggestion that expired does not stop the next turn', async () => {
+    const { id, turnoId } = await sugerida();
+    await turnoIaCollection.docRef(db, { conversaId: id }, turnoId).delete();
+    await chega('e calça?');
+    expect((await rodar([diz('Também.')])).desfecho).toMatchObject({ fim: 'sugerido' });
+  });
+
+  it('a person sends it as theirs, once', async () => {
+    const s = await sugerida();
+    await expect(enviar(s)).rejects.toThrow('Entre na conversa');
+    await entrar(s.id, 'outra-pessoa');
+    await expect(enviar(s)).rejects.toThrow('Entre na conversa');
+    await entrar(s.id);
+    const fins = await Promise.allSettled([enviar(s), enviar(s)]);
+    expect(fins.map((f) => f.status).sort()).toEqual(['fulfilled', 'rejected']);
+    const [mensagem, ...resto] = await enviadas(s.id);
+    expect(resto).toEqual([]);
+    expect(mensagem).toMatchObject({
+      tipo: 'c',
+      estadoEnvio: ESTADO_ENVIO.salva,
+      conteudo: 'Temos sim!',
+      user_id: 'operador-1',
+      usarioMensagemOuterRef: 'documents/usuarios/operador-1',
+      whatsappIntegracaoId: conta,
+      sugestaoIa: { turnoId: s.turnoId, editada: false },
+    });
+    expect(mensagem!.autorIa ?? null).toBeNull();
+    expect(mensagem!.whatsappDestino).toEqual((await conversaDaConta()).whatsappDestino);
+    expect((await turnos(s.id))[0]!.estado).toBe('publicado');
+    expect((await controle(s.id))!.sugestaoId).toBeNull();
+    expect((await conversaDaConta()).atendimentoIa!.aguardandoPessoaDesde).toBeNull();
+    // Leaving for WhatsApp closes nothing more: there may be a newer suggestion by then.
+    expect(await saiMensagemDePessoa(s.id, { sugestaoIa: mensagem!.sugestaoIa })).toBe(false);
+    // The next turn knows what was said, and it is not the first any more.
+    await chega('e calça?');
+    const { pedidos } = await rodar([diz('Também.')]);
+    expect(pedidos[0]!.mensagens.at(-2)).toEqual({ papel: 'modelo', texto: 'Temos sim!' });
+  });
+
+  it('says that the customer wrote again, and sends anyway only when told', async () => {
+    const s = await sugerida();
+    await entrar(s.id);
+    await chega('esquece, quero calça');
+    await expect(enviar(s)).rejects.toMatchObject({ code: CODIGO_SUGESTAO_MENSAGEM_NOVA });
+    expect(await enviadas(s.id)).toEqual([]);
+    await enviar(s, { mesmoAssim: true, texto: 'Temos sim! E calça também.' });
+    expect((await enviadas(s.id))[0]!.sugestaoIa!.editada).toBe(true);
+    // The newer message still has its turn, and the customer still waits.
+    expect((await controle(s.id))!.prazoTurno).not.toBeNull();
+    expect((await conversaDaConta()).atendimentoIa!.aguardandoPessoaDesde).not.toBeNull();
+    expect((await rodar([diz('Temos calça.')])).desfecho).toMatchObject({ fim: 'sugerido' });
+  });
+
+  it('sends the picture with the text as its caption', async () => {
+    const s = await sugerida();
+    await entrar(s.id);
+    await turnoIaCollection.merge(db, { conversaId: s.id }, s.turnoId, { imagemArquivoId: conta });
+    await expect(enviar(s, { comImagem: true })).rejects.toThrow('A foto não existe mais');
+    const arquivo = arquivoCollection.docRef(db, {}, conta);
+    await arquivo.set({ markedForDeletionAt: Date.now() } as never);
+    await expect(enviar(s, { comImagem: true })).rejects.toThrow('A foto não existe mais');
+    await arquivo.set({ markedForDeletionAt: null } as never);
+    await expect(enviar(s, { comImagem: true, texto: 'a'.repeat(1_025) })).rejects.toThrow('1024');
+    await enviar(s, { comImagem: true });
+    expect((await enviadas(s.id))[0]).toMatchObject({
+      image: { image: `documents/arquivos/${conta}`, caption: 'Temos sim!' },
+      anexoStorage: `documents/arquivos/${conta}`,
+      sugestaoIa: { editada: false },
+    });
+  });
+
+  it('a picture left out is an edit, and a long text goes without it', async () => {
+    const s = await sugerida();
+    await entrar(s.id);
+    await turnoIaCollection.merge(db, { conversaId: s.id }, s.turnoId, { imagemArquivoId: conta });
+    await enviar(s);
+    const [mensagem] = await enviadas(s.id);
+    expect(mensagem!.sugestaoIa!.editada).toBe(true);
+    expect(mensagem!.image ?? null).toBeNull();
+  });
+
+  it('does not send after the 24 hours of WhatsApp', async () => {
+    const s = await sugerida();
+    await entrar(s.id);
+    await expect(
+      responderSugestaoIa(
+        db,
+        'operador-1',
+        {
+          acao: 'enviar',
+          conversaId: s.id,
+          turnoId: s.turnoId,
+          texto: 'Oi',
+          comImagem: false,
+          mesmoAssim: false,
+        },
+        Date.now() + 24 * 3_600_000,
+      ),
+    ).rejects.toThrow('janela de 24 horas');
+  });
+
+  it('discarded, the customer still waits for a person', async () => {
+    const { id, turnoId } = await sugerida();
+    await responderSugestaoIa(db, 'operador-1', { acao: 'descartar', conversaId: id, turnoId });
+    expect((await turnos(id))[0]).toMatchObject({ estado: 'recusado', detalhe: 'descartada' });
+    expect((await controle(id))!.sugestaoId).toBeNull();
+    expect((await conversaDaConta()).atendimentoIa!.aguardandoPessoaDesde).not.toBeNull();
+  });
+
+  it('a message a person typed ends the suggestion and the wait', async () => {
+    const { id } = await sugerida();
+    expect(await saiMensagemDePessoa(id)).toBe(true);
+    expect((await turnos(id))[0]).toMatchObject({ estado: 'recusado', detalhe: 'respondida' });
+    expect(await controle(id)).toMatchObject({ sugestaoId: null, prazoTurno: null });
+    expect((await conversaDaConta()).atendimentoIa!.aguardandoPessoaDesde).toBeNull();
+  });
+
+  it('and the turn that is running, which finds nothing to do', async () => {
+    await chega('tem camiseta?');
+    const { id } = await conversaDaConta();
+    const { desfecho } = await rodar([
+      async () => {
+        await saiMensagemDePessoa(id);
+        return diz('Temos sim!');
+      },
+    ]);
+    expect(desfecho).toMatchObject({ fim: 'descartado', motivo: 'semLease' });
+    expect(await controle(id)).toMatchObject({ seqAtendida: 1, sugestaoId: null });
+    expect((await conversaDaConta()).atendimentoIa!.aguardandoPessoaDesde).toBeNull();
+  });
+
+  it.each<[string, () => Promise<Record<string, unknown>>]>([
+    ['the customer wrote after it', async () => ({ escritaEm: segundo() - 5_000 })],
+    ['it is not from a person', async () => ({ user_id: null })],
+  ])('a message closes nothing when %s', async (_, extra) => {
+    const { id, turnoId } = await sugerida();
+    expect(await saiMensagemDePessoa(id, await extra())).toBe(false);
+    expect((await controle(id))!.sugestaoId).toBe(turnoId);
+  });
+
+  it('nor in shadow mode, where the answer is wanted for comparing', async () => {
+    await configurar();
+    await chega('oi');
+    const { id } = await conversaDaConta();
+    expect(await saiMensagemDePessoa(id)).toBe(false);
+    expect((await rodar([diz('Olá!')])).desfecho).toMatchObject({ fim: 'sombra' });
+    expect((await conversaDaConta()).atendimentoIa!.aguardandoPessoaDesde).toBeNull();
+  });
+
+  it('"Trocar cliente" ends the suggestion, which may state the other person’s data', async () => {
+    const s = await sugerida();
+    await entrar(s.id);
+    const outro = randomUUID();
+    await clienteCollection.set(db, {}, outro, { nome: 'Ana', telefone: telefone.slice(2) });
+    await trocarClienteWhatsapp(
+      db,
+      s.id,
+      {
+        clienteAtualId: (await conversaDaConta()).clienteOuterRef!.split('/').pop()!,
+        novoClienteId: outro,
+      },
+      'operador-1',
+    );
+    await expect(enviar(s)).rejects.toThrow('já foi respondida');
+  });
+
+  describe('the bell', () => {
+    const avisos = async (id: string) =>
+      (await avisoCollection.ref(db, {}).where('params.conversa', '==', id).get()).docs.map((d) =>
+        avisoCollection.parseRead(d.data()),
+      );
+    const daqui = (minutos: number) => Date.now() + minutos * 60_000;
+
+    it('rings once, after the minutes of the settings, and stops when a person enters', async () => {
+      await configurar({ limites: { minutosParaAviso: 7 } }, MODO_ATENDIMENTO_IA.sugestao);
+      const { id } = await sugerida();
+      await avisarEsperaIa(db, daqui(6));
+      expect(await avisos(id)).toEqual([]);
+      await avisarEsperaIa(db, daqui(8));
+      await avisarEsperaIa(db, daqui(13));
+      const [aviso, ...resto] = await avisos(id);
+      expect(resto).toEqual([]);
+      expect(aviso).toMatchObject({
+        tipo: TIPO_AVISO.atendimentoIaAguardando,
+        ocorrencias: 1,
+        resolvidoEm: null,
+        params: { conversa: id, motivo: 'sugestao' },
+        urlInterna: { rota: `/chat/${id}` },
+      });
+      // A public place for a name or a number to leak into.
+      expect(JSON.stringify(aviso)).not.toMatch(new RegExp(`Maria|${telefone}`));
+      await entrar(id);
+      await avisarEsperaIa(db, daqui(18));
+      expect((await avisos(id))[0]!.resolvidoEm).not.toBeNull();
+    });
+
+    it('rings for a hand-over too, also with the AI turned off since', async () => {
+      await chega('quero falar com um atendente');
+      await rodar([]);
+      const { id } = await conversaDaConta();
+      await configurar({ ativo: false }, MODO_ATENDIMENTO_IA.sugestao);
+      await avisarEsperaIa(db, daqui(11));
+      expect((await avisos(id))[0]!.params).toEqual({ conversa: id, motivo: 'pediuPessoa' });
+      await saiMensagemDePessoa(id);
+      await avisarEsperaIa(db, daqui(16));
+      expect((await avisos(id))[0]!.resolvidoEm).not.toBeNull();
+    });
+
+    it('never rings for shadow mode', async () => {
+      await configurar();
+      await chega('quero falar com um atendente');
+      await rodar([]);
+      await avisarEsperaIa(db, daqui(60));
+      expect(await avisos((await conversaDaConta()).id)).toEqual([]);
+    });
+  });
 });

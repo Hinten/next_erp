@@ -3239,6 +3239,20 @@
       ]
     },
     {
+      "collectionGroup": "chat",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "estadoConversa",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "atendimentoIa.aguardandoPessoaDesde",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "orderML",
       "queryScope": "COLLECTION_GROUP",
       "fields": [
@@ -4084,6 +4098,20 @@
       "collectionGroup": "avisos",
       "queryScope": "COLLECTION",
       "fields": [
+        {
+          "fieldPath": "resolvidoEm",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "avisos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "tipo",
+          "order": "ASCENDING"
+        },
         {
           "fieldPath": "resolvidoEm",
           "order": "ASCENDING"

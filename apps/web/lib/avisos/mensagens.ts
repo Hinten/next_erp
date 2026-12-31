@@ -1447,6 +1447,12 @@ export const MENSAGENS_POR_TIPO: Record<TipoAviso, MensagemAviso> = {
   // nomeia SÓ estados que a consulta de 30 minutos não desfaz: num dos
   // `ESTADOS_FRETE_RASTREAVEIS` ("Ao remetente", por exemplo) ela regrava a falha e o aviso
   // volta como não lido. O teste desse módulo confere os dois estados.
+  [TIPO_AVISO.atendimentoIaAguardando]: {
+    titulo: 'Cliente esperando no WhatsApp',
+    corpo: () =>
+      'A IA deixou esta conversa para uma pessoa e ninguém respondeu ainda. Abra a conversa ' +
+      'para atender o cliente.',
+  },
   [TIPO_AVISO.entregaComProblema]: {
     titulo: 'Entrega com problema na transportadora',
     corpo: (params) =>

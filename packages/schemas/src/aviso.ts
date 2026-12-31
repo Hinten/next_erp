@@ -136,6 +136,7 @@ export const TIPO_AVISO_LABELS = {
   amazonContaPrecisaAtencao: 'Conta da Amazon precisa de atenção',
   devolucaoComImpacto: 'Devolução com tarifa ou impacto na reputação',
   entregaComProblema: 'Entrega com problema na transportadora',
+  atendimentoIaAguardando: 'Conversa da IA esperando uma pessoa',
 } as const;
 
 /**
@@ -1697,6 +1698,22 @@ export const TIPO_AVISO_LABELS = {
  *  - **`urlInterna`** = the pedido (`ROTAS_AVISO.pedido`), where the freight is.
  *  - **Severity `atencao`**: one parcel, not an outage.
  *  - **`relogioEvento`** = the commit time of the pedido write, µs.
+ *
+ * ---
+ *
+ * **`atendimentoIaAguardando`** (producer: `apps/whatsapp/lib/ia/avisar.ts`, in the
+ * 5-minute sweep of the AI attendant) — a WhatsApp chat has waited for a person longer
+ * than `limites.minutosParaAviso`: the AI suggested an answer or handed the customer over,
+ * and nobody acted on the chat queue.
+ *
+ *  - **Key**: `chaveDeAviso({ tipo, entidade: conversaId })`, one row per conversa.
+ *  - **Machine resolver**: the next sweep that finds the conversa no longer waiting
+ *    (`esperaPessoaDesde`): a person entered, answered or closed it. An open row is not
+ *    written again, so `ocorrencias` counts waits, not sweeps.
+ *  - **`params`**: `motivo`, the hand-over code, or `sugestao`. No customer data.
+ *  - **`urlInterna`** = the conversa (`ROTAS_AVISO.conversa`).
+ *  - **Severity `atencao`**: one customer waiting, not an outage.
+ *  - **`relogioEvento`**: null. There is one producer, and it reads the current state.
  */
 export const tipoAvisoSchema = z
   .enum([
@@ -1747,6 +1764,7 @@ export const tipoAvisoSchema = z
     'amazonContaPrecisaAtencao',
     'devolucaoComImpacto',
     'entregaComProblema',
+    'atendimentoIaAguardando',
   ])
   .meta({ labels: TIPO_AVISO_LABELS });
 export type TipoAviso = z.infer<typeof tipoAvisoSchema>;
@@ -1800,6 +1818,7 @@ export const TIPO_AVISO = {
   amazonContaPrecisaAtencao: 'amazonContaPrecisaAtencao',
   devolucaoComImpacto: 'devolucaoComImpacto',
   entregaComProblema: 'entregaComProblema',
+  atendimentoIaAguardando: 'atendimentoIaAguardando',
 } as const satisfies Record<string, TipoAviso>;
 
 /**
@@ -2493,6 +2512,10 @@ export const ROTAS_AVISO = {
   pedido: {
     padrao: '/pedidos/[id]/editar',
     build: (pedidoId: string) => `/pedidos/${pedidoId}/editar`,
+  },
+  conversa: {
+    padrao: '/chat/[id]',
+    build: (conversaId: string) => `/chat/${encodeURIComponent(conversaId)}`,
   },
   produto: {
     padrao: '/produtos/[id]',

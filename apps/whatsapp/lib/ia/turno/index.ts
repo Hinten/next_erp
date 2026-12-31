@@ -21,6 +21,8 @@ import {
   type MemoriaDoTurno,
 } from '@delfrance/data/admin/atendimento-ia';
 import {
+  MAX_LEGENDA_WHATSAPP,
+  MAX_TEXTO_WHATSAPP,
   MOTIVO_TRANSFERENCIA_IA,
   type ConfigAtendimentoIa,
   type MensagemDeTurnoIa,
@@ -65,9 +67,6 @@ export const mascararParaOModelo = (texto: string) =>
 const MAX_MENSAGENS = 30;
 /** One second try. A model that fails twice needs a person. */
 const MAX_TENTATIVAS = 2;
-/** The most WhatsApp takes in one message. */
-const MAX_CARACTERES = 4_096;
-
 /** Kept by the caller, so a turn that throws halfway still has its cost and its reason. */
 export interface RegistroTurno {
   agente: ReturnType<typeof novoRegistroAgente>;
@@ -102,6 +101,11 @@ export interface GerarTurnoArgs {
   agora: number;
   sinal: AbortSignal;
   registro: RegistroTurno;
+  /**
+   * Put the presentation and the "assistente virtual" notice before the first answer. Not
+   * when a person sends it: it would be false.
+   */
+  apresentar?: boolean;
   /** For the test page only: it carries what the customer wrote. */
   aoUsar?: (uso: UsoDeFerramenta) => void;
 }
@@ -150,6 +154,7 @@ export async function gerarTurno({
   agora,
   sinal,
   registro,
+  apresentar = true,
   aoUsar,
 }: GerarTurnoArgs): Promise<ResultadoTurno> {
   const doCliente = mensagens.filter((m) => m.de === 'cliente').map((m) => m.texto);
@@ -181,7 +186,7 @@ export async function gerarTurno({
       registro: registro.agente,
       aoUsar,
       modelo,
-      instrucao: montarInstrucao(prompt, { agora, primeira, correcao }),
+      instrucao: montarInstrucao(prompt, { agora, primeira, apresentar, correcao }),
       mensagens: paraOModelo,
       temperatura: config.temperatura,
       maxOutputTokens: config.maxOutputTokens,
@@ -202,8 +207,10 @@ export async function gerarTurno({
       };
     const conferida = conferirResposta(r.texto, memoria, fontes);
     const { problemas } = conferida;
-    const texto = primeira ? comApresentacao(prompt, conferida.texto) : conferida.texto;
-    if (texto.length > MAX_CARACTERES) problemas.push('a resposta ficou longa demais');
+    const texto =
+      primeira && apresentar ? comApresentacao(prompt, conferida.texto) : conferida.texto;
+    const maximo = memoria.imagem ? MAX_LEGENDA_WHATSAPP : MAX_TEXTO_WHATSAPP;
+    if (texto.length > maximo) problemas.push('a resposta ficou longa demais');
     if (problemas.length === 0) return { fim: 'resposta', texto };
     registro.recusadas.push({ texto: conferida.texto, problemas });
     correcao = problemas;
