@@ -22,6 +22,7 @@ import { SECTION_SHOPEE } from '../_components/produtoFields';
 interface Capturado {
   fields?: Record<string, FieldConfig>;
   deriveOnSave?: (values: Record<string, unknown>) => Record<string, unknown>;
+  validate?: (values: Record<string, unknown>, context: never) => readonly unknown[];
 }
 
 const h = vi.hoisted(() => ({ captured: null as Capturado | null }));
@@ -112,6 +113,36 @@ describe('produtos/novo — «É kit virtual» needs «É kit» (step 19, O-8, M
       componentesKitKeys: null,
       ehKitVirtual: false,
     });
+  });
+});
+
+describe('produtos/novo — a refused save says why, on the Kit tab', () => {
+  const SEM_COMPONENTE = 'Um kit precisa de ao menos um componente.';
+  function abaKit(error?: string): void {
+    const renderInput = h.captured?.fields?.componentesKit?.renderInput;
+    if (!renderInput) throw new Error('the page gives «Componentes do kit» no input');
+    const props: FieldRenderProps = {
+      name: 'componentesKit',
+      label: 'Componentes do kit',
+      value: null,
+      onChange: vi.fn(),
+      onBlur: vi.fn(),
+      error,
+      descriptor: {} as FieldRenderProps['descriptor'],
+    };
+    render(<MantineTestProvider>{renderInput(props) as ReactNode}</MantineTestProvider>);
+  }
+
+  it('the page refuses a kit with no component, and the Kit tab shows that message', () => {
+    const issues = h.captured?.validate?.({ ehKit: true, componentesKit: null }, {} as never);
+    expect(issues).toEqual([{ path: 'componentesKit', message: SEM_COMPONENTE }]);
+    abaKit(SEM_COMPONENTE);
+    expect(screen.getByText(SEM_COMPONENTE)).toBeTruthy();
+  });
+
+  it('NEAR-MISS: with nothing refused, the tab accuses nothing', () => {
+    abaKit();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });
 

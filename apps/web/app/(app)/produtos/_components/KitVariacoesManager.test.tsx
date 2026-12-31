@@ -660,6 +660,24 @@ describe('KitVariacoesManager — every variation needs components', () => {
     expect(screen.getByTestId('kit-error').textContent).toBe('');
   });
 
+  it('replaces the wait message once the recipes are read, even with a variation still empty', async () => {
+    h.snap = { fromCache: true };
+    const saida: { ref?: { current: ComposicaoDasVariacoes | null } } = {};
+    const resolver = recusa(() => {
+      const composicao = saida.ref?.current;
+      if (composicao?.estado !== 'pronto') return 'Aguarde o carregamento';
+      return composicao.variacoes.every((v) => v.componentesKit) ? null : 'Sem componentes';
+    });
+    const { composicaoRef, rerender } = renderManager(resolver);
+    saida.ref = composicaoRef;
+    await salvar();
+    expect(screen.getByTestId('kit-error').textContent).toBe('Aguarde o carregamento');
+
+    h.snap = {};
+    await act(async () => rerender());
+    expect(screen.getByTestId('kit-error').textContent).toBe('Sem componentes');
+  });
+
   it('does not re-check for ever when the error has another cause (parent without components)', async () => {
     h.children = [{ id: 'c1', data: { componentesKit: receita } }];
     const resolver = recusa(() => 'Um kit precisa de ao menos um componente.');

@@ -6,12 +6,18 @@ import {
   type ReactNode,
 } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { initializeApp } from 'firebase/app';
 import { getFirestore, queryEqual, type Query } from 'firebase/firestore';
-import { FormProvider, useForm } from 'react-hook-form';
+import { FormProvider, useForm, type FieldValues, type Resolver } from 'react-hook-form';
 import { buildQuery, limit, whereEqual } from '@delfrance/data';
-import { AfterSaveBlockedError, type FieldConfig, type FieldRenderProps } from '@delfrance/ui';
+import {
+  AfterSaveBlockedError,
+  FieldRenderer,
+  extractFieldsFromSchema,
+  type FieldConfig,
+  type FieldRenderProps,
+} from '@delfrance/ui';
 import { CAMPO_MUDANCAS_REFERENCIAS, CAMPO_REFERENCIAS } from '@/lib/produtos/fotosReferencia';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
@@ -191,6 +197,12 @@ vi.mock('@/lib/produtos/kitChildren', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/produtos/kitChildren')>()),
   exigirComposicaoDasVariacoes: h.exigirComposicao,
 }));
+// The component editor reads each component's produto from the server; the Kit
+// tab's own behaviour (the grid, the refusal message) does not need it.
+vi.mock('../../_components/KitManager', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../_components/KitManager')>()),
+  KitManager: () => null,
+}));
 vi.mock('../../_components/shopee/ShopeeTab', () => ({
   ShopeeTab: (props: Record<string, unknown>) => {
     h.shopeeTab = props;
@@ -262,8 +274,8 @@ function capturado(): Capturado {
   return h.captured;
 }
 
-/** Render the page's «É kit» input as ObjectView would, with the form's value. */
-function renderEhKit(value: boolean): void {
+/** Render the page's «É kit» input as ObjectView would, with the form's value and error. */
+function renderEhKit(value: boolean, error?: string): void {
   const renderInput = capturado().fields?.ehKit?.renderInput;
   if (!renderInput) throw new Error('the page overrides no «É kit» input');
   const props: FieldRenderProps = {
@@ -272,6 +284,7 @@ function renderEhKit(value: boolean): void {
     value,
     onChange: vi.fn(),
     onBlur: vi.fn(),
+    error,
     descriptor: {} as FieldRenderProps['descriptor'],
   };
   render(<MantineTestProvider>{renderInput(props) as ReactNode}</MantineTestProvider>);
@@ -1242,6 +1255,82 @@ describe('produtos/[id]/editar — every variation of a kit needs components bef
     ]);
     // NEAR-MISS: a produto that is not a kit never waits for them.
     expect(validar({ ehKit: false })).toEqual([]);
+  });
+});
+
+describe('produtos/[id]/editar — a refused save says why, on the tab it points at', () => {
+  const receita = { c: { quantidade: 1 } };
+  const AGUARDE = 'Aguarde o carregamento dos componentes das variações.';
+  const descritor = extractFieldsFromSchema(produtoObjectViewSchema).find(
+    (campo) => campo.key === 'componentesKit',
+  )!;
+  /** The page's `validate` as the form's resolver: an issue lands on its field, as in ObjectView. */
+  const resolver: Resolver = async (values) => {
+    const issues = capturado().validate!(values, {} as never) as {
+      path: string;
+      message: string;
+    }[];
+    const errors: Record<string, { type: string; message: string }> = {};
+    for (const { path, message } of issues) errors[path] ??= { type: 'custom', message };
+    return issues.length > 0 ? { values: {}, errors } : { values, errors: {} };
+  };
+  /** The Kit tab's field, drawn by the real `FieldRenderer`, and a save button. */
+  function AbaKit() {
+    const form = useForm<FieldValues>({
+      resolver,
+      defaultValues: { ehKit: true, componentesKit: receita },
+    });
+    return (
+      <FormProvider {...form}>
+        <FieldRenderer
+          control={form.control}
+          descriptor={descritor}
+          config={capturado().fields!.componentesKit}
+        />
+        <button type="button" onClick={() => void form.handleSubmit(() => {})()}>
+          Salvar
+        </button>
+      </FormProvider>
+    );
+  }
+  const aba = () => (
+    <MantineTestProvider>
+      <AbaKit />
+    </MantineTestProvider>
+  );
+
+  it('shows the wait for the variation recipes on the Kit tab, and drops it once they are read', async () => {
+    h.docs.set('produtos/p1', { nome: 'Kit', paiId: null, ehKit: true });
+    h.filhos = [{ id: 'v1', data: { nome: 'Kit P', paiId: 'p1', componentesKit: receita } }];
+    // Only the browser's cache answered: the recipes are not read yet.
+    h.filhosDoCache = true;
+    const atualizar = montar();
+    const { rerender } = render(aba());
+    // NEAR-MISS: nothing was refused yet, so the tab accuses nothing.
+    expect(screen.queryByText(AGUARDE)).toBeNull();
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Salvar' })));
+    expect(screen.getByText(AGUARDE)).toBeTruthy();
+
+    h.filhosDoCache = false;
+    await act(async () => {
+      atualizar();
+      rerender(aba());
+    });
+    expect(screen.queryByText(AGUARDE)).toBeNull();
+  });
+
+  it('shows why a kit’s variation cannot stop being a kit, under «É kit»', () => {
+    h.docs.set('produtos/p1', { nome: 'Kit P', paiId: 'k1', ehKit: true });
+    h.docs.set('produtos/k1', { nome: 'Kit', paiId: null, ehKit: true });
+    montar();
+    const [issue] = capturado().validate!({ ehKit: false }, {} as never) as {
+      path: string;
+      message: string;
+    }[];
+    expect(issue).toMatchObject({ path: 'ehKit' });
+    renderEhKit(false, issue!.message);
+    expect(screen.getByText(issue!.message)).toBeTruthy();
   });
 });
 

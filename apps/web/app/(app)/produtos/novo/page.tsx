@@ -274,16 +274,20 @@ export default function NovoProdutoPage() {
         section: SECTION_KIT,
         prepareForSave: stripKitForSave,
         renderInput: (p) => (
-          <KitManager
-            produtoId={null}
-            db={db}
-            value={(p.value as ComponentesKit | null) ?? null}
-            onChange={p.onChange}
-            disabled={p.disabled}
-            assistantStageRef={assistantKitStageRef}
-            assistantCanPromote
-            aiMarks={assistantMarks}
-          />
+          <Stack gap="md">
+            {/* Why the save was refused: an overridden field draws its own error. */}
+            {p.error && <Alert color="red">{p.error}</Alert>}
+            <KitManager
+              produtoId={null}
+              db={db}
+              value={(p.value as ComponentesKit | null) ?? null}
+              onChange={p.onChange}
+              disabled={p.disabled}
+              assistantStageRef={assistantKitStageRef}
+              assistantCanPromote
+              aiMarks={assistantMarks}
+            />
+          </Stack>
         ),
       },
       shopee: {
