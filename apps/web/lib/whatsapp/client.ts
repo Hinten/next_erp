@@ -32,11 +32,13 @@ import {
   type WhatsappDestino,
   type Cliente,
   type WhatsappVinculoResumo,
+  type ConfigAtendimentoIaEditavel,
 } from '@delfrance/schemas';
 
 import { envelopeDeErro, lerRespostaJson, resumirCampos } from '@delfrance/core/wire';
 
 import { useAuth } from '@/lib/auth/useAuth';
+import { iaModelosSchema } from '@/lib/mercado-livre/wire';
 import { baseUrlDoBackend } from '@/lib/http/backendUrl';
 
 const DEFAULT_WHATSAPP_URL = 'http://localhost:3008';
@@ -51,6 +53,9 @@ const vinculoConflictSchema = z.object({
   conversaId: conflictDocIdSchema.nullable().default(null),
 });
 type WhatsappVinculoConflict = z.infer<typeof vinculoConflictSchema>;
+
+const whatsappIaModelosSchema = iaModelosSchema.omit({ promptPadrao: true });
+export type WhatsappIaModelos = z.infer<typeof whatsappIaModelosSchema>;
 
 /** Non-2xx response from the whatsapp backend. */
 export class WhatsappClientHttpError extends Error {
@@ -231,6 +236,19 @@ export interface WhatsappClient {
   deregisterNumber(integracaoId: string): Promise<void>;
   /** Account-health aggregation for the "Saúde da conta" card (PERM.integracao.read). */
   health(integracaoId: string): Promise<WhatsappHealth>;
+  /** Models for the AI attendant, and the one in use (PERM.integracao.read). */
+  iaModelos(): Promise<WhatsappIaModelos>;
+  /**
+   * The next two change the attendant's settings (PERM.integracao.write). `revisao` is the
+   * one the page was opened with; an older one is refused with IA_CONFIG_CONFLITO.
+   */
+  iaSalvar(pedido: { revisao: number; config: ConfigAtendimentoIaEditavel }): Promise<unknown>;
+  /** Publishes the saved draft, or `restaurar` (0 = the text shipped with the system). */
+  iaPublicar(pedido: {
+    revisao: number;
+    nota: string;
+    restaurar?: number;
+  }): Promise<{ numero: number }>;
   templates(conversaId: string): Promise<{ modelos: WhatsappModelo[] }>;
   templateMessage(
     conversaId: string,
@@ -431,6 +449,10 @@ export function createWhatsappClient(config: {
         `/api/whatsapp/health?integracaoId=${encodeURIComponent(integracaoId)}`,
         healthSchema,
       ),
+    iaModelos: () => call('GET', '/api/whatsapp/ia/modelos', whatsappIaModelosSchema),
+    iaSalvar: (pedido) => call('POST', '/api/whatsapp/ia/config', z.object({}), pedido),
+    iaPublicar: (pedido) =>
+      call('POST', '/api/whatsapp/ia/publicar', z.object({ numero: z.number().int() }), pedido),
     templates: (conversaId) =>
       call(
         'GET',

@@ -398,6 +398,7 @@ export {
 
 // The WhatsApp AI attendant (ADR 0017).
 export * from './atendimentoIa';
+export * from './atendimentoIaPrompt';
 export * from './atendimentoIaRegras';
 export * from './turnoIa';
 

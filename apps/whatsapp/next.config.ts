@@ -5,6 +5,7 @@ const config: NextConfig = {
   // No client-side React tree here, but Next still wants this for the
   // build pipeline. Workspace packages need transpilation.
   transpilePackages: [
+    '@delfrance/ai',
     '@delfrance/auth',
     '@delfrance/data',
     '@delfrance/schemas',
