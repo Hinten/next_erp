@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { COLOR_SCHEME_STORAGE_KEY } from '../lib/theme/colorScheme';
 import { expectThemeReadable } from './helpers/theme-a11y';
+import { STATIC_ROUTES } from './helpers/static-routes';
 import { expectListMode } from './helpers/table-view';
 
 test.beforeEach(async ({ page }) => {
@@ -8,7 +9,9 @@ test.beforeEach(async ({ page }) => {
 });
 
 /**
- * Smoke coverage for every (app) route. Asserts:
+ * Smoke coverage for every static (app) route: STATIC_ROUTES, which
+ * spec-conventions.test.ts keeps equal to the app/(app) tree minus the reasoned
+ * exclusions in SMOKE_EXCLUDED_ROUTES. Asserts:
  *   - GET returns < 400 (Next.js shell renders)
  *   - URL doesn't bounce to /login (auth + claims came through)
  *   - No uncaught exceptions, unreadable text, hidden essential controls, or
@@ -17,89 +20,6 @@ test.beforeEach(async ({ page }) => {
  * Per-domain specs (clientes-crud.spec.ts, categorias-crud.spec.ts) cover
  * functionality. This file's job is "the page exists and doesn't explode."
  */
-
-// Production routes that render without an :id. The checkout harness and print
-// preview (/despacho/checkout/harness, /pedidos/preview-impressao) deliberately
-// render development-only notices in production and are outside this coverage.
-const STATIC_ROUTES: string[] = [
-  '/inicio',
-  '/chat',
-  '/chat/vinculos-whatsapp',
-  '/pedidos',
-  '/pedidos/novo',
-  '/pedidos/entradas',
-  '/pedidos/entradas/novo',
-  '/despacho/checkout',
-  '/operacoes',
-  '/operacoes/novo',
-  '/motivos-incidente',
-  '/motivos-incidente/novo',
-  '/bandeiras-cartao',
-  '/bandeiras-cartao/novo',
-  '/nfe/exportar',
-  '/nfe/comunicacoes',
-  '/produtos',
-  '/produtos/novo',
-  '/variacoes',
-  '/variacoes/novo',
-  '/categorias',
-  '/categorias/novo',
-  '/medidas',
-  '/medidas/novo',
-  '/listas-de-precos',
-  '/listas-de-precos/novo',
-  '/produtos/problemas',
-  '/produtos/recalcular-precos',
-  '/produtos/alterar-precos',
-  '/depositos',
-  '/depositos/novo',
-  '/etiquetas',
-  '/balanco',
-  '/balanco/novo',
-  '/clientes',
-  '/clientes/novo',
-  '/canais',
-  '/canais/amazon',
-  '/canais/amazon/novo',
-  '/canais/balcao',
-  '/canais/balcao/novo',
-  '/canais/facebook',
-  '/canais/loja-integrada',
-  '/canais/magalu',
-  '/canais/mercado-livre',
-  '/canais/mercado-livre/novo',
-  '/canais/shopee',
-  '/canais/shopee/novo',
-  '/canais/whatsapp',
-  '/canais/whatsapp/novo',
-  '/whatsapp',
-  '/logistica/fob',
-  '/logistica/fob/novo',
-  '/logistica/melhor-envios',
-  '/logistica/melhor-envios/novo',
-  '/logistica/motoboy',
-  '/logistica/motoboy/novo',
-  '/logistica/retirada',
-  '/logistica/retirada/novo',
-  '/pagamentos',
-  '/pagamentos/mercado-pago',
-  '/pagamentos/mercado-pago/novo',
-  '/relatorios',
-  '/relatorios/vendas',
-  '/relatorios/produtos',
-  '/relatorios/checkouts',
-  '/relatorios/mais-vendidos',
-  '/relatorios/localizacao-produtos',
-  '/relatorios/vendas-estampas',
-  '/configuracoes',
-  '/configuracoes/ia',
-  '/configuracoes/filiais',
-  '/configuracoes/filiais/novo',
-  '/configuracoes/cargos',
-  '/configuracoes/cargos/novo',
-  '/configuracoes/usuarios',
-  '/configuracoes/usuarios/novo',
-];
 
 test.describe('All pages load', () => {
   // globalSetup requires a working authenticated session; missing prerequisites

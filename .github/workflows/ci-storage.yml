@@ -326,12 +326,14 @@ jobs:
         # REQUIRED rather than convenient: build.mjs no longer defaults it (a
         # literal there is how the project drifted into three regions), so
         # `Build functions bundle` refuses without it.
+        # `--fail-if-no-match`: without it a filter that matches no package (a rename)
+        # makes pnpm exit 0 and the step green over a suite that never ran.
         run: |
           firebase emulators:exec \
             --config firebase.functions.json \
             --project demo-erp \
             --only firestore,storage,functions \
-            "pnpm --filter @delfrance/functions test:storage"
+            "pnpm --fail-if-no-match --filter @delfrance/functions test:storage"
 
   report-failure:
     # Renamed: three lanes published a check literally named `Post failure note on

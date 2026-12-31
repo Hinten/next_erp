@@ -49,7 +49,9 @@ describe('buildAuthorizeUrl', () => {
     expect(url.searchParams.get('client_id')).toBe('APP-123');
     expect(url.searchParams.get('redirect_uri')).toBe(config.redirectUri);
     expect(url.searchParams.get('state')).toBe('signed-state');
+    // PKCE is a per-application toggle: absent unless the caller asks for it.
     expect(url.searchParams.has('code_challenge')).toBe(false);
+    expect(url.searchParams.has('code_challenge_method')).toBe(false);
   });
 
   it('adds PKCE params only when a code challenge is provided', () => {
@@ -63,6 +65,21 @@ describe('buildAuthorizeUrl', () => {
     );
     expect(url.searchParams.get('code_challenge')).toBe('chal');
     expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+  });
+
+  // `plain`, because an explicit S256 is indistinguishable from the default.
+  it('sends the challenge method the caller names instead of the default', () => {
+    const url = new URL(
+      buildAuthorizeUrl({
+        clientId: config.clientId,
+        redirectUri: config.redirectUri,
+        state: 's',
+        codeChallenge: 'chal',
+        codeChallengeMethod: 'plain',
+      }),
+    );
+    expect(url.searchParams.get('code_challenge')).toBe('chal');
+    expect(url.searchParams.get('code_challenge_method')).toBe('plain');
   });
 });
 

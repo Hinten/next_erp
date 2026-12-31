@@ -19,6 +19,7 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:live": "vitest run --config vitest.live.config.ts",
     "gen:nfe-types": "node src/codegen/generate.mjs && node src/codegen/generate.mjs --pack conscad",
     "render:danfe-samples": "tsx scripts/render-danfe-samples.ts",
     "fetch:sefaz-ca": "node scripts/fetch-sefaz-chain.mjs",

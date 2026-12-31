@@ -105,7 +105,11 @@ file to bump):
 ### Tests
 
 All tests live under `test/` mirroring `src/`. See PR #47 for the
-relocation rationale. Vitest's include glob is `test/**/*.test.ts`.
+relocation rationale. Vitest's include glob is `test/**/*.test.ts`, minus the
+LIVE suffixes: `*.homologacao.test.ts` (transmits at SEFAZ homologação) and
+`*.staging.test.ts` (writes to the staging Firestore) are collected only by
+`vitest.live.config.ts`, i.e. `pnpm --filter @delfrance/integrations-nfe
+test:live <suite>`. `apps/nfe` splits the same way.
 
 ### Generated-file hygiene
 

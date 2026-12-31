@@ -283,8 +283,10 @@ jobs:
           MELHOR_ENVIO_SANDBOX: 'true'
           MELHOR_ENVIO_SANDBOX_TOKEN: ${{ secrets.MELHOR_ENVIO_SANDBOX_TOKEN }}
           MELHOR_ENVIO_USER_AGENT: ${{ vars.MELHOR_ENVIO_USER_AGENT }}
+        # `--fail-if-no-match`: without it a filter that matches no package (a rename)
+        # makes pnpm exit 0 and the step green over a suite that never ran.
         run: |
-          pnpm --filter @delfrance/integrations-freight-br test calculate.sandbox
+          pnpm --fail-if-no-match --filter @delfrance/integrations-freight-br test calculate.sandbox
 
   report-failure:
     # Renamed: three lanes published a check literally named `Post failure note on

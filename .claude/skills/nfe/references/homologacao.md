@@ -129,13 +129,14 @@ documento que `orchestrator.homologacao` e `epec.homologacao` sempre usaram. O
 helper `lcc-rfb-bloqueio.ts`, que suspendia as duas suítes, **foi removido**
 (#1612).
 
-A emissão do `svc.homologacao` continua suspensa desde 03/09/2026 pelo **178**
-(RV 12C02-10) em #1471, e a correção acima **não a alcança**: 12C02-10 lê o
-**emitente** (tag C02), ou seja o CNPJ do nosso próprio certificado, que nenhuma
-troca de fixture muda. Os dois são gêmeos na NT e não têm nada em comum no que
-custa resolver. O skip do SVC segue condicionado a `!isFatalRun` de propósito:
-178 já voltou a `100` sozinho (réplica LCC-RFB dessincronizada), então ainda vale
-sondar.
+A emissão do `svc.homologacao` ficou suspensa nas execuções consultivas de
+03/09/2026 até o skip ser removido, pelo **178** (RV 12C02-10) em #1471. A
+correção acima **não a alcançava**: 12C02-10 lê o **emitente** (tag C02), ou seja
+o CNPJ do nosso próprio certificado, que nenhuma troca de fixture muda. O último
+178 registrado é de 05/10/2026; desde 12/10/2026 o SVC-AN responde `100` em toda
+execução semanal fatal (`nfe-epec-scheduled.yml`), sem mudança no repositório (a
+causa da volta não foi apurada). Um 178 novo ali é o cadastro do SVC-AN outra
+vez, não a fixture.
 
 ## Endpoints
 

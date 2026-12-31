@@ -96,9 +96,9 @@ describe('FormulaListEditor — coefficient precision (4 decimals)', () => {
 describe('FormulaListEditor — weight-band bounds cap at 2 decimals', () => {
   // The engine rounds the product weight UP to 2 decimals before matching a
   // band (`taxaFixaPorPeso`), so a third digit here is inert and can make a
-  // band unreachable. `faixaTaxaFixaPeso.test.ts` pins that reasoning against
-  // the engine; this pins the input that follows from it. Fails at
-  // decimalScale={3}, which keeps '0,499'.
+  // band unreachable. `precoCalculo.test.ts` in `@delfrance/schemas` pins that
+  // reasoning against the engine; this pins the input that follows from it.
+  // Fails at decimalScale={3}, which keeps '0,499'.
   it('truncates a third decimal typed into Peso máx.', () => {
     renderEditor();
     addFormula();

@@ -27,7 +27,7 @@
  * Skipped automatically unless `NFE_CERT_BASE64`/`NFE_CERT_PATH` +
  * `NFE_CERT_PASSWORD` + `NFE_TEST_IE` are set (fail-loud in CI). Run locally:
  *
- *   pnpm --filter @delfrance/integrations-nfe test rtc.homologacao
+ *   pnpm --filter @delfrance/integrations-nfe test:live rtc.homologacao
  *
  * **Nota de débito (#330)** — a second case emits finNFe=6 / tpNFDebito=06
  * (pagamento antecipado) with the item carrying IBS/CBS ALONE (RV B25-80: no

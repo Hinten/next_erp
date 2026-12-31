@@ -14,11 +14,13 @@ import {
   seedEstoqueDoc,
   seedProdutoComFilho,
 } from './_helpers/seed-data';
+import { clickSave, fillField, selectFieldWithSearch } from './helpers/object-view';
+import { applyTextFilter } from './helpers/table-view';
 import { warmRoutes } from './helpers/warmup';
 
 /**
- * The balanço workflow end to end: count on the floor, review the difference,
- * apply it to stock.
+ * The balanço workflow end to end: list and create, count on the floor, review
+ * the difference, apply it to stock.
  *
  * Runs on the emulator lane because the finalize is a Cloud Function callable
  * plus a Cloud Tasks worker — this suite owns its own backend, so the whole
@@ -28,9 +30,10 @@ import { warmRoutes } from './helpers/warmup';
  * Assertions read through the Admin SDK rather than the DOM wherever the point
  * is what LANDED: the screen showing "5" proves the screen, not the write.
  */
-test.describe.serial('Balanço e2e — contagem, revisão e aplicação no estoque', () => {
+test.describe.serial('Balanço e2e — lista, cadastro, contagem, revisão e aplicação', () => {
   const prefix = e2ePrefix('balanco');
   let depositoId = '';
+  let depositoNome = '';
   let balancoId = '';
   // Manual entry counts onto its OWN balanço: the shared one above is finalized
   // mid-suite and every later assertion depends on its exact movimento counts.
@@ -41,9 +44,11 @@ test.describe.serial('Balanço e2e — contagem, revisão e aplicação no estoq
   let paiNome = '';
 
   test.beforeAll(async ({ browser }) => {
-    test.setTimeout(180_000);
+    // Five cold routes plus the Admin-SDK seed outlast the default hook budget.
+    test.setTimeout(240_000);
     const dep = await seedDepositoAtivo(prefix);
     depositoId = dep.id;
+    depositoNome = dep.nome;
     const seeded = await seedProdutoComFilho(prefix);
     // The variation child carries the SKU the scan box resolves.
     produtoId = seeded.childId;
@@ -57,13 +62,21 @@ test.describe.serial('Balanço e2e — contagem, revisão e aplicação no estoq
     balancoId = balanco.id;
     const manual = await seedBalancoAberto(`${prefix}-manual`, depositoId);
     balancoManualId = manual.id;
-    await warmRoutes(browser, [`/balanco/${balancoId}`, `/balanco/${balancoManualId}`]);
+    await warmRoutes(browser, [
+      '/balanco',
+      '/balanco/novo',
+      `/balanco/${balancoId}`,
+      `/balanco/${balancoManualId}`,
+      `/balanco/${balancoId}/revisao`,
+    ]);
   });
 
   test.afterAll(async () => {
     if (balancoId) await cleanupBalanco(balancoId);
     if (balancoManualId) await cleanupBalanco(balancoManualId);
     if (produtoId) await cleanupProdutoEstoque(produtoId);
+    // The balanço the create-form test saved has no id held here.
+    await cleanupByNamePrefix('balanco', prefix);
     await cleanupByNamePrefix('produtos', prefix);
     await cleanupByNamePrefix('depositos', prefix);
   });
@@ -78,6 +91,41 @@ test.describe.serial('Balanço e2e — contagem, revisão e aplicação no estoq
     await campo.fill(codigo);
     await campo.press('Enter');
   }
+
+  /** The review table's row for the counted produto, as its five cells. */
+  function celulasDaRevisao(page: Page) {
+    return page.getByRole('row').filter({ hasText: produtoSku }).getByRole('cell');
+  }
+
+  test('the list loads and shows the seeded balanço as open', async ({ page }) => {
+    await page.goto('/balanco');
+    await expect(page.getByRole('table')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText('Erro ao carregar')).toHaveCount(0);
+
+    // Narrow to this run before asserting: `balancoMeta.defaultQuery` is
+    // `orderBy timestamp desc, limit 50`, and the column filter is pushed into
+    // the query, so the seeded row no longer has to make page 1 on its own.
+    await applyTextFilter(page, 'Nome', prefix);
+
+    const linha = page.getByRole('row').filter({ hasText: `${prefix}-contagem` });
+    await expect(linha).toBeVisible({ timeout: 30_000 });
+    // An open balanço stores `estado: null` — the workflow lock is server-owned
+    // and has no stored "aberto" — so a blank cell here would mean the list is
+    // rendering the raw value instead of resolving it.
+    await expect(linha).toContainText('Aberto');
+  });
+
+  test('creates a balanço from the form', async ({ page }) => {
+    await page.goto('/balanco/novo');
+    const nome = `${prefix}-criado`;
+    await fillField(page, 'Nome', nome);
+    await selectFieldWithSearch(page, 'Depósito', depositoNome);
+    await clickSave(page, 'Criar');
+
+    // Saving routes to the counting screen for the new balanço.
+    await expect(page.getByRole('heading', { name: nome })).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByLabel('SKU do produto')).toBeVisible({ timeout: 30_000 });
+  });
 
   test('a scanned SKU is counted, and an unknown one is kept as an error', async ({ page }) => {
     await abrirContagem(page);
@@ -173,12 +221,23 @@ test.describe.serial('Balanço e2e — contagem, revisão e aplicação no estoq
 
   test('the review screen shows the difference against current stock', async ({ page }) => {
     await page.goto(`/balanco/${balancoId}/revisao`);
-    const linha = page.getByRole('row').filter({ hasText: produtoSku });
-    await expect(linha).toBeVisible({ timeout: 30_000 });
-    // 3 scanned, 1 cancelled ⇒ 2 counted against 8 in stock.
-    await expect(linha).toContainText('8');
-    await expect(linha).toContainText('2');
-    await expect(linha).toContainText('-6');
+    // 3 scanned, 1 cancelled ⇒ 2 counted against 8 in stock. Cell by cell and
+    // exact: the SKU and nome carry the run id, so a digit matched anywhere in
+    // the row proves nothing about the three stock columns.
+    await expect(celulasDaRevisao(page)).toHaveText([produtoSku, produtoNome, '8', '2', '-6'], {
+      timeout: 30_000,
+    });
+  });
+
+  test('offers the CSV export on an open balanço', async ({ page }) => {
+    await page.goto(`/balanco/${balancoId}/revisao`);
+    const baixar = page.getByRole('button', { name: 'Baixar CSV' });
+    await expect(baixar).toBeVisible({ timeout: 30_000 });
+
+    const download = page.waitForEvent('download', { timeout: 30_000 });
+    await baixar.click();
+    const arquivo = await download;
+    expect(arquivo.suggestedFilename()).toMatch(/\.csv$/);
   });
 
   test('finalizing applies the count to stock and writes a signed ledger row', async ({ page }) => {
@@ -223,8 +282,9 @@ test.describe.serial('Balanço e2e — contagem, revisão e aplicação no estoq
     await expect(page.getByText('Balanço aplicado')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByRole('button', { name: 'Aplicar contagem no estoque' })).toHaveCount(0);
     // ...and the table now comes from the stored shards, so it still reads the
-    // pre-balanço stock rather than the value that was just written.
-    const linha = page.getByRole('row').filter({ hasText: produtoSku });
-    await expect(linha).toContainText('8');
+    // pre-balanço stock (8) rather than the value that was just written (2).
+    await expect(celulasDaRevisao(page)).toHaveText([produtoSku, produtoNome, '8', '2', '-6'], {
+      timeout: 30_000,
+    });
   });
 });

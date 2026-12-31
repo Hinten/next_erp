@@ -270,12 +270,14 @@ jobs:
 
       - name: Run rules suite on the emulator
         # Demo-project mode → no real credentials, nothing touches staging.
+        # `--fail-if-no-match`: without it a filter that matches no package (a rename)
+        # makes pnpm exit 0 and the step green over a suite that never ran.
         run: |
           firebase emulators:exec \
             --config firebase.rules.json \
             --project demo-erp \
             --only firestore \
-            "pnpm --filter @delfrance/rules-gen test:rules"
+            "pnpm --fail-if-no-match --filter @delfrance/rules-gen test:rules"
 
   rules-api-validate:
     name: Rules API compile (projects.test)
