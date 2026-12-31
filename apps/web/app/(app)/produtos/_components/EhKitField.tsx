@@ -15,6 +15,8 @@ export interface EhKitFieldProps {
   value: boolean;
   onChange: (next: boolean) => void;
   disabled?: boolean;
+  /** Why the save was refused on this field (the page's `validate`), shown under the switch. */
+  error?: string;
   /**
    * Other kits that currently use THIS produto as a component (#246). Turning
    * this produto INTO a kit while it's still a component creates a kit-of-kit,
@@ -62,6 +64,7 @@ export function EhKitField({
   value,
   onChange,
   disabled,
+  error,
   referencedByKits,
   hasMore,
   loading,
@@ -92,6 +95,7 @@ export function EhKitField({
         // Disabled while the referenced-by query loads, so a promotion can't slip
         // past the warning before we know whether this produto is a component.
         disabled={disabled || loading}
+        error={error}
       />
 
       {kitNativoShopee === true && (

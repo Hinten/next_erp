@@ -555,6 +555,7 @@ export default function EditarProdutoPage() {
             value={p.value === true}
             onChange={p.onChange}
             disabled={p.disabled}
+            error={p.error}
             referencedByKits={referencedByKits}
             hasMore={referencedByMore}
             loading={referencedBySnap.loading}
@@ -837,6 +838,8 @@ export default function EditarProdutoPage() {
         prepareForSave: stripKitForSave,
         renderInput: (p) => (
           <Stack gap="md">
+            {/* Why the save was refused: an overridden field draws its own error. */}
+            {p.error && <Alert color="red">{p.error}</Alert>}
             <KitManager
               produtoId={params.id}
               db={db}

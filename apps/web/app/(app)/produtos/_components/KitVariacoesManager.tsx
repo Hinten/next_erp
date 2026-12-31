@@ -172,17 +172,20 @@ export function KitVariacoesManager({
     };
   }, [composicaoRef, composicao]);
 
-  // A refused save leaves its message on the field. Once every variation has
-  // components, re-check it, or the tab keeps an error that is already fixed.
-  // Declared after the ref's effect: the re-check reads that ref.
+  // A refused save leaves its message on the field, and the Kit tab shows it.
+  // Re-check it once the recipes are read, or the tab keeps asking to wait for a
+  // load that ended; and again once every variation has components, or it keeps
+  // an error that is already fixed. Declared after the ref's effect: the
+  // re-check reads that ref.
   const erroNoKit = form?.formState.errors.componentesKit !== undefined;
-  const completo = composicao.estado === 'pronto' && composicao.faltando.size === 0;
+  const pronto = composicao.estado === 'pronto';
+  const completo = pronto && composicao.faltando.size === 0;
   // ⚠️ Depend on `trigger`, never on `form`: `form` changes with every `formState`,
   // which `trigger` publishes, so an error with another cause would loop for ever.
   const trigger = form?.trigger;
   useEffect(() => {
-    if (completo && erroNoKit) void trigger?.('componentesKit');
-  }, [completo, erroNoKit, trigger]);
+    if (pronto && erroNoKit) void trigger?.('componentesKit');
+  }, [pronto, completo, erroNoKit, trigger]);
 
   // Report the staged state to the page (`onDirtyChange`). Above the early
   // `return null` below, so a grid hidden by «É kit» off still reports. No
